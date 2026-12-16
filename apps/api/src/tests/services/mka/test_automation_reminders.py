@@ -60,7 +60,7 @@ def env(monkeypatch):
 @pytest.fixture
 def transport(monkeypatch):
     t = Transport()
-    monkeypatch.setattr(send.email_utils, "send_email", t)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", t)
     return t
 
 

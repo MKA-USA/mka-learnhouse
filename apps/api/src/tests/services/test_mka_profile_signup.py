@@ -123,11 +123,11 @@ async def test_unknown_keys_in_mka_profile_are_not_stored(mock_request, db, admi
     with _signup_patches():
         created = await create_user(
             mock_request, db, admin_user,
-            _body("p5", mka_profile={"majlis": "Zion", "extra_metadata": {"x": 1}, "is_superadmin": True}),
+            _body("p5", mka_profile={"majlis": "Zion", "extra_metadata": {"x": 1}, "is_backoffice_staff": True, "is_superadmin": True}),
             org.id,
         )
     user = (await db.execute(select(User).where(User.id == created.id))).scalars().first()
-    assert user.is_superadmin is False
+    assert user.is_backoffice_staff is False
     assert not user.extra_metadata  # None or {} — never the submitted blob
 
 

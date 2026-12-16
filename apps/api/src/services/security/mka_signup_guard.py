@@ -30,11 +30,11 @@ from fastapi import Depends, HTTPException, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
-from src.db.users import AnonymousUser, APITokenUser, PublicUser, SuperadminAPITokenUser
+from src.db.users import AnonymousUser, APITokenUser, PublicUser, BackofficeAPITokenUser
 from src.security.auth import get_current_user
 from src.security.org_auth import get_user_org
 from src.security.rbac.constants import is_admin
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
 from src.services.security import mka_turnstile
 from src.services.security.rate_limiting import check_rate_limit
 
@@ -217,7 +217,7 @@ async def _is_exempt(request: Request, current_user, db_session: AsyncSession) -
     query parameter), so ``POST /users/?org_id=...`` cannot borrow an org.
     """
     raw_org_id = request.path_params.get("org_id")
-    if isinstance(current_user, SuperadminAPITokenUser):
+    if isinstance(current_user, BackofficeAPITokenUser):
         return True
     if isinstance(current_user, APITokenUser):
         # Org-scoped token: exempt only on its own org's routes. POST /users/
@@ -225,7 +225,7 @@ async def _is_exempt(request: Request, current_user, db_session: AsyncSession) -
         return raw_org_id is not None and str(raw_org_id) == str(current_user.org_id)
     if not isinstance(current_user, PublicUser) or not current_user.id:
         return False
-    if await is_user_superadmin(current_user.id, db_session):
+    if await is_user_backoffice_staff(current_user.id, db_session):
         return True
     if raw_org_id is None:
         # POST /users/ creates an org-less account: superadmin only. Being an
@@ -242,7 +242,7 @@ async def _is_exempt(request: Request, current_user, db_session: AsyncSession) -
 async def mka_signup_guard(
     request: Request,
     db_session: AsyncSession = Depends(get_db_session),
-    current_user: Union[PublicUser, APITokenUser, SuperadminAPITokenUser, AnonymousUser] = Depends(
+    current_user: Union[PublicUser, APITokenUser, BackofficeAPITokenUser, AnonymousUser] = Depends(
         get_current_user
     ),
 ) -> None:

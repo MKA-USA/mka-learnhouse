@@ -37,12 +37,12 @@ from src.core.events.database import get_db_session
 from src.db.mka_user_attributes import MkaRosterOverride
 from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.routers.mka_profile import _uid
 from src.security.auth import get_authenticated_user
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS, is_admin
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
 from src.services.admin.admin import _require_api_token, _resolve_org_slug
 from src.services.mka import attributes as svc
 from src.services.mka import audience as audience_svc
@@ -131,7 +131,7 @@ async def _resolve_admin(
         token_may(token_user, *token_right)     # empty rights refused; reads need courses+assignments read, writes all Full Access update rights
         org = await _resolve_org_slug(org_slug, token_user, db_session)
         return _Admin(org.id, None, "companion")
-    if isinstance(current_user, SuperadminAPITokenUser):
+    if isinstance(current_user, BackofficeAPITokenUser):
         raise HTTPException(status_code=403, detail="Use an organization API token")
 
     caller = _uid(current_user)  # 403 without a user session
@@ -144,7 +144,7 @@ async def _resolve_admin(
         org_id = org.id
     if org_id is None:
         raise HTTPException(status_code=422, detail="org_id (or org_slug) is required")
-    if not await is_user_superadmin(caller, db_session):
+    if not await is_user_backoffice_staff(caller, db_session):
         caller_org = await get_user_org(caller, org_id, db_session)
         if caller_org is None or not is_admin(caller_org.role_id):
             raise HTTPException(status_code=403, detail="Admin access required")
@@ -198,7 +198,7 @@ async def api_get_me(
     # With a course that exists, the course decides (an admin of ANOTHER org gets false); otherwise the legacy any-org rule.
     can_view_all = await audience_svc.course_view_all(request, uid, course_uuid, db_session)
     if can_view_all is None:
-        can_view_all = await is_user_superadmin(uid, db_session)
+        can_view_all = await is_user_backoffice_staff(uid, db_session)
         if not can_view_all:
             can_view_all = (
                 await db_session.execute(
@@ -416,7 +416,7 @@ async def api_get_user_audit(
 async def _override_admin(
     current_user, user_id: int, org_id: Optional[int], org_slug: Optional[str], db_session: AsyncSession
 ) -> tuple[_Admin, User]:
-    if isinstance(current_user, (APITokenUser, SuperadminAPITokenUser)):
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
         raise HTTPException(status_code=403, detail="A user session is required")
     admin = await _resolve_admin(current_user, org_id, org_slug, db_session)
     # Attributes are one global row per user: the service refuses (409) any write whose target

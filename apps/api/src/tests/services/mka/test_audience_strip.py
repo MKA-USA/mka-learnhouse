@@ -4,13 +4,13 @@ import copy
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import MagicMock, AsyncMock, patch
 
 import pytest
 
 from src.db.organization_config import OrganizationConfig
 from src.db.resource_authors import ResourceAuthor, ResourceAuthorshipEnum, ResourceAuthorshipStatusEnum
-from src.db.users import SuperadminAPITokenUser, User
+from src.db.users import BackofficeAPITokenUser, User
 from src.services.ai import ai as ai_service
 from src.services.ai.schemas.ai import SendActivityAIChatMessage, StartActivityAIChatSession
 from src.services.mka import audience_strip
@@ -68,7 +68,7 @@ async def people(db, org, other_org, admin_user, regular_user, course):
     await add_user(db, org.id, 13, "other.author@example.invalid")  # active creator of ANOTHER course
     await add_user(db, org.id, 14, "super@example.invalid")
     sup = await db.get(User, 14)
-    sup.is_superadmin = True
+    sup.is_backoffice_staff = True
     db.add(sup)
     now = str(datetime.now())
     for uid, uuid in ((12, "course_test"), (13, "course_elsewhere")):
@@ -108,7 +108,7 @@ async def test_unrecognized_viewer_sees_untargeted_and_hide_sections_never_show_
     assert texts(got) == sorted(["PUBLIC", "HIDDEN-FROM-NATIONAL", "PUBLIC-END"])
 
 
-@pytest.mark.parametrize("user", [None, SimpleNamespace(id=0), SimpleNamespace(), SuperadminAPITokenUser()])
+@pytest.mark.parametrize("user", [None, SimpleNamespace(id=0), SimpleNamespace(), BackofficeAPITokenUser()])
 async def test_anonymous_and_token_principals_are_the_nobody_viewer(db, people, user):
     got = await mka_content_for_ai(CONTENT, user, db, None, course=SimpleNamespace(course_uuid="course_test"))
     assert texts(got) == sorted(["PUBLIC", "HIDDEN-FROM-NATIONAL", "PUBLIC-END"])  # hide-mode matches nobody-viewer; show never does
@@ -241,11 +241,26 @@ def as_user_with_membership(uid):
 
 
 def _patches(seen, asked):
-    real = ai_service.structure_activity_content_by_type
+    real = ai_service.lesson_text
 
-    def spy(content):
+    async def spy(activity, content, db_session):
         seen.append(copy.deepcopy(content))
-        return real(content)
+        return await real(activity, content, db_session)
+
+    class _Meter:
+        async def settle(self, **kw):
+            return None
+
+    class _Charge:
+        async def __aenter__(self):
+            return _Meter()
+
+        async def __aexit__(self, *a):
+            return False
+
+    fake_metering = MagicMock()
+    fake_metering.charge = MagicMock(return_value=_Charge())
+    fake_metering.start = AsyncMock(return_value=_Meter())
 
     async def fake_ask(question, history, text, system, model):
         asked.append(text)
@@ -254,8 +269,9 @@ def _patches(seen, asked):
     return [
         patch.object(ai_service, "can_read_activity", new_callable=AsyncMock, return_value=True),
         patch(RATE_LIMIT_PATH),
-        patch.object(ai_service, "reserve_ai_credit", new_callable=AsyncMock),
-        patch.object(ai_service, "structure_activity_content_by_type", side_effect=spy),
+        patch.object(ai_service, "metering", fake_metering),
+        patch.object(ai_service, "lesson_text", side_effect=spy),
+        patch.object(ai_service, "track_ai_message", new_callable=AsyncMock),
         patch.object(ai_service, "model_for_tier", return_value="test-model"),
         patch.object(ai_service, "get_chat_session_history", return_value={"aichat_uuid": "chat_1", "message_history": []}),
         patch.object(ai_service, "ask_ai", side_effect=fake_ask),
@@ -284,7 +300,8 @@ async def test_learner_prompt_content_excludes_hidden_sections_on_all_chat_paths
             mock_request, StartActivityAIChatSession(activity_uuid="activity_test", message="hi"), regular_user, db)
         await ai_service.ai_send_activity_chat_message(
             mock_request, SendActivityAIChatMessage(aichat_uuid="chat_1", activity_uuid="activity_test", message="more"), regular_user, db)
-        await ai_service._get_activity_and_course_info("activity_test", db, mock_request, regular_user)  # both streaming paths
+        await ai_service._prepare_activity_chat_stream(  # both streaming paths
+            mock_request, "activity_test", None, "hi", regular_user, db)
     assert len(seen) == 3
     for content in seen:
         assert "SECRET-LOCAL-TABLIGH" not in json.dumps(content) and "SECRET-NATIONAL" not in json.dumps(content)
@@ -310,7 +327,8 @@ async def test_learner_prompt_contains_the_text_of_sections_that_match_them(db, 
 async def test_admin_prompt_content_keeps_every_section_unwrapped(db, org, course, activity_with_audience, org_config, mock_request, admin_user, people):
     seen, asked = [], []
     with _Ctx(_patches(seen, asked)):
-        _a, _c, _o, _m, text = await ai_service._get_activity_and_course_info("activity_test", db, mock_request, admin_user)
+        _a, _c, _o = await ai_service._get_activity_and_course_info("activity_test", db, mock_request, admin_user)
+        _m, text = await ai_service._lesson_prompt(mock_request, _c, _a, admin_user, db)
     assert texts(seen[0]) == texts(CONTENT)
     assert [n["type"] for n in seen[0]["content"]] == ["paragraph"] * 5
     for needle in ("SECRET-LOCAL-TABLIGH", "HIDDEN-FROM-NATIONAL", "SECRET-NATIONAL"):

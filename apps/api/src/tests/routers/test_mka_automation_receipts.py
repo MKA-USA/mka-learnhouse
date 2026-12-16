@@ -64,7 +64,7 @@ def clean_env(monkeypatch):
 @pytest.fixture
 def transport(monkeypatch):
     t = Transport()
-    monkeypatch.setattr(send.email_utils, "send_email", t)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", t)
 
     async def base(slug, request=None, db_session=None, org_id=None):
         return f"https://{slug}.lms.example.invalid"
@@ -559,13 +559,13 @@ async def test_a_transport_failure_is_recorded_and_the_sweep_recovers_it(db, wor
     def boom(*a, **k):
         raise RuntimeError("provider down for l1@example.invalid")
 
-    monkeypatch.setattr(send.email_utils, "send_email", boom)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", boom)
     async with make_client(db) as c:
         r = await post(c, payload())
     assert r.status_code == 200
     (row,) = await logs(db, kind="receipt")
     assert row.status == "failed" and "example.invalid" not in (row.error or "")
-    monkeypatch.setattr(send.email_utils, "send_email", transport)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", transport)
     async with make_client(db) as c:
         sweep = await c.post(SWEEP, params={"dry_run": "false"}, headers={"X-MKA-Cron-Secret": CRON})
     assert sweep.status_code == 200 and [m["to"] for m in transport.calls] == [L1]

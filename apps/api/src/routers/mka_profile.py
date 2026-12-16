@@ -6,11 +6,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.security.auth import get_authenticated_user
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import is_admin
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
 from src.services.users.mka_profile import (
     MkaProfileIn,
     options_payload,
@@ -23,7 +23,7 @@ router = APIRouter()
 
 def _uid(current_user) -> int:
     # API-token principals carry a token id in `.id`, not a user id: refuse.
-    if isinstance(current_user, (APITokenUser, SuperadminAPITokenUser)):
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
         raise HTTPException(status_code=403, detail="A user session is required")
     uid = getattr(current_user, "id", None)
     if not uid:
@@ -71,7 +71,7 @@ async def _authorize_target(
     per user, so a non-superadmin must be ADMIN of EVERY org the target
     belongs to (generic 403 otherwise; a no-op for single-org deployments).
     """
-    superadmin = await is_user_superadmin(caller, db_session)
+    superadmin = await is_user_backoffice_staff(caller, db_session)
     if not superadmin:
         caller_org = await get_user_org(caller, org_id, db_session)
         if caller_org is None or not is_admin(caller_org.role_id):

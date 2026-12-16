@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.services.mka import attributes as attrs_svc
 from src.services.mka import audience as audience_svc
 from src.services.mka.audience_eval import evaluate_rule
@@ -80,7 +80,7 @@ async def _viewer(user: Any, db_session: AsyncSession, request: Any, course: Any
 
     The database reads run in a SAVEPOINT: a failing statement rolls back only the savepoint, so the caller's transaction (the
     upstream AI code keeps querying and reserving credits on the same session) is never left aborted."""
-    if user is None or isinstance(user, (APITokenUser, SuperadminAPITokenUser)):
+    if user is None or isinstance(user, (APITokenUser, BackofficeAPITokenUser)):
         return None
     uid = getattr(user, "id", None)
     if not uid:

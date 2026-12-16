@@ -143,7 +143,7 @@ async def test_real_app_anonymous_options_ok_and_me_401(db):
 @pytest.fixture
 def as_superadmin(monkeypatch):
     # No superadmin fixture exists for router tests; patch the router's check.
-    monkeypatch.setattr(r, "is_user_superadmin", AsyncMock(return_value=True))
+    monkeypatch.setattr(r, "is_user_backoffice_staff", AsyncMock(return_value=True))
 
 
 async def _count_profiles(db, user_id):
@@ -436,7 +436,7 @@ async def test_enforce_org_mfa_called_for_admin_not_for_superadmin(
     spy.assert_awaited_once_with(admin_user.id, org.id, db)
 
     spy.reset_mock()
-    monkeypatch.setattr(r, "is_user_superadmin", AsyncMock(return_value=True))
+    monkeypatch.setattr(r, "is_user_backoffice_staff", AsyncMock(return_value=True))
     await r.api_get_user(
         user_id=regular_user.id, org_id=org.id, current_user=admin_user, db_session=db
     )
