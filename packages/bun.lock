@@ -104,7 +104,7 @@
     },
     "sdk": {
       "name": "@learnhouse/sdk",
-      "version": "1.4.5",
+      "version": "2.0.0",
       "devDependencies": {
         "openapi-typescript": "7.13.0",
         "tsup": "^9.0.0",
@@ -1291,6 +1291,10 @@
     "youtube-player": ["youtube-player@5.5.2", "", { "dependencies": { "debug": "^2.6.6", "load-script": "^1.0.0", "sister": "^3.0.0" } }, "sha512-ZGtsemSpXnDky2AUYWgxjaopgB+shFHgXVpiJFeNB5nWEugpW1KWYDaHKuLqh2b67r24GtP6HoSW5swvf0fFIQ=="],
 
     "zwitch": ["zwitch@2.0.4", "", {}, "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="],
+
+    "@learnhouse/react/@learnhouse/sdk": ["@learnhouse/sdk@1.4.5", "", {}, "sha512-sTY2T9ZgBQQuwh5cLbfEddgx2euE8VMjNEyqqZe1d++RYqqp8322qA6WJebINfS7l9929tSkAOZa3nQWIIFlbA=="],
+
+    "@learnhouse/vue/@learnhouse/sdk": ["@learnhouse/sdk@1.4.5", "", {}, "sha512-sTY2T9ZgBQQuwh5cLbfEddgx2euE8VMjNEyqqZe1d++RYqqp8322qA6WJebINfS7l9929tSkAOZa3nQWIIFlbA=="],
 
     "@tailwindcss/node/source-map-js": ["source-map-js@1.2.2", "", {}, "sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw=="],
 

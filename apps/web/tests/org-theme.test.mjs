@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DEFAULT_FONT } from "../lib/fonts";
 
 import {
   DEFAULT_THEME_OPTIONS,
@@ -150,7 +151,7 @@ describe("resolution", () => {
 
   test("fonts: one stylesheet for the pair, none for the default face", () => {
     expect(themeFontsHref(DEFAULT_THEME_STATE)).toBeNull();
-    expect(themeFontsHref(state({ font: "Wix Madefor Text" }))).toBeNull();
+    expect(themeFontsHref(state({ font: DEFAULT_FONT })) /* MKA fork: DEFAULT_FONT is Poppins */).toBeNull();
     expect(themeFontsHref(state({ font: "Inter" }))).toBe(
       "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
     );
