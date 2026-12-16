@@ -174,6 +174,15 @@ async def dispatch_webhooks(
                      (used by the test/ping feature).
     """
     validate_event_data(event_name, data)
+    if not webhook_ids:
+        # Same events feed EE integrations (CRM sync); test pings don't.
+        from src.core.ee_hooks import notify_ee_event
+
+        notify_ee_event(event_name, org_id, data)
+        # Publish events also ping IndexNow for orgs that opted in (no-op otherwise).
+        from src.services.seo.indexnow import notify_event as notify_indexnow
+
+        notify_indexnow(event_name, org_id, data)
     if not webhook_ids and _active_cache_get(org_id) is False:
         return
     task = asyncio.create_task(
@@ -198,7 +207,7 @@ async def _org_plan_includes_webhooks(org_id: int, db_session) -> bool:
     from src.security.features_utils.plan_check import check_org_plan
 
     try:
-        await check_org_plan(org_id, "pro", "Webhooks", db_session)
+        await check_org_plan(org_id, "pro", "Webhooks", db_session, feature="webhooks")
     except HTTPException as exc:
         return exc.status_code != 403
     except Exception:
@@ -246,8 +255,11 @@ async def _deliver_webhooks(
                         events=ep.events or [],
                     ))
 
-        # All HTTP work happens outside the DB session.
-        for ep_info in endpoints:
+        # All HTTP work happens outside the DB session. Endpoints are served
+        # side by side (the semaphore still bounds open requests): one slow or
+        # failing endpoint, retried for up to ~35 s, must not hold back every
+        # other endpoint's delivery of the same event.
+        async def _deliver_one(ep_info: _EndpointInfo) -> None:
             try:
                 await _deliver_to_endpoint(ep_info, event_name, org_id, data)
             except Exception:
@@ -258,6 +270,8 @@ async def _deliver_webhooks(
                     org_id,
                     exc_info=True,
                 )
+
+        await asyncio.gather(*(_deliver_one(ep_info) for ep_info in endpoints))
 
     except Exception:
         logger.warning(

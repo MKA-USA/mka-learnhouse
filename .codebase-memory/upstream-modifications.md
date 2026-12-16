@@ -1991,3 +1991,70 @@ Why no extension point: `generate_image` hardcodes the Google path and `routers/
 
 The hook sits after `mka_brand.brand_image_prompt` so MUAPI gets the branded prompt too. `fallback_config` turns `AINotConfiguredError` into a plain `RuntimeError` only when MUAPI was tried (router then returns 502 plus refund, not 403).
 Env: `MKA_IMAGE_VENDOR`, `MUAPI_API_KEY`, `MUAPI_IMAGE_MODEL`, `MUAPI_IMAGE_EDIT_MODEL`, `MUAPI_IMAGE_ASPECT_RATIO`, `MUAPI_TIMEOUT_SECONDS` (default 60, one overall deadline), `MUAPI_OUTPUT_HOSTS` (default `muapi.ai`, comma-separated, exact host or subdomain), `MUAPI_MAX_OUTPUT_SIDE` (default 1536, downscale only), `MUAPI_BASE_URL`.
+
+## Upstream sync 2.0.0 (2026-12-16, branch `sync/upstream-2.0.0`): hook relocations, renames and drops
+
+Merged tag `2.0.0` into dev (merge commit). Conflicted upstream files were resolved by taking upstream, then re-applying the fork
+hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the same spot).
+
+### Upstream renames the fork code was moved onto
+
+- `SuperadminAPITokenUser` -> `BackofficeAPITokenUser` (`src/db/users.py`); `src.security.superadmin.is_user_superadmin` ->
+  `src.security.backoffice.is_user_backoffice_staff`; `User.is_superadmin` -> `User.is_backoffice_staff` (column keeps the name `is_superadmin`;
+  `PublicUser.is_superadmin` remains as a deprecated read-only property). Fork-owned modules (`routers/mka_*.py`, `services/mka/*`,
+  `services/security/mka_signup_guard.py`) and their tests were renamed to match. Behaviour change worth knowing: backoffice staff are treated as
+  ordinary users outside the console (`block_backoffice_org_bypass`), so `is_user_backoffice_staff` is False for them on non-console requests.
+- `src.services.email.utils.send_email` -> `src.services.email.transport.send_message` (same positional args). `services/mka/automation_send.py`
+  now calls `email_transport.send_message`. Upstream's convention is that only `email.pipeline.send_email` calls the transport; the automation mail
+  builds its own HTML body, so it still goes to the transport directly. Revisit if the automation templates move onto the pipeline.
+
+### Moved hook sites (new location, same behaviour)
+
+- `apps/api/src/services/ai/ai.py`: chat is now `_answer_activity_chat` / `_prepare_activity_chat_stream` -> `_lesson_prompt`; the single
+  `mka_content_for_ai(...)` call sits right after `render_for_reader` in `_lesson_prompt` (was three call sites). Guard test `test_audience_strip.py` rewritten to spy on `lesson_text`.
+- `apps/api/src/routers/ai/ai.py`: Jev `schedule_guardrail_audit(...)` now runs right after the SSE `done` frame in `_activity_chat_frames`, before `track_ai_message`.
+- `apps/api/src/services/ai/rag/query_service.py`: `pick(..., retrieve_k)` then optional `_jev_rerank(...)` to `final_k` (upstream added `pick` de-duplication and HNSW tuning).
+- `apps/api/src/services/ai/llm/embeddings.py`: fork `_check_dimensions` kept alongside upstream's `_record_embedding_usage` (both run in `embed_documents`/`embed_query`).
+- `apps/api/src/services/ai/quiz.py`: Jev `validate_generated_quiz` kept; `_to_block_quiz(generated, limit=num_questions)` is upstream's.
+- `apps/api/src/router.py`: fork routers (`mka_*`, `moderation_flags`) kept; upstream's `usergroups_manage` router mounted before `usergroups`.
+- `apps/api/src/services/users/users.py`: `block_non_google_auth` hook at the top of `create_user` / `create_user_without_org` kept; upstream added `ensure_real_email`, `ee_hooks` imports.
+- `apps/api/src/services/orgs/join.py`: `sync_member_groups_after_save` after the invite-join commit kept; upstream dropped the `add_users_to_usergroup` import and added `close_pending_invitations`.
+- `apps/api/pyproject.toml`: `pydantic-ai-slim[...,mcp]==2.79.0` (mcp extra kept for the Brand Center MCP) and `typesafe-sdk==0.7.2`; `uv.lock` regenerated.
+- `apps/api/migrations/versions/mka_20261216_merge_upstream_2_0_0.py` (new): joins upstream head `a7w5m1k2t3p4` with `mka_20261115_merge_145`. No schema change.
+- `apps/web/app/auth/signup/OpenSignup.tsx`: upstream folded invite-only signup into `OpenSignUpComponent` (`InviteOnlySignUp.tsx` is now a 3-line wrapper) and
+  dropped the bio/username inputs. The fork hooks live only in `OpenSignup.tsx`: `mka_profile` initial value + validation, `<MkaProfileFields>` before the Turnstile widget,
+  `mka_profile: mkaValuesToBody(...)` in the posted body, `applyMkaServerErrors(res.status, data?.detail, ...)`.
+- `apps/web/app/layout.tsx`: Poppins + Fraunces fonts kept instead of upstream's Wix Madefor Text.
+- `apps/web/app/orgs/[orgslug]/dash/layout.tsx`: title stays `MKA Ilm Dashboard` (upstream added `robots: noindex`, kept).
+- `apps/web/app/orgs/[orgslug]/dash/courses/course/[courseuuid]/layout.tsx` (new location of the tab list) + `[subpage]/page.tsx`:
+  `...useMkaCourseTabs(params.courseuuid)` is spread into `tabs` in the layout; the `compliance` subpage case renders `MkaCourseComplianceTab` in `page.tsx`.
+- `apps/web/components/Dashboard/Menus/DashLeftMenu.tsx`: the nav is now `NavSection`/`NavRow`; fork entries are two `NavRow`s (`/dash/moderation`, `/dash/compliance`)
+  at the top of the "People & business" section. `DashMobileMenu.tsx`: same two entries in `sections`.
+- `apps/web/components/Dashboard/Pages/Course/EditCourseAccess/EditCourseAccess.tsx`: `<CourseAudiencePanel />` is mounted as its own block right after the visibility `SectionCard` (it used to sit inside the old access card).
+- `apps/web/components/Dashboard/Pages/Org/OrgEditAI/OrgEditAI.tsx`: `<OrgEditAIModeration />` appended after the credit-cap `SectionCard`.
+- `apps/web/components/Dashboard/Pages/Users/OrgUsers/OrgUsers.tsx`: the table was rewritten; the "Edit profile" action is now an item in `MemberMenu` (`onEditMkaProfile`, admins only) and `MkaProfileEditDialog` is rendered next to the remove-confirm dialog.
+- `apps/web/components/Objects/Communities/{CommentCard,DiscussionCard}.tsx`: `ModerationFlagIndicator` re-added after the posted-time label in the new card layouts.
+- `apps/web/app/orgs/[orgslug]/dash/assignments/.../AssignmentSubmissionsSubPage.tsx`: `useAdminStatus()` (`isDashboardUser`) moved into `SubmissionRow`, where the moderation flag is rendered.
+- `apps/web/components/Footers/LegalFooters.tsx`: upstream layout, copy stays "MKA Ilm's".
+- `apps/web/package.json`: `@radix-ui/react-radio-group` kept (fork `components/ui/radio-group.tsx`); `bun.lock` regenerated.
+- `apps/web/locales/en.json`: union of both key sets (fork `moderation` block kept; `assignments...hand_in` stays "Submit", upstream's new `ai_graded_*` keys added).
+- `docs/content/self-hosting/configuration/ai-setup.mdx`: upstream text; `fireworks` re-added to the provider lists.
+- Tests: fork signup helpers (`signup_side_effects`, `_signup_patches`) patch `validate_signup_profile` to None; `test_verification_next_path.py` passes `mka_profile`;
+  `test_mka_brand.py` patches `build_model(name, **kw)`; `test_ai_charge_coverage.py` / `test_llm_provider.py` fakes satisfy the dimension guard and usage metering.
+
+### Hooks that no longer have a site (needs a decision, not re-applied)
+
+- `activity.tsx` "Next must not look disabled" (dark-grey Next button): upstream replaced the Prev/Next cards with symmetric `NavStepButton`s
+  (`components/Pages/Activity/ActivityNavBar.tsx`); the final-activity "Finish course" button is accented. Re-check the look on dev before restoring anything.
+- `components/Dashboard/Pages/Org/OrgEditBranding/ThemeTab.tsx` (MKA palette swatches `#022F40 #737CBB ...`): file deleted upstream; the new `ThemeStudio.tsx` has no swatch list.
+- `styles/globals.css` `.dark { ... }` MKA deep-teal dark palette: upstream moved dark values to `styles/dark.css` (`html[data-theme='dark']`); the fork palette is not ported.
+- Invite-link signup (`POST /invite_links/signup`, upstream 2.0) creates the account through `create_user` with no `mka_profile`, so the fork's required-majlis rule rejects it (422). Needs a product decision (treat like OAuth and let the profile gate collect it, or add the fields to that page).
+
+### Follow-up on PR #67 (2.0.0 sync)
+- `apps/web/styles/globals.css`: one added line `@import "./mka-dark.css";` after `@import "./dark.css";`. New file `apps/web/styles/mka-dark.css` re-applies the Deep Teal HSL palette under `html[data-theme='dark']`. Re-add the import line if globals.css is overwritten.
+- `apps/api/src/services/users/users.py`: `validate_signup_profile(..., is_oauth or signup_provider == "invite_link")` in `create_user`, and `is_oauth or invited_org_id is not None` in `create_user_without_org`. Invite-link signups (POST /invite_links/signup, copied-link signup) skip the required majlis like OAuth; the profile gate collects it on first login. Tests: `test_mka_profile_signup.py::test_invite_link_*`, `test_copied_invite_link_*`.
+- Lockfiles/SDK regenerated with bun 1.4.5 (`.bun-version`): `apps/web/bun.lock`, `packages/sdk` generated schema + version 2.0.0.
+- `apps/web/bunfig.toml` (fork-only) removed: its preloaded happy-dom `window` made upstream 2.0.0 tests that assert server behaviour fail under `bun test --isolate` (getDeploymentMode, getServerBackendUrl, sessionStore, i18n). `--isolate` already fixes the Radix load-order problem it worked around. The two fork DOM tests (`mka-audience-flags`, `mka-audience-chrome-mount`) now import `./setup/dom.mjs` themselves.
+- Fork guard tests re-pointed at 2.0.0 hook sites (`mka-compliance-format` H1/H3, `mka-editor-hooks` allow-list: BoardCanvas removed upstream; LightEditor and NoteEditor allow-listed), and `org-theme` uses `DEFAULT_FONT` (Poppins).
+- Known pre-existing: API Tests job's Codecov upload fails ("Token required", fork has no CODECOV_TOKEN); also fails on dev push. Pytest itself: 15795 passed.
+- `packages/react` + `packages/vue` re-synced to 2.0.0 (`bun run sync` after build): their `@learnhouse/sdk` dependency was pinned at 1.4.5, so the `packages` test job resolved a stale registry SDK ("TrailStore is not a constructor").

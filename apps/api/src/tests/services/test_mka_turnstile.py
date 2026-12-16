@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from src.core.events.database import get_db_session
-from src.db.users import AnonymousUser, APITokenUser, PublicUser, SuperadminAPITokenUser
+from src.db.users import AnonymousUser, APITokenUser, PublicUser, BackofficeAPITokenUser
 from src.security.auth import JWT_COOKIE_NAME
 from src.services.security import mka_signup_guard as guard
 from src.services.security import mka_turnstile as ts
@@ -193,7 +193,7 @@ def roles():
         role = state["org_roles"].get((uid, org_id))
         return None if role is None else SimpleNamespace(role_id=role)
 
-    with patch.object(guard, "is_user_superadmin", side_effect=superadmin), patch.object(
+    with patch.object(guard, "is_user_backoffice_staff", side_effect=superadmin), patch.object(
         guard, "get_user_org", side_effect=user_org
     ):
         yield state
@@ -207,7 +207,7 @@ async def _guard(request, user):
 async def test_superadmin_api_token_exempt_everywhere(monkeypatch, keys, not_saas, roles, path_params):
     calls = _mock_cloudflare(monkeypatch, _bad)
     with patch.object(guard, "enforce_mka_signup_rate_limit") as limiter:
-        await _guard(_request(path_params=path_params), SuperadminAPITokenUser())
+        await _guard(_request(path_params=path_params), BackofficeAPITokenUser())
     limiter.assert_not_called()
     assert calls == []
 

@@ -37,7 +37,7 @@ def rejecting(monkeypatch):
             raise RuntimeError(f"recipient rejected: {to}")
         delivered.append(to)
 
-    monkeypatch.setattr(send.email_utils, "send_email", transport)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", transport)
     return type("T", (), {"delivered": delivered, "state": state})
 
 

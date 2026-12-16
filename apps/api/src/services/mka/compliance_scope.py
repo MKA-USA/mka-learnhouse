@@ -39,11 +39,11 @@ from src.db.resource_authors import (
     ResourceAuthorshipStatusEnum,
 )
 from src.db.roles import Role
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS
 from src.security.rbac.rbac import authorization_verify_based_on_roles_and_authorship
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
 from src.services.admin.admin import _require_api_token, _resolve_org_slug
 from src.services.mka import attributes as attrs
 from src.services.mka.token_rights import TOKEN_READ, TOKEN_WRITE_FULL, token_may  # noqa: F401  (shared helper, W1a)
@@ -216,7 +216,7 @@ async def resolve_scope(
         token_may(token_user, *TOKEN_READ)
         org = await _resolve_org_slug(org_slug, token_user, db)  # 404 / 403 on other orgs, plan gate
         return Scope("all", org.id, "token")  # type: ignore[arg-type]
-    if isinstance(current_user, SuperadminAPITokenUser):
+    if isinstance(current_user, BackofficeAPITokenUser):
         raise HTTPException(status_code=403, detail="Use an organization API token")
 
     uid = getattr(current_user, "id", None)
@@ -225,7 +225,7 @@ async def resolve_scope(
     resolved_org = await _resolve_org_id(org_id, org_slug, db)
 
     # --- superadmin -------------------------------------------------------------------------------------
-    if await is_user_superadmin(uid, db):
+    if await is_user_backoffice_staff(uid, db):
         if await db.get(Organization, resolved_org) is None:
             raise HTTPException(status_code=404, detail="Organization not found")
         return Scope("all", resolved_org, "superadmin", uid)

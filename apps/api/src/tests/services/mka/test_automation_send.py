@@ -41,7 +41,7 @@ def env(monkeypatch):
 @pytest.fixture
 def transport(monkeypatch):
     t = Transport()
-    monkeypatch.setattr(send.email_utils, "send_email", t)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", t)
     return t
 
 
@@ -153,7 +153,7 @@ async def test_claim_is_durable_before_the_transport_is_called(db, org, engine, 
     def spy(to, subject, body, headers=None, sender_name=None):
         seen["status"] = "called"
 
-    monkeypatch.setattr(send.email_utils, "send_email", spy)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", spy)
     other = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     orig = send._claim
 

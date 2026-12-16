@@ -55,7 +55,7 @@ def _use_server(monkeypatch, srv):
 
 
 def _patch_model(monkeypatch, model):
-    monkeypatch.setattr(client, "build_model", lambda name: model)
+    monkeypatch.setattr(client, "build_model", lambda name, **kw: model)
 
 
 # ---- disabled / kill switch -------------------------------------------------

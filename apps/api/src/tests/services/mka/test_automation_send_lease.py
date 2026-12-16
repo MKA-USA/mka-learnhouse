@@ -76,13 +76,13 @@ async def test_crash_between_claim_and_send_then_recovery(db, org, transport, on
     def die(*a, **k):
         raise Crash()
 
-    monkeypatch.setattr(send.email_utils, "send_email", die)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", die)
     with pytest.raises(Crash):
         await send_automation_email(db, **kw(org), now=T0)  # the claim is committed, the mail never leaves
     (row,) = await rows(db)
     assert row.status == "queued" and row.created_at == T0
 
-    monkeypatch.setattr(send.email_utils, "send_email", transport)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", transport)
     soon = await send_automation_email(db, **kw(org), now=T0 + timedelta(minutes=5))  # still inside the lease
     assert soon.status == "already_handled" and transport.calls == []
     later = await send_automation_email(db, **kw(org), now=T0 + timedelta(minutes=16))  # lease over: recovered

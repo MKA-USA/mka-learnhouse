@@ -30,6 +30,8 @@ def _signup_patches():
         ("src.services.users.email_verification.send_verification_email", {"new_callable": AsyncMock}),
         ("src.services.users.users.get_deployment_mode", {"return_value": "oss"}),
         ("src.services.users.users.authorization_verify_based_on_roles_and_authorship", {"new_callable": AsyncMock}),
+        # MKA fork: signup requires a majlis; these tests are about signup fields, not the profile
+        ("src.services.users.users.validate_signup_profile", {"new_callable": AsyncMock, "return_value": None}),
     ]:
         stack.enter_context(patch(target, **kwargs))
     return stack
@@ -124,7 +126,7 @@ class TestSignupCustomFields:
                     email="blob_user@test.com",
                     mka_profile={"majlis": "Zion"},
                     password="Password123!",
-                    extra_metadata={"injected": "value", "is_superadmin": True},
+                    extra_metadata={"injected": "value", "is_backoffice_staff": True},
                     custom_fields={"company": "Acme"},
                 ),
                 org.id,
@@ -132,7 +134,7 @@ class TestSignupCustomFields:
 
         row = await _fetch(db, created.id)
         assert row.extra_metadata == {"company": "Acme"}
-        assert row.is_superadmin is False
+        assert row.is_backoffice_staff is False
 
     @pytest.mark.asyncio
     async def test_undeclared_custom_field_keys_are_dropped(

@@ -153,7 +153,8 @@ describe("hook guard: upstream MKA hook lines exist (re-apply after pulling upst
     // ShieldCheck must be imported from phosphor. Since #18 (moderation) it lives in the shared
     // multi-line phosphor import instead of the fork's own `// MKA fork` import line; accept either form.
     expect(s).toMatch(/import \{[^}]*\bShieldCheck\b[^}]*\} from '@phosphor-icons\/react'/);
-    expect(s).toContain('<MenuLink href="/dash/compliance" icon={<ShieldCheck');
+    // 2.0.0 rebuilt the nav as NavSection/NavRow (the old MenuLink is gone).
+    expect(s).toMatch(/mkaScope !== 'none' && \( \/\/ MKA fork\s*<NavRow\s+href="\/dash\/compliance"\s+icon=\{ShieldCheck\}/);
   });
   test("H2 DashMobileMenu", () => {
     const s = read("components/Dashboard/Menus/DashMobileMenu.tsx");
@@ -163,9 +164,12 @@ describe("hook guard: upstream MKA hook lines exist (re-apply after pulling upst
     expect(s).toMatch(/import \{[^}]*\bShieldCheck\b[^}]*\} from '@phosphor-icons\/react'/);
   });
   test("H3 course subpage", () => {
+    // 2.0.0 moved the course tabs into [courseuuid]/layout.tsx; the subpage switch keeps the tab body.
+    const layout = read("app/orgs/[orgslug]/dash/courses/course/[courseuuid]/layout.tsx");
+    expect(layout).toContain("...useMkaCourseTabs(params.courseuuid), // MKA fork");
+    expect(layout).toContain("from '@components/mka/compliance/course-tab' // MKA fork");
     const s = read("app/orgs/[orgslug]/dash/courses/course/[courseuuid]/[subpage]/page.tsx");
-    expect(s).toContain("...useMkaCourseTabs(params.courseuuid), // MKA fork");
-    expect(s).toContain("params.subpage == 'compliance' && hasPermission('update')");
+    expect(s).toContain("case 'compliance': // MKA fork");
     expect(s).toContain("from '@components/mka/compliance/course-tab' // MKA fork");
   });
 });

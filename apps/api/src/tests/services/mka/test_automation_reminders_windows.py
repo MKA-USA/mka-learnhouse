@@ -157,7 +157,7 @@ async def test_the_run_stops_at_the_time_budget_and_the_next_run_finishes_the_jo
     def slow_transport(to, subject, body, headers=None, sender_name=None):
         clock.t += 10.0  # every send "takes" ten seconds
 
-    monkeypatch.setattr(send.email_utils, "send_email", slow_transport)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", slow_transport)
     monkeypatch.setattr(rem, "SendBudget", lambda: send.SendBudget(time_budget_seconds=30, delay_seconds=0, clock=clock))
     first = await go(db, utc(2026, 11, 15), org, dry_run=False)
     r = first["reminder"]
@@ -180,7 +180,7 @@ async def test_a_slow_transport_with_the_real_clock_cannot_overrun_the_budget(db
     def slow(to, subject, body, headers=None, sender_name=None):
         time.sleep(0.3)
 
-    monkeypatch.setattr(send.email_utils, "send_email", slow)
+    monkeypatch.setattr(send.email_pipeline, "deliver_message", slow)
     monkeypatch.setenv("MKA_AUTOMATION_RUN_TIME_BUDGET_SECONDS", "1")
     started = time.monotonic()
     rep = await go(db, utc(2026, 11, 15), org, dry_run=False)

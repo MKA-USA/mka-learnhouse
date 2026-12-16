@@ -21,7 +21,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.core.events.database import get_db_session
 from src.routers.mka_attributes import _resolve_admin
 from src.security.auth import get_authenticated_user
-from src.db.users import APITokenUser, SuperadminAPITokenUser
+from src.db.users import APITokenUser, BackofficeAPITokenUser
 from src.services.mka import automation_reminders as reminders
 from src.services.mka import compliance as svc
 from src.services.mka import compliance_import as imp
@@ -327,7 +327,7 @@ async def api_remind_course(
     in the viewer's compliance scope (404 otherwise); only the CURRENT, started cycle can be reminded (409; the
     ``cycle_id`` is never trusted for sending); at most one real remind per course per 24 h (429)."""
     _private(response)
-    if isinstance(current_user, (APITokenUser, SuperadminAPITokenUser)):
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
         raise HTTPException(status_code=403, detail="A user session is required")
     scope, cycle = await _viewer_context(request, response, current_user, org_id, org_slug, cycle_id, db_session)
     link, course = await scope_svc.resolve_course(db_session, scope, cycle, course_uuid)  # 403 none / 404 not yours

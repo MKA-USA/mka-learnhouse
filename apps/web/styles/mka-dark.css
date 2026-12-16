@@ -1,0 +1,32 @@
+/*
+  MKA fork: Deep Teal dark palette for the shadcn-style HSL tokens
+  (--background, --card, --primary, ...). Imported after dark.css so it wins
+  at equal specificity. Ported from the pre-2.0.0 `.dark` block; 2.0.0 keys
+  dark mode off <html data-theme="dark"> instead of a `.dark` class.
+*/
+html[data-theme='dark'] {
+    --background: 197 93% 10%;        /* Deep Teal darkened */
+    --foreground: 34 50% 95%;         /* Cream */
+    --card: 197 93% 12%;
+    --card-foreground: 34 50% 95%;
+    --popover: 197 93% 12%;
+    --popover-foreground: 34 50% 95%;
+    --primary: 34 50% 95%;            /* Cream on dark */
+    --primary-foreground: 197 93% 13%;
+    --secondary: 234 29% 45%;
+    --secondary-foreground: 34 50% 95%;
+    --muted: 197 30% 18%;
+    --muted-foreground: 34 20% 65%;
+    --accent: 197 36% 40%;
+    --accent-foreground: 34 50% 95%;
+    --destructive: 350 65% 45%;
+    --destructive-foreground: 34 50% 95%;
+    --border: 197 20% 22%;
+    --input: 197 20% 22%;
+    --ring: 34 50% 95%;
+    --chart-1: 197 50% 50%;
+    --chart-2: 234 40% 60%;
+    --chart-3: 143 40% 50%;
+    --chart-4: 34 60% 65%;
+    --chart-5: 350 55% 50%;
+}
