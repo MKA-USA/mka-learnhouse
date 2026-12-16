@@ -25,6 +25,7 @@
 /* Dark mode: manual only, keyed off <html data-theme="dark">
    (lib/theme/colorScheme.ts). Never follows the OS. */
 @import "./dark.css";
+@import "./mka-dark.css"; /* MKA fork: Deep Teal palette, after dark.css */
 
 /* EE components (apps/web/ee) are gitignored, so automatic source detection
    skips them. Scan them explicitly. */

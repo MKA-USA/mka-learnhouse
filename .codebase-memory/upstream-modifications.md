@@ -2049,3 +2049,8 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 - `components/Dashboard/Pages/Org/OrgEditBranding/ThemeTab.tsx` (MKA palette swatches `#022F40 #737CBB ...`): file deleted upstream; the new `ThemeStudio.tsx` has no swatch list.
 - `styles/globals.css` `.dark { ... }` MKA deep-teal dark palette: upstream moved dark values to `styles/dark.css` (`html[data-theme='dark']`); the fork palette is not ported.
 - Invite-link signup (`POST /invite_links/signup`, upstream 2.0) creates the account through `create_user` with no `mka_profile`, so the fork's required-majlis rule rejects it (422). Needs a product decision (treat like OAuth and let the profile gate collect it, or add the fields to that page).
+
+### Follow-up on PR #67 (2.0.0 sync)
+- `apps/web/styles/globals.css`: one added line `@import "./mka-dark.css";` after `@import "./dark.css";`. New file `apps/web/styles/mka-dark.css` re-applies the Deep Teal HSL palette under `html[data-theme='dark']`. Re-add the import line if globals.css is overwritten.
+- `apps/api/src/services/users/users.py`: `validate_signup_profile(..., is_oauth or signup_provider == "invite_link")` in `create_user`, and `is_oauth or invited_org_id is not None` in `create_user_without_org`. Invite-link signups (POST /invite_links/signup, copied-link signup) skip the required majlis like OAuth; the profile gate collects it on first login. Tests: `test_mka_profile_signup.py::test_invite_link_*`, `test_copied_invite_link_*`.
+- Lockfiles/SDK regenerated with bun 1.4.5 (`.bun-version`): `apps/web/bun.lock`, `packages/sdk` generated schema + version 2.0.0.

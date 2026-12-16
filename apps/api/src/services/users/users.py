@@ -276,7 +276,8 @@ async def create_user(
 
     # RBAC check
     await rbac_check(request, current_user, "create", "user_x", db_session)
-    mka_profile = await validate_signup_profile(db_session, user_object.mka_profile, is_oauth)  # MKA fork
+    # MKA fork: invite-link signups (the link proves the address) skip the required profile like OAuth; the profile gate collects it on first login
+    mka_profile = await validate_signup_profile(db_session, user_object.mka_profile, is_oauth or signup_provider == "invite_link")  # MKA fork
 
     # Complete the user object
     user.user_uuid = f"user_{uuid4()}"
@@ -578,7 +579,8 @@ async def create_user_without_org(
 
     # RBAC check
     await rbac_check(request, current_user, "create", "user_x", db_session)
-    mka_profile = await validate_signup_profile(db_session, user_object.mka_profile, is_oauth)  # MKA fork
+    # MKA fork: a copied-link signup (invited_org_id) skips the required profile like OAuth; the profile gate collects it on first login
+    mka_profile = await validate_signup_profile(db_session, user_object.mka_profile, is_oauth or invited_org_id is not None)  # MKA fork
 
     # Complete the user object
     user.user_uuid = f"user_{uuid4()}"

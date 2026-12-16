@@ -268,3 +268,23 @@ async def test_non_409_error_saving_profile_still_propagates(mock_request, db, a
             mock_request, db, admin_user, _body("r2", mka_profile={"majlis": "Zion"}), org.id,
         )
     assert e.value.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_invite_link_signup_without_profile_succeeds_and_is_incomplete(mock_request, db, admin_user, org):
+    # POST /invite_links/signup (emailed link): treated like OAuth, the profile gate collects it later.
+    with _signup_patches():
+        created = await create_user(
+            mock_request, db, admin_user, _body("il1"), org.id,
+            signup_provider="invite_link", email_verified_by_link=True,
+        )
+    assert await profile_status(db, created.id) == {"complete": False}
+
+
+@pytest.mark.asyncio
+async def test_copied_invite_link_signup_without_profile_succeeds(mock_request, db, admin_user, org):
+    with _signup_patches():
+        created = await create_user_without_org(
+            mock_request, db, admin_user, _body("il2"), invited_org_id=org.id,
+        )
+    assert await profile_status(db, created.id) == {"complete": False}
