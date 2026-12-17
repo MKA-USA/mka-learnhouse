@@ -32,6 +32,7 @@ from src.security.org_auth import get_user_org
 from src.security.rbac.constants import is_admin
 from src.services.mka.compliance_scope import Scope, _same, resolve_scope
 from src.services.mka.member_link import audit, blocked_claim, link_member
+from src.services.mka.member_office import OFFICE_ACCOUNT_REASON, OfficeAccountError, is_office_account
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 from src.services.users.users import inbox_proven
@@ -202,6 +203,8 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
             select(MkaMemberClaimToken).where(MkaMemberClaimToken.jti == jti, MkaMemberClaimToken.member_id == member_id)
         )
     ).scalars().first()
+    if await is_office_account(db, user_id):  # the link stays usable: the member redeems it from the personal account
+        return await finish(OFFICE_ACCOUNT_REASON, burn=False)
     if row is None or row.used_at is not None:
         return await finish("unknown_or_used", burn=False)
     if row.expires_at < now:
@@ -219,7 +222,12 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
         return await finish("not_linked", burn=True)
     if not await _consume(db, jti, member_id, user_id, now):  # lost a race with another redeem
         return await finish("unknown_or_used", burn=False)
-    if not await link_member(db, member_id, user_id, "claim_link", row.issued_by):  # commits on success
+    try:
+        linked = await link_member(db, member_id, user_id, "claim_link", row.issued_by)  # commits on success
+    except OfficeAccountError:  # unreachable after the check above; kept so a race can never burn the token
+        await db.rollback()
+        return await finish(OFFICE_ACCOUNT_REASON, burn=False)
+    if not linked:
         return await finish("not_linked", burn=False)  # consume is already pending in this session
     return True
 

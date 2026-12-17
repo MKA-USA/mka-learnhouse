@@ -21,6 +21,7 @@ import {
   emptyMkaProfile,
   getMyMkaProfile,
   MKA_CLAIM_NEUTRAL_COPY,
+  MKA_OFFICE_ACCOUNT_COPY,
   MkaProfileError,
   putMyMkaProfile,
   validateMkaProfile,
@@ -61,6 +62,7 @@ export default function MkaProfileGate() {
       try {
         const saved = await putMyMkaProfile(v.mka_profile, token as string)
         if (saved.complete && saved.claim === 'submitted') toast.success(MKA_CLAIM_NEUTRAL_COPY)
+        else if (saved.complete && saved.claim === 'office_account') toast(MKA_OFFICE_ACCOUNT_COPY)
         await queryClient.invalidateQueries({ queryKey: [QUERY_KEY] })
       } catch (e) {
         if (e instanceof MkaProfileError && Object.keys(e.fields).length > 0) {

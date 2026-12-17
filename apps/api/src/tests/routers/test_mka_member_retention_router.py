@@ -39,5 +39,5 @@ async def test_dry_run_default_then_real_purge(client, db, org):
     assert r.status_code == 200 and r.json()["dry_run"] is True and r.json()["audit"] == 1
     assert (await db.execute(select(func.count()).select_from(MkaMemberAudit))).scalar() == 2
     r = await client.post(RUN, params={"dry_run": "false"}, headers=headers)
-    assert r.json()["audit"] == 1 and set(r.json()) == {"dry_run", "retention_days", "audit", "imports", "view_audit"}
+    assert r.json()["audit"] == 1 and set(r.json()) == {"dry_run", "retention_days", "audit", "imports", "view_audit", "office_linked_members"}
     assert (await db.execute(select(func.count()).select_from(MkaMemberAudit))).scalar() == 1

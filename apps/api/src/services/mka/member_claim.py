@@ -58,6 +58,7 @@ from src.services.mka.member_link import (
     resync_groups,
     unlink_in_transaction,
 )
+from src.services.mka.member_office import OFFICE_ACCOUNT_REASON, is_office_account, office_user_ids
 from src.services.security.mka_signup_guard import mka_client_ip, mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 from src.services.users.users import inbox_proven
@@ -155,23 +156,27 @@ async def _add_pending(
 
 async def claim_by_amc(
     db: AsyncSession, request: Optional[Request], user: Any, amc_id: str, source: str, org_id: Optional[int] = None
-) -> None:
+) -> Optional[str]:
     """Claim the roster row holding ``amc_id`` for ``user`` (anything with ``.id``) within ``org_id`` (default: the
-    user's own org memberships). Never raises for outcomes."""
+    user's own org memberships). Never raises for outcomes.
+
+    Returns ``"office_account"`` when the account is an office account (no lookup, no link, no claim; the same answer
+    whatever the AMC ID), otherwise ``None`` (every other outcome is neutral)."""
     user_id = int(user.id)
     try:
-        await _claim_by_amc(db, request, user_id, amc_id, source, org_id)
+        return await _claim_by_amc(db, request, user_id, amc_id, source, org_id)
     except Exception:  # noqa: BLE001 - the member sees the same neutral result whatever happens here
         logger.exception("MKA claim_by_amc failed for user %s (ignored)", user_id)
         try:
             await db.rollback()
         except Exception:  # noqa: BLE001
             logger.exception("MKA claim_by_amc rollback failed")
+    return None
 
 
 async def _claim_by_amc(
     db: AsyncSession, request: Optional[Request], user_id: int, amc_id: str, source: str, org_id: Optional[int]
-) -> None:
+) -> Optional[str]:
     orgs = await _claim_orgs(db, user_id, org_id)
     audit_org = orgs[0] if orgs else None
 
@@ -187,7 +192,13 @@ async def _claim_by_amc(
     if state != "ok":
         await note("rate_limited" if state == "limited" else "rate_limit_unavailable")
         await db.commit()
-        return
+        return None
+
+    if await is_office_account(db, user_id):
+        # Before ANY roster lookup: the answer cannot depend on the AMC ID (no oracle), nothing is linked or queued.
+        await note("claim_refused", None, OFFICE_ACCOUNT_REASON)
+        await db.commit()
+        return OFFICE_ACCOUNT_REASON
 
     # Same lookups for every outcome.
     member = None
@@ -268,6 +279,7 @@ async def _claim_by_amc(
 
     if send_ownership_for is not None:  # after the commit; sent AFTER the response so every outcome answers as fast
         _schedule_ownership_email(db, request, send_ownership_for, user_id)
+    return None
 
 
 def _same_email(a: Optional[str], b: Optional[str]) -> bool:
@@ -421,7 +433,8 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
        If that account's profile holds a DIFFERENT AMC ID, never auto-link: pending claim instead.
     Accounts that already hold a roster row are skipped. Returns counts; ``pending`` counts newly created claims.
     """
-    counts = {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0, "displaced_provisional": 0}
+    counts = {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0, "displaced_provisional": 0,
+              "skipped_office_account": 0}
 
     members = [
         (m.id, m.amc_id, m.last_name, (m.sf_email or "").strip().lower())
@@ -486,10 +499,14 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
         ).all()
     } if last_by_user else {}
     user_by_amc = {amc: uid for uid, amc in profile_amc.items() if amc}
+    office = await office_user_ids(db, list(last_by_user))  # membership never sits on an office account
 
     for member_id, amc_id, last_name, email in members:
         holder = user_by_amc.get(amc_id) if amc_id else None
         if holder is not None:
+            if holder in office:
+                counts["skipped_office_account"] += 1
+                continue
             if holder in taken_users or await blocked_claim(db, member_id, holder):
                 continue
             if last_name_matches(last_by_user.get(holder, ""), last_name):
@@ -510,6 +527,9 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
             counts["skipped_shared_email"] += 1
             continue
         uid = candidates[0]
+        if uid in office:
+            counts["skipped_office_account"] += 1
+            continue
         if uid in taken_users or await blocked_claim(db, member_id, uid, hard_only=True):
             continue  # a Qaid rejection or an admin unlink is never undone by an import match
         if uid in unverified:
@@ -539,6 +559,9 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
         if len(candidates) != 1 or email_share.get(email, 0) > 1:
             continue
         uid = candidates[0]
+        if uid in office:
+            counts["skipped_office_account"] += 1
+            continue
         if uid == holder or uid in taken_users or uid in unverified or await blocked_claim(db, member_id, uid, hard_only=True):
             continue  # (a proof overrides an earlier block, so blocked_claim is not consulted; shared emails skipped above)
         stored = profile_amc.get(uid)

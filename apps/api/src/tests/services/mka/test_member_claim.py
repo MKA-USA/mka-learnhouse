@@ -388,7 +388,7 @@ async def test_automatch_by_amc_requires_name(db, org):
     m1 = await mk_member(db, org.id, 1, "1001", last="Khan")
     m2 = await mk_member(db, org.id, 2, "1002", last="Khan")
     counts = await automatch(db, org.id)
-    assert counts == {"linked_by_amc": 1, "linked_by_email": 0, "pending": 1, "skipped_shared_email": 0, "displaced_provisional": 0}
+    assert counts == {"linked_by_amc": 1, "linked_by_email": 0, "pending": 1, "skipped_shared_email": 0, "displaced_provisional": 0, "skipped_office_account": 0}
     assert (await fresh(db, MkaMember, m1.id)).claim_method == "import_match"
     assert (await fresh(db, MkaMember, m2.id)).user_id is None
     (c,) = await claims(db)
@@ -483,7 +483,7 @@ async def test_automatch_skips_accounts_already_linked(db, org):
     db.add(first)
     await db.commit()
     await mk_member(db, org.id, 2, "1002", email="x@example.invalid")
-    assert await automatch(db, org.id) == {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0, "displaced_provisional": 0}
+    assert await automatch(db, org.id) == {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0, "displaced_provisional": 0, "skipped_office_account": 0}
 
 
 async def test_run_import_apply_fills_automatch(db, org):
