@@ -92,6 +92,33 @@ class RedeemIn(BaseModel):
     token: str = Field(..., max_length=2048)
 
 
+def _not_allowed() -> HTTPException:
+    """THE answer for an id-addressed handler that refuses: identical for an unknown id, an id in another org and an
+    id outside the caller's scope, so the status and body never reveal which ids exist (cross-tenant oracle)."""
+    return HTTPException(status_code=403, detail="Not allowed")
+
+
+async def _id_scope(request: Request, current_user, org_id: int, db_session: AsyncSession):
+    """``resolve_scope`` for an org taken from a row the caller named by id: any 403 (e.g. "Not a member of this
+    organization" for a foreign org) is flattened into :func:`_not_allowed`."""
+    try:
+        return await resolve_scope(request, current_user, org_id, None, db_session)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise _not_allowed() from None
+        raise
+
+
+async def _id_admin(current_user, org_id: int, db_session: AsyncSession):
+    """``_resolve_admin`` for an org taken from a row named by id; 403s are flattened like :func:`_id_scope`."""
+    try:
+        return await _resolve_admin(current_user, org_id, None, db_session)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise _not_allowed() from None
+        raise
+
+
 @router.post("/{member_id:int}/claim-link")
 async def api_mint_claim_link(
     member_id: int,
@@ -107,7 +134,7 @@ async def api_mint_claim_link(
     member = await db_session.get(MkaMember, member_id) if user_id else None
     if member is None:  # unknown member and no session read the same as "not yours"
         raise HTTPException(status_code=403, detail="Not allowed")
-    scope = await resolve_scope(request, current_user, member.org_id, None, db_session)
+    scope = await _id_scope(request, current_user, member.org_id, db_session)
     if not await claim_token.scope_manages_member(db_session, scope, member):
         raise HTTPException(status_code=403, detail="Not allowed")
     if member.user_id is not None or not member.active:
@@ -184,7 +211,7 @@ async def _claim_in_scope(
     member = await db_session.get(MkaMember, claim.member_id) if claim is not None else None
     if claim is None or member is None:
         raise HTTPException(status_code=403, detail="Not allowed")
-    scope = await resolve_scope(request, current_user, member.org_id, None, db_session)
+    scope = await _id_scope(request, current_user, member.org_id, db_session)
     if not await claim_token.scope_manages_member(db_session, scope, member):
         raise HTTPException(status_code=403, detail="Not allowed")
     return claim, member, int(user_id)
@@ -450,7 +477,7 @@ async def _admin_member(member_id: int, current_user, db_session: AsyncSession):
     member = await db_session.get(MkaMember, member_id) if user_id else None
     if member is None:  # unknown member and no session read the same as "not yours"
         raise HTTPException(status_code=403, detail="Not allowed")
-    admin = await _resolve_admin(current_user, member.org_id, None, db_session)  # org ADMIN / superadmin only
+    admin = await _id_admin(current_user, member.org_id, db_session)  # org ADMIN / superadmin only
     return admin, member
 
 

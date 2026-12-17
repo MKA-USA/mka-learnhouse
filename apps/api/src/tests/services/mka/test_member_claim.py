@@ -245,6 +245,7 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     db.add(taken)
     await db.commit()
     match = await mk_user(db, org, 1)
+    match_id = match.id
     mismatch = await mk_user(db, org, 2, last="Rana")
     unknown = await mk_user(db, org, 3)
     inactive = await mk_user(db, org, 4)
@@ -256,9 +257,10 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
         "inactive": await put_me(db, inactive, "1003"),
         "claimed": await put_me(db, claimed, "1004"),
     }
+    working_limiter = fake_rate_limit.side_effect  # the fixture's counting fake: restore it, never None (fails closed)
     fake_rate_limit.side_effect = lambda *a, **k: (False, 99, 60)
     non_linking["limited"] = await put_me(db, limited, "1001")
-    fake_rate_limit.side_effect = None
+    fake_rate_limit.side_effect = working_limiter
     expected = {"complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None, "amc_id": None,
                 "tanzeem": None, "claim": "submitted"}
     for name, out in non_linking.items():
@@ -269,6 +271,8 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     # the FULL response is identical whatever the outcome: a link must not leak through amc_id / majlis / region / tanzeem
     for out in (linked, contested):
         assert out == expected
+    held = (await db.execute(select(MkaMember.user_id).where(MkaMember.amc_id == "1001"))).scalar_one()
+    assert held == match_id  # the linked case DID link (the response just does not show it)
     assert "claim" not in await r.api_put_me(
         body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db
     )
