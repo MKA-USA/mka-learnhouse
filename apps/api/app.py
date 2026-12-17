@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 import sentry_sdk
+from src.services.mka.observability import harden_engine, scrub_event  # MKA fork
 from sentry_sdk.integrations.logging import LoggingIntegration, ignore_logger
 from fastapi import FastAPI
 from starlette.datastructures import Headers
@@ -119,7 +120,7 @@ def _before_send(event, hint):
     exc_info = hint.get("exc_info")
     if exc_info and is_quota_error(exc_info[1]):
         return None
-    return event
+    return scrub_event(event)  # MKA fork: roster PII out of error reports (see src/services/mka/observability.py)
 
 
 if learnhouse_config.general_config.sentry_config.dsn:
@@ -130,10 +131,13 @@ if learnhouse_config.general_config.sentry_config.dsn:
     # is attached to succeeds.
     ignore_logger("opentelemetry.context")
 
+    harden_engine()  # MKA fork: no SQL bind parameters in error text
     sentry_sdk.init(
         dsn=learnhouse_config.general_config.sentry_config.dsn,
         environment=learnhouse_config.general_config.env,
         send_default_pii=False,
+        include_local_variables=False,  # MKA fork: no frame variables (roster PII)
+        max_request_body_size="never",  # MKA fork
         enable_logs=True,
         traces_sample_rate=1.0 if learnhouse_config.general_config.development_mode else 0.3,
         profile_session_sample_rate=1.0 if learnhouse_config.general_config.development_mode else 0.1,

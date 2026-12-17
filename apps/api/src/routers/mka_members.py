@@ -48,6 +48,7 @@ from src.services.email.utils import get_org_signup_base_url
 from src.services.mka import member_claim_token as claim_token
 from src.services.mka import member_queue as queue
 from src.services.mka import member_reports as reports
+from src.services.mka import member_view_audit as view_audit
 from src.services.mka import members_import as imp
 from src.services.mka.member_link import audit, link_member, resync_groups, unlink_in_transaction, unlink_member
 from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
@@ -194,7 +195,12 @@ async def api_list_members(
         raise HTTPException(status_code=403, detail="Not allowed")
     if (state == "linked" or user_id is not None) and scope.kind == "filtered":  # linked rows: admin scopes only
         raise HTTPException(status_code=403, detail="Not allowed")
-    return await queue.list_members(db_session, scope, state, user_id)
+    rows = await queue.list_members(db_session, scope, state, user_id)
+    await view_audit.record_view(
+        db_session, scope, action="view_queue", row_count=len(rows),
+        filters=f"state={state}" + (";linked_user_filter" if user_id is not None else ""),
+    )
+    return rows
 
 
 class RejectIn(BaseModel):
@@ -558,7 +564,12 @@ async def api_member_report(
     _link, course = await reports.resolve_report_course(db_session, scope, course_uuid)  # 403 / 404
     await queue.confirm_stale_provisional_safely(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting (a lock conflict skips it)
     await db_session.refresh(course)  # a skipped auto-confirm rolled the session back, which expires the loaded course
-    return await reports.member_report(db_session, scope, course)
+    result = await reports.member_report(db_session, scope, course)
+    course_uuid_served = str(result["course"]["course_uuid"])
+    await view_audit.record_view(
+        db_session, scope, action="view_report", row_count=len(result.get("rows", [])), filters=f"course={course_uuid_served}"
+    )
+    return result
 
 
 @router.get("/report/courses")

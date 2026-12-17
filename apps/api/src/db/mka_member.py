@@ -186,6 +186,24 @@ class MkaMemberAudit(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
 
 
+class MkaMemberViewAudit(SQLModel, table=True):
+    """One row per request that returned (or was refused) roster identity data. No PII by construction: ids, the
+    endpoint, the scope/filters, the identity tier served and the row count. Written by ``member_view_audit``."""
+
+    __tablename__ = "mka_member_view_audit"
+    __table_args__ = (Index("ix_mka_member_view_audit_org_created", "org_id", "created_at"),)
+
+    id: Optional[int] = Field(default=None, sa_column=Column(Integer, primary_key=True, autoincrement=True))
+    org_id: int = Field(sa_column=_org_fk())
+    actor_user_id: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))  # None: API token
+    action: str = Field(sa_column=Column(String, nullable=False))  # view_queue | view_report
+    scope: str = Field(sa_column=Column(String, nullable=False))  # all | majlis=<name> | region=<name> | ...
+    filters: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))  # state=..., course=<uuid>
+    tier: str = Field(sa_column=Column(String, nullable=False))  # token | national | region | majlis | admin
+    row_count: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
+
+
 class MkaMemberCourse(SQLModel, table=True):
     """Member-wide course setting: which course counts for the whole roster, per department."""
 
