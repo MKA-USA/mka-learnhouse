@@ -38,7 +38,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 from fastapi import Request
-from sqlalchemy import func, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -215,9 +215,11 @@ async def _claim_by_amc(
         await note("already_linked", member.id if member else None, "account already linked")
     elif member is None or not member.active:
         await note("unknown_amc", member.id if member else None, "inactive" if member else None)
-    elif not email_match and await blocked_claim(db, int(member.id), user_id):  # type: ignore[arg-type]
-        # (a rule-(a) proof, checked above, overrides an earlier owner_rejected / unlinked block: the account now
-        # proves the roster inbox itself)
+    elif await blocked_claim(db, int(member.id), user_id, hard_only=True) or (
+        not email_match and await blocked_claim(db, int(member.id), user_id)  # type: ignore[arg-type]
+    ):
+        # Qaid rejections and admin unlinks are hard blocks. Only an ``owner_rejected`` row yields to a rule-(a) proof
+        # (the account now proves the roster inbox itself).
         await note("claim_blocked", member.id, "account was rejected for this member", member.org_id)
     elif member.user_id is not None:
         if member.link_status != "provisional":
@@ -298,7 +300,10 @@ async def _link_confirmed_by_email(db: AsyncSession, member: MkaMember, user_id:
         update(MkaMemberClaim)
         .where(
             MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
-            MkaMemberClaim.status.in_(("pending", "rejected")),  # type: ignore[attr-defined]
+            or_(
+                MkaMemberClaim.status == "pending",
+                and_(MkaMemberClaim.status == "rejected", MkaMemberClaim.reason == "owner_rejected"),
+            ),
         )
         .values(status="approved", decided_at=utcnow(), decided_by=None, reason="email_confirmed")
     )
@@ -335,7 +340,10 @@ async def _displace_provisional(db: AsyncSession, member: MkaMember, user_id: in
         update(MkaMemberClaim)
         .where(
             MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
-            MkaMemberClaim.status.in_(("pending", "rejected")),  # type: ignore[attr-defined]
+            or_(
+                MkaMemberClaim.status == "pending",
+                and_(MkaMemberClaim.status == "rejected", MkaMemberClaim.reason == "owner_rejected"),
+            ),
         )
         .values(status="approved", decided_at=now, decided_by=None, reason="email_confirmed")
     )
@@ -406,9 +414,9 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
     email_share = dict(
         (
             await db.execute(
-                select(func.lower(MkaMember.sf_email), func.count())
+                select(func.lower(func.trim(MkaMember.sf_email)), func.count())
                 .where(MkaMember.org_id == org_id, MkaMember.active.is_(True), MkaMember.sf_email.is_not(None))  # type: ignore[attr-defined,union-attr]
-                .group_by(func.lower(MkaMember.sf_email))
+                .group_by(func.lower(func.trim(MkaMember.sf_email)))
             )
         ).all()
     )
@@ -448,7 +456,7 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
     for member_id, amc_id, last_name, email in members:
         holder = user_by_amc.get(amc_id) if amc_id else None
         if holder is not None:
-            if holder in taken_users:
+            if holder in taken_users or await blocked_claim(db, member_id, holder):
                 continue
             if last_name_matches(last_by_user.get(holder, ""), last_name):
                 if await link_member(db, member_id, holder, "import_match", None):
@@ -468,8 +476,8 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
             counts["skipped_shared_email"] += 1
             continue
         uid = candidates[0]
-        if uid in taken_users:
-            continue
+        if uid in taken_users or await blocked_claim(db, member_id, uid, hard_only=True):
+            continue  # a Qaid rejection or an admin unlink is never undone by an import match
         if uid in unverified:
             # An unproven inbox is not proof of identity: a Qaid decides.
             if await _add_pending(
@@ -497,7 +505,7 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
         if len(candidates) != 1 or email_share.get(email, 0) > 1:
             continue
         uid = candidates[0]
-        if uid == holder or uid in taken_users or uid in unverified:
+        if uid == holder or uid in taken_users or uid in unverified or await blocked_claim(db, member_id, uid, hard_only=True):
             continue  # (a proof overrides an earlier block, so blocked_claim is not consulted; shared emails skipped above)
         stored = profile_amc.get(uid)
         if stored and stored != amc_id:

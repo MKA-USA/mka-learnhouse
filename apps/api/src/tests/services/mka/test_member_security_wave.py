@@ -390,17 +390,76 @@ async def test_an_unverified_claim_filed_before_the_link_does_not_block_auto_con
     assert (await fresh(db, MkaMember, mid)).link_status == "confirmed"
 
 
-async def test_a_later_proof_overrides_an_earlier_owner_rejection_and_an_unlink_block(db, org):
-    for n, reason in ((1, "owner_rejected"), (2, "unlinked")):
-        u = await mk_user(db, org, n, last="Khan", email=f"own{n}@test.invalid")
-        m = await mk_member(db, org.id, n, f"10{n:02d}", last="Khan", email=f"own{n}@test.invalid")
-        mid, uid, oid = m.id, u.id, org.id
-        db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=uid, source="signup_amc", status="rejected", reason=reason))
-        await db.commit()
-        await claim_by_amc(db, request(), u, f"10{n:02d}", "profile_gate")
-        m = await fresh(db, MkaMember, mid)
-        assert (m.user_id, m.link_status) == (uid, "confirmed"), reason
-        assert (await claim_of(db, mid, uid)).status == "approved"
+async def test_rule_a_overrides_only_an_owner_rejection(db, org):
+    u = await mk_user(db, org, 1, last="Khan", email="own1@test.invalid")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan", email="own1@test.invalid")
+    mid, uid, oid = m.id, u.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=uid, source="signup_amc", status="rejected", reason="owner_rejected"))
+    await db.commit()
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    m = await fresh(db, MkaMember, mid)
+    assert (m.user_id, m.link_status) == (uid, "confirmed")
+    assert (await claim_of(db, mid, uid)).status == "approved"
+
+
+@pytest.mark.parametrize("reason", ["unlinked", "qaid said no", None])
+async def test_qaid_rejections_and_admin_unlinks_are_hard_blocks_for_rule_a_and_automatch(db, org, reason):
+    u = await mk_user(db, org, 1, last="Khan", email="own1@test.invalid")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan", email="own1@test.invalid")
+    mid, uid, oid = m.id, u.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=uid, source="signup_amc", status="rejected", reason=reason))
+    await db.commit()
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")  # self-claim, rule (a)
+    assert (await fresh(db, MkaMember, mid)).user_id is None
+    await automatch(db, oid)  # import email match
+    assert (await fresh(db, MkaMember, mid)).user_id is None
+    assert (await claim_of(db, mid, uid)).status == "rejected"
+
+
+async def test_automatch_does_not_displace_a_provisional_holder_for_a_hard_blocked_account(db, org):
+    holder = await mk_user(db, org, 1, last="Khan")
+    owner = await mk_user(db, org, 2, last="Khan", email="own@test.invalid")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    mid, hid, oid, ownid = m.id, holder.id, org.id, owner.id
+    await link_member(db, mid, hid, "signup_amc", None, provisional=True)
+    m = await fresh(db, MkaMember, mid)
+    m.sf_email = "own@test.invalid"
+    db.add(m)
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=ownid, source="signup_amc", status="rejected", reason="unlinked"))
+    await db.commit()
+    await automatch(db, oid)
+    assert (await fresh(db, MkaMember, mid)).user_id == hid
+
+
+async def test_an_admin_unlink_overwrites_an_owner_rejected_row_but_an_actorless_one_does_not(db, org):
+    u = await mk_user(db, org, 1, last="Khan")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    mid, uid, oid = m.id, u.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=uid, source="signup_amc", status="rejected", reason="owner_rejected"))
+    await db.commit()
+    assert await link_member(db, mid, uid, "admin", 99)
+    await unlink_member(db, mid, actor_user_id=None)
+    assert (await claim_of(db, mid, uid)).reason == "owner_rejected"  # actor-less: history kept
+    assert await link_member(db, mid, uid, "admin", 99)
+    await unlink_member(db, mid, actor_user_id=99)
+    row = await claim_of(db, mid, uid)
+    assert (row.status, row.reason, row.decided_by) == ("rejected", "unlinked", 99)
+
+
+async def test_a_case_b_link_never_auto_confirms_without_an_ownership_email_sent_audit(db, org):
+    u = await mk_user(db, org, 1, last="Khan", email="me@test.invalid")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan", email="parent@test.invalid")
+    mid, uid, oid = m.id, u.id, org.id
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")  # provisional; the send is mocked: nothing was sent
+    m = await fresh(db, MkaMember, mid)
+    m.provisional_until = utcnow() - timedelta(days=1)
+    db.add(m)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, oid) == 0
+    assert (await fresh(db, MkaMember, mid)).link_status == "provisional"
+    db.add(MkaMemberAudit(org_id=oid, member_id=mid, user_id=uid, action="ownership_email_sent"))
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, oid) == 1
 
 
 async def test_a_shared_email_proof_does_not_override_a_block(db, org):

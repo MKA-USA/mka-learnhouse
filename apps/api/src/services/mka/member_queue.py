@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Optional
 
-from sqlalchemy import and_, exists, or_, update
+from sqlalchemy import and_, exists, func, or_, update
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -75,6 +75,23 @@ def _blocking_claim():
         or_(User.email_verified_at.is_(None), User.email_verified_at != ""),  # type: ignore[union-attr]
     )
     return or_(MkaMemberClaim.reason == CONTESTED, proven)
+
+
+def _owner_not_notified():
+    """SQL (correlated to ``mka_member``): a case-(b) link (the roster email differs from the holder's account email)
+    whose ownership email was never sent (no ``ownership_email_sent`` audit row for member and holder). It never
+    auto-confirms: the Qaid decides (round 3, fail closed)."""
+    differs = exists().where(
+        User.id == MkaMember.user_id,
+        func.length(func.trim(MkaMember.sf_email)) > 0,
+        func.lower(func.trim(User.email)) != func.lower(func.trim(MkaMember.sf_email)),
+    )
+    sent = exists().where(
+        MkaMemberAudit.member_id == MkaMember.id,
+        MkaMemberAudit.user_id == MkaMember.user_id,
+        MkaMemberAudit.action == "ownership_email_sent",
+    )
+    return and_(func.coalesce(MkaMember.claim_method, "") == "signup_amc", MkaMember.sf_email.is_not(None), differs, ~sent)  # type: ignore[union-attr]
 
 
 def _owner_can_still_reject(now):
@@ -198,6 +215,7 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
                 MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
                 MkaMember.provisional_until < now,  # type: ignore[operator]
                 in_org,
+                ~_owner_not_notified(),
                 ~_owner_can_still_reject(now),  # a case-(b) link waits until the roster email owner's links expire
                 ~_other_pending_claim(),  # a dispute (or any rival claim) is the Qaid's to decide, never the clock's
             )
@@ -277,10 +295,15 @@ async def _in_scope(db: AsyncSession, scope: Scope, members: list[MkaMember]) ->
     return members if await scope_manages_member(db, scope, members[0]) else []
 
 
-def _row(scope: Scope, member: MkaMember, state: str, claim: Optional[tuple] = None, disputed: bool = False) -> dict:
+def _row(
+    scope: Scope, member: MkaMember, state: str, claim: Optional[tuple] = None, disputed: bool = False,
+    owner_not_notified: bool = False,
+) -> dict:
     row = {"id": member.id, **tier_identity(scope, member), "majlis": member.majlis, "region": member.region, "state": state}
     if disputed:  # a provisionally linked member that another account also claims: the Qaid decides the dispute
         row["disputed"] = True
+    if owner_not_notified:  # a case-(b) provisional link whose owner email was never sent: only the Qaid can confirm it
+        row["owner_not_notified"] = True
     if state == "linked":
         row["link_status"] = member.link_status
     if claim is not None:
@@ -335,6 +358,18 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
         m.id for m, c, u in pending_pairs
         if m.user_id is not None and c.user_id != m.user_id and (c.reason == CONTESTED or inbox_proven(u))
     }
+    not_notified: set = set()
+    if pending_pairs:
+        not_notified = set(
+            (
+                await db.execute(
+                    select(MkaMember.id).where(
+                        MkaMember.id.in_([m.id for m, _, _ in pending_pairs]),  # type: ignore[attr-defined]
+                        MkaMember.link_status == "provisional", _owner_not_notified(),
+                    )
+                )
+            ).scalars().all()
+        )
     allowed_pending = set()
     if pending_pairs:
         scoped = await _in_scope(db, scope, [m for m, _, _ in pending_pairs])
@@ -343,7 +378,7 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
 
     if state in ("pending", "all"):
         out += [
-            _row(scope, m, "pending", (c, u), disputed=m.id in disputed)
+            _row(scope, m, "pending", (c, u), disputed=m.id in disputed, owner_not_notified=m.id in not_notified)
             for m, c, u in pending_pairs if m.id in allowed_pending
         ]
 

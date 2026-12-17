@@ -373,7 +373,8 @@ async def _approve_contested(
                 db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=holder,
                 action="claim_superseded", reason="provisional link replaced by a Qaid decision",
             )
-        if await unlink_in_transaction(db_session, member_id, actor) == "lost":
+        # the replaced holder keeps their "superseded" claim: a swap is not a ruling against them (no hard block)
+        if await unlink_in_transaction(db_session, member_id, actor, keep_history=True) == "lost":
             await staged.rollback()
             raise HTTPException(status_code=409, detail="This member's link changed; try again")
     if await link_member(db_session, member_id, claimant, "qaid_approved", actor):  # commits the whole swap

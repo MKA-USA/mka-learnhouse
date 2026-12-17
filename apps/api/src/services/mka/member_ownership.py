@@ -196,7 +196,6 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
             .where(MkaMember.id == member_id, MkaMember.user_id == user_id, MkaMember.link_status == "provisional")  # type: ignore[arg-type]
             .values(provisional_until=confirm_row.expires_at)
         )
-    await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_email_sent")
     await db.commit()  # the tokens exist (and the rate limit holds) before the mail leaves
 
     subject, html_body, text_body = render_ownership_email(
@@ -220,6 +219,9 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
                 await db.delete(stale)
         await db.commit()
         return False
+    # Round 3: the audit row is the proof the owner WAS notified; auto-confirm of a case-(b) link requires it.
+    await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_email_sent")
+    await db.commit()
     logger.info("MKA ownership email sent for member %s", member_id)
     return True
 

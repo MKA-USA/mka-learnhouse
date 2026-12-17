@@ -18,7 +18,7 @@ import unicodedata
 from datetime import datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -237,7 +237,9 @@ async def link_member(
     return True
 
 
-async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id: Optional[int]) -> str:
+async def unlink_in_transaction(
+    db: AsyncSession, member_id: int, actor_user_id: Optional[int], *, keep_history: bool = False
+) -> str:
     """The unlink writes of :func:`unlink_member` WITHOUT committing (so a caller can unlink and relink atomically).
 
     Returns ``"unlinked"`` (the caller commits), ``"none"`` (nothing was linked, nothing written) or ``"lost"``
@@ -268,7 +270,7 @@ async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id:
         profile.updated_at = str(datetime.now())
         db.add(profile)
         reason = "amc cleared on unlink"
-    await _remember_unlink(db, org_id, member_id, previous_user, actor_user_id)
+    await _remember_unlink(db, org_id, member_id, previous_user, None if keep_history else actor_user_id, actor=actor_user_id)
     await audit(
         db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user,
         action="unlinked", reason=reason,
@@ -276,7 +278,9 @@ async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id:
     return "unlinked"
 
 
-async def _remember_unlink(db: AsyncSession, org_id: int, member_id: int, user_id: int, actor_user_id: Optional[int]) -> None:
+async def _remember_unlink(
+    db: AsyncSession, org_id: int, member_id: int, user_id: int, actor_user_id: Optional[int], *, actor: Optional[int] = None
+) -> None:
     """An unlink must stick (security review I3): record a REJECTED claim for (member, previous holder) so no
     self-claim can re-link them. A claim that is already rejected or superseded keeps its own reason; a pending or
     approved one becomes ``rejected`` / ``unlinked``. An admin re-link (``link_member`` via the admin endpoint) is
@@ -291,27 +295,28 @@ async def _remember_unlink(db: AsyncSession, org_id: int, member_id: int, user_i
         db.add(
             MkaMemberClaim(
                 org_id=org_id, member_id=member_id, user_id=user_id, source="profile_gate", status="rejected",
-                reason="unlinked", decided_by=actor_user_id, decided_at=now,
+                reason="unlinked", decided_by=actor, decided_at=now,
             )
         )
         return
-    if existing.status in ("rejected", "superseded"):
-        return
+    if existing.status in ("rejected", "superseded") and actor_user_id is None:
+        return  # an actor-less unlink keeps the existing history
+    # An admin / Qaid unlink is a hard block: it overwrites even an ``owner_rejected`` row (round 3).
     existing.status, existing.reason = "rejected", "unlinked"
-    existing.decided_by, existing.decided_at = actor_user_id, now
+    existing.decided_by, existing.decided_at = actor, now
     db.add(existing)
 
 
-async def blocked_claim(db: AsyncSession, member_id: int, user_id: int) -> bool:
+async def blocked_claim(db: AsyncSession, member_id: int, user_id: int, *, hard_only: bool = False) -> bool:
     """True when this account was already rejected for this member (a Qaid said no, an owner said "not me", or an
-    unlink): self-claims must not link or contest again."""
-    return (
-        await db.execute(
-            select(MkaMemberClaim.id).where(
-                MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "rejected"
-            )
-        )
-    ).first() is not None
+    unlink): self-claims must not link or contest again. ``hard_only`` ignores ``owner_rejected`` rows: the only block
+    a later inbox proof (email rule (a)) may override. Qaid rejections and admin unlinks are hard blocks."""
+    query = select(MkaMemberClaim.id).where(
+        MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "rejected"
+    )
+    if hard_only:
+        query = query.where(or_(MkaMemberClaim.reason.is_(None), MkaMemberClaim.reason != "owner_rejected"))  # type: ignore[union-attr]
+    return (await db.execute(query)).first() is not None
 
 
 async def resync_groups(db: AsyncSession, user_id: Optional[int]) -> None:

@@ -155,7 +155,7 @@ function MemberCell({ row }: { row: MemberRow }) {
           {row.claim.account_email ? ` (${row.claim.account_email})` : ''}
         </p>
       ) : null}
-      {row.claim ? <p className="mt-0.5 text-xs text-gray-500">{claimNote(row.claim, row.disputed)}</p> : null}
+      {row.claim ? <p className="mt-0.5 text-xs text-gray-500">{claimNote(row.claim, row.disputed)}{row.owner_not_notified ? ' Owner not notified: the roster email owner was never emailed, so this link will not auto-confirm.' : ''}</p> : null}
     </div>
   )
 }

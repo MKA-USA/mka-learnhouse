@@ -45,6 +45,7 @@ export type MemberRow = {
   link_status?: string | null
   /** True when another account also claims this provisionally linked member: the Qaid decides the dispute first. */
   disputed?: boolean
+  owner_not_notified?: boolean
   claim?: MemberClaim
 }
 
