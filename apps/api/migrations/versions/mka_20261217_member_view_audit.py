@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "mka_20261217_view_audit"  # <= 32 chars: alembic_version.version_num is varchar(32)
-down_revision: Union[str, None] = "mka_20261216_member_roster"
+down_revision: Union[str, None] = "mka_20261217_merge_sync"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

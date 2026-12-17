@@ -4630,7 +4630,7 @@ export interface paths {
         post?: never;
         /**
          * Disconnect an AI app
-         * @description Revokes an MCP app connection and every token issued under it. Members can disconnect their own apps; admins can disconnect anyone's.
+         * @description Cuts an MCP app off from this organization, and signs it out when it covers no other. Members can disconnect their own apps, with everywhere=true from all their organizations at once; admins can disconnect anyone's from their organization.
          */
         delete: operations["delete_connection_api_v1_mcp_orgs__org_id__connections__grant_uuid__delete"];
         options?: never;
@@ -10438,6 +10438,94 @@ export interface paths {
         post?: never;
         /** Delete one notification */
         delete: operations["api_delete_api_v1_notifications__notification_uuid__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moderation/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List reports
+         * @description Reports filed in an organization, newest first. Organization admins only.
+         */
+        get: operations["api_list_reports_api_v1_moderation_reports_get"];
+        put?: never;
+        /**
+         * Report content or a person
+         * @description Report a discussion, a reply, a message or a member of the organization to its admins. Reporting the same thing again while your first report is still open returns that report (200).
+         */
+        post: operations["api_create_report_api_v1_moderation_reports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moderation/reports/{report_uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Resolve or dismiss a report
+         * @description Close a report as resolved or dismissed, optionally removing the reported content. Every other open report on the same content is closed the same way. Organization admins only.
+         */
+        put: operations["api_update_report_api_v1_moderation_reports__report_uuid__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moderation/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * People I blocked
+         * @description Everyone you blocked, most recent first.
+         */
+        get: operations["api_list_blocks_api_v1_moderation_blocks_get"];
+        put?: never;
+        /**
+         * Block someone
+         * @description Stop seeing someone's discussions, replies and group messages, and stop direct messages in both directions. Blocking someone already blocked returns the block (200).
+         */
+        post: operations["api_block_user_api_v1_moderation_blocks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moderation/blocks/{user_uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unblock someone
+         * @description Remove a block. Succeeds even when the person was not blocked.
+         */
+        delete: operations["api_unblock_user_api_v1_moderation_blocks__user_uuid__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -18231,6 +18319,13 @@ export interface components {
             approve: boolean;
             /** Org Id */
             org_id?: number | null;
+            /** Org Ids */
+            org_ids?: number[];
+            /**
+             * All Orgs
+             * @default false
+             */
+            all_orgs?: boolean;
             /** Scope */
             scope?: string | null;
         };
@@ -24473,6 +24568,22 @@ export interface components {
             /** Tanzeem */
             tanzeem?: string | null;
         };
+        /** ModerationUser */
+        ModerationUser: {
+            /** User Uuid */
+            user_uuid: string;
+            /** Username */
+            username: string;
+            /** First Name */
+            first_name: string;
+            /** Last Name */
+            last_name: string;
+            /**
+             * Avatar Image
+             * @default
+             */
+            avatar_image?: string;
+        };
         /** Move */
         Move: {
             /**
@@ -26599,6 +26710,100 @@ export interface components {
              * @description Replacement text; empty removes the match.
              */
             replace: string;
+        };
+        /** ReportContext */
+        ReportContext: {
+            /** Community Uuid */
+            community_uuid?: string | null;
+            /** Discussion Uuid */
+            discussion_uuid?: string | null;
+        };
+        /** ReportCreate */
+        ReportCreate: {
+            /** Org Id */
+            org_id: number;
+            /**
+             * Target Type
+             * @enum {string}
+             */
+            target_type: "discussion" | "comment" | "message" | "user";
+            /** Target Uuid */
+            target_uuid: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "spam" | "harassment" | "hate" | "sexual" | "violence" | "self_harm" | "other";
+            /** Details */
+            details?: string | null;
+        };
+        /** ReportCreated */
+        ReportCreated: {
+            /** Report Uuid */
+            report_uuid: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "resolved" | "dismissed";
+            /** Creation Date */
+            creation_date: string;
+        };
+        /** ReportItem */
+        ReportItem: {
+            /** Report Uuid */
+            report_uuid: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "resolved" | "dismissed";
+            /** Reason */
+            reason: string;
+            /** Details */
+            details?: string | null;
+            /**
+             * Target Type
+             * @enum {string}
+             */
+            target_type: "discussion" | "comment" | "message" | "user";
+            /** Target Uuid */
+            target_uuid: string;
+            /** Content Snapshot */
+            content_snapshot?: string | null;
+            /** Creation Date */
+            creation_date: string;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolution Note */
+            resolution_note?: string | null;
+            reporter?: components["schemas"]["ModerationUser"] | null;
+            target_user?: components["schemas"]["ModerationUser"] | null;
+            /** Report Count */
+            report_count: number;
+            context: components["schemas"]["ReportContext"];
+        };
+        /** ReportList */
+        ReportList: {
+            /** Items */
+            items: components["schemas"]["ReportItem"][];
+            /** Total */
+            total: number;
+        };
+        /** ReportUpdate */
+        ReportUpdate: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "resolved" | "dismissed";
+            /** Note */
+            note?: string | null;
+            /**
+             * Remove Content
+             * @default false
+             */
+            remove_content?: boolean;
         };
         /** ResendVerificationRequest */
         ResendVerificationRequest: {
@@ -29318,6 +29523,29 @@ export interface components {
             size: number;
             /** Extension */
             extension: string;
+        };
+        /** UserBlockCreate */
+        UserBlockCreate: {
+            /** User Uuid */
+            user_uuid: string;
+        };
+        /** UserBlockItem */
+        UserBlockItem: {
+            user: components["schemas"]["ModerationUser"];
+            /** Creation Date */
+            creation_date: string;
+        };
+        /** UserBlockList */
+        UserBlockList: {
+            /** Items */
+            items: components["schemas"]["UserBlockItem"][];
+        };
+        /** UserBlockRead */
+        UserBlockRead: {
+            /** User Uuid */
+            user_uuid: string;
+            /** Creation Date */
+            creation_date: string;
         };
         /** UserContributionCourse */
         UserContributionCourse: {
@@ -41685,7 +41913,9 @@ export interface operations {
     };
     delete_connection_api_v1_mcp_orgs__org_id__connections__grant_uuid__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                everywhere?: boolean;
+            };
             header?: never;
             path: {
                 org_id: number;
@@ -57636,6 +57866,306 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_list_reports_api_v1_moderation_reports_get: {
+        parameters: {
+            query: {
+                org_id: number;
+                status?: "open" | "resolved" | "dismissed" | "all";
+                page?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of reports and the total. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportList"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an admin of this organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_create_report_api_v1_moderation_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportCreate"];
+            };
+        };
+        responses: {
+            /** @description You already have an open report on this; it is returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportCreated"];
+                };
+            };
+            /** @description Report filed. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportCreated"];
+                };
+            };
+            /** @description You can't report yourself or your own content */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Content or person not found (or not visible to you) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too many reports */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    api_update_report_api_v1_moderation_reports__report_uuid__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportUpdate"];
+            };
+        };
+        responses: {
+            /** @description The updated report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportItem"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an admin of this organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Report not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_list_blocks_api_v1_moderation_blocks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your blocks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserBlockList"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    api_block_user_api_v1_moderation_blocks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserBlockCreate"];
+            };
+        };
+        responses: {
+            /** @description Already blocked. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserBlockRead"];
+                };
+            };
+            /** @description Blocked. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserBlockRead"];
+                };
+            };
+            /** @description You can't block yourself */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_unblock_user_api_v1_moderation_blocks__user_uuid__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Not blocked anymore. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
