@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
-import { MKA_CLAIM_NEUTRAL_COPY } from '@services/mka/profile'
+import { MKA_CLAIM_NEUTRAL_COPY, MKA_OFFICE_ACCOUNT_COPY } from '@services/mka/profile'
 import { redeemMemberClaimLink } from '@services/mka/memberClaim'
 
 const STORAGE_KEY = 'mka_claim_token'
@@ -12,7 +12,7 @@ const LOGIN_NEXT = '/mka/claim'
  * Landing page of a Qaid claim link (/mka/claim?token=...). The token is moved into sessionStorage and removed from
  * the address bar at once, so it never reaches analytics, referrers or the sign-in `next` parameter.
  * Signed out: sign in / sign up, come back to /mka/claim (no token in the URL). Signed in: POST the stored token
- * ONCE, clear it, show the neutral message. The outcome is never shown.
+ * ONCE, clear it, show the neutral message. The outcome is never shown, except for an office account (own message).
  */
 export default function ClaimClient() {
   const session = useLHSession() as any
@@ -24,6 +24,7 @@ export default function ClaimClient() {
   const [storageBlocked, setStorageBlocked] = useState(false)
   const [failed, setFailed] = useState(false)
   const [done, setDone] = useState(false)
+  const [office, setOffice] = useState(false)
 
   // Stash the token from the URL, then strip it from the address bar.
   useEffect(() => {
@@ -66,7 +67,10 @@ export default function ClaimClient() {
     }
     if (!token) return
     redeemMemberClaimLink(token, accessToken)
-      .then(() => setDone(true))
+      .then((outcome) => {
+        setOffice(outcome === 'office_account')
+        setDone(true)
+      })
       .catch(() => setFailed(true))
   }, [accessToken, hasToken])
 
@@ -75,7 +79,7 @@ export default function ClaimClient() {
     message = 'Your browser is blocking site storage, so the link cannot survive signing in. Sign in first, then open the link from your Qaid again.'
   else if (hasToken === false) message = 'Please open the link from your Qaid again.'
   else if (failed) message = 'Something went wrong. Please open the link from your Qaid again.'
-  else if (done) message = MKA_CLAIM_NEUTRAL_COPY
+  else if (done) message = office ? MKA_OFFICE_ACCOUNT_COPY : MKA_CLAIM_NEUTRAL_COPY
 
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
