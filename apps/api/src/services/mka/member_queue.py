@@ -38,28 +38,25 @@ def is_expired(claim: MkaMemberClaim, now: Optional[datetime] = None) -> bool:
 
 
 async def expire_stale(db: AsyncSession, org_id: int) -> int:
-    """Flip this org's pending claims older than 60 days to ``expired`` (one audit row ``claim_expired`` per claim) and
-    commit. Returns the number flipped."""
-    stale = (
+    """Flip this org's pending claims older than 60 days to ``expired`` and commit, auditing ONLY the rows this call
+    flipped (``claim_expired``, via ``UPDATE ... RETURNING``, so concurrent readers never double-audit). Returns the
+    number flipped."""
+    flipped = (
         await db.execute(
-            select(MkaMemberClaim.id, MkaMemberClaim.member_id, MkaMemberClaim.user_id).where(
+            update(MkaMemberClaim)
+            .where(
                 MkaMemberClaim.org_id == org_id,
                 MkaMemberClaim.status == "pending",
                 MkaMemberClaim.created_at < cutoff(),  # type: ignore[arg-type]
             )
+            .values(status="expired", decided_at=utcnow())
+            .returning(MkaMemberClaim.id, MkaMemberClaim.member_id, MkaMemberClaim.user_id)
         )
     ).all()
-    if not stale:
-        return 0
-    result = await db.execute(
-        update(MkaMemberClaim)
-        .where(MkaMemberClaim.id.in_([r[0] for r in stale]), MkaMemberClaim.status == "pending")  # type: ignore[attr-defined]
-        .values(status="expired", decided_at=utcnow())
-    )
-    for _id, member_id, user_id in stale:
+    for _id, member_id, user_id in flipped:
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="claim_expired")
     await db.commit()
-    return int(result.rowcount or 0)
+    return len(flipped)
 
 
 async def can_manage_any(db: AsyncSession, scope: Scope) -> bool:

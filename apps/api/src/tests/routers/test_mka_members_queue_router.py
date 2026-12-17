@@ -351,3 +351,49 @@ async def test_expiry_on_read_audits_each_claim(db, org, admin_user):
     await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")
     await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")  # nothing left to expire
     assert sorted(a.member_id for a in await audits(db, "claim_expired")) == sorted([m1.id, m2.id])
+
+
+async def test_approve_racing_a_reject_does_not_link(db, org, admin_user):
+    from sqlalchemy import update as sa_update
+    from src.routers import mka_members as router_mod
+
+    m = await mk_member(db, org.id, 1)
+    c = await pending(db, org, m, await mk_user(db, org.id, 111))
+    mid, cid, admin_id = m.id, c.id, admin_user.id
+    real = router_mod._require_open
+
+    async def open_then_reject(db_session, claim):
+        await real(db_session, claim)  # the approve saw it pending ...
+        await db_session.execute(sa_update(MkaMemberClaim).where(MkaMemberClaim.id == cid).values(status="rejected"))
+        await db_session.commit()  # ... then a reject committed
+
+    with patch("src.routers.mka_members._require_open", side_effect=open_then_reject):
+        r = await call(db, admin_id, "post", f"/claims/{cid}/approve")
+    assert r.status_code == 409
+    await db.refresh(m)
+    await db.refresh(c)
+    assert m.user_id is None and c.status == "rejected"
+    assert await audits(db, "claim_approved") == [] and await audits(db, "claim_superseded") == []
+
+
+async def test_expiry_audit_not_duplicated_by_a_second_expire(db, org):
+    from src.services.mka import member_queue as q
+
+    m = await mk_member(db, org.id, 1)
+    await pending(db, org, m, await mk_user(db, org.id, 112), age_days=61)
+    org_id = org.id
+    assert await q.expire_stale(db, org_id) == 1
+    assert await q.expire_stale(db, org_id) == 0
+    assert len(await audits(db, "claim_expired")) == 1
+
+
+async def test_admin_link_with_no_actor_still_approves_targets_claim(db, org):
+    # actor None (API-token style system actor): decided_by may stay NULL
+    from src.routers.mka_members import _decide
+
+    m = await mk_member(db, org.id, 1)
+    c = await pending(db, org, m, await mk_user(db, org.id, 113))
+    assert await _decide(db, c.id, "approved", None)
+    await db.commit()
+    await db.refresh(c)
+    assert c.status == "approved" and c.decided_by is None
