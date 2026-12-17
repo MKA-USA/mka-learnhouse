@@ -32,25 +32,25 @@ from src.services.users.mka_profile import canonical_majlis, normalize_amc_id, r
 
 logger = logging.getLogger(__name__)
 
-# our field -> Salesforce report header. PLACEHOLDERS until spec open question 1 (exact Salesforce
-# field names) is answered; this is the only place that changes. Matching ignores case and padding.
+# our field -> header in the CSV format sent to the Salesforce team. This is the only place that
+# changes. Matching ignores case and padding.
 MEMBER_CSV_COLUMNS: dict[str, str] = {
-    "sf_contact_id": "Contact ID",
-    "amc_id": "AMC ID",
-    "first_name": "First Name",
-    "last_name": "Last Name",
-    "sf_email": "Email",
-    "majlis": "Majlis",
-    "tanzeem": "Tanzeem",
-    "sf_status": "Membership Status",
-    "sf_last_modified": "Last Modified Date",
-    "halqa": "Halqa",
+    "sf_contact_id": "contact_id",
+    "amc_id": "amc_id",
+    "first_name": "first_name",
+    "last_name": "last_name",
+    "sf_email": "email",
+    "majlis": "majlis",
+    "tanzeem": "tanzeem",
+    "sf_status": "status",
+    "sf_last_modified": "last_modified",
+    "halqa": "halqa",
 }
 # halqa is optional in the file; every other column must be present.
 OPTIONAL_COLUMNS = frozenset({"halqa"})
 
-# Placeholder Salesforce values (spec open question 1), compared lower-cased.
-KHADIM_TANZEEM_VALUES = frozenset({"khadim"})
+# Compared lower-cased and trimmed. The format doc's sample value is "Khuddam".
+KHADIM_TANZEEM_VALUES = frozenset({"khadim", "khuddam"})
 ACTIVE_STATUS_VALUES = frozenset({"active"})
 
 PURGE_AFTER = timedelta(days=730)
@@ -140,6 +140,13 @@ def _parse_date(raw: str) -> Optional[datetime]:
 def parse_salesforce_csv(data: bytes) -> ParsedImport:
     """Parse the export. Raises ``ValueError`` when the header row lacks a required column; any other
     problem is a per-row reject (``line``, ``contact_id``, ``reason``). Blank lines are ignored."""
+    try:
+        return _parse(data)
+    except csv.Error as exc:
+        raise ValueError(f"The file is not valid CSV: {exc}") from exc
+
+
+def _parse(data: bytes) -> ParsedImport:
     sha = hashlib.sha256(data).hexdigest()
     reader = csv.reader(io.StringIO(_decode(data), newline=""))
     header: Optional[list[str]] = None
@@ -235,8 +242,10 @@ def _profile_applier():
     """Task 3's ``apply_member_to_profile``; None until it exists so this module loads without it."""
     try:
         from src.services.mka.member_link import apply_member_to_profile
-    except ImportError:
-        return None
+    except ModuleNotFoundError as exc:
+        if exc.name == "src.services.mka.member_link":
+            return None  # Task 3 not built yet
+        raise
     return apply_member_to_profile
 
 
@@ -269,6 +278,9 @@ async def run_import(
     for r in parsed.rows:
         if contact_hash(org_id, r.sf_contact_id) in suppressed:
             report.skipped_suppressed += 1
+            continue
+        if not r.tanzeem:
+            _reject(rejects, r, "missing_tanzeem")
             continue
         if r.tanzeem not in KHADIM_TANZEEM_VALUES:
             report.skipped_non_khadim += 1
@@ -421,5 +433,6 @@ async def run_import(
                 report.profile_updates += 1
             except Exception:  # one profile must not undo a committed import
                 logger.exception("apply_member_to_profile failed for member %s", member_id)
+                await db.rollback()
                 report.profile_update_failures += 1
     return report

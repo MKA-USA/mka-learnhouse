@@ -44,7 +44,7 @@ def row(n: int, amc: str | None = None, majlis: str = "Chicago", **kw) -> dict:
         "last_name": f"Last{n}",
         "sf_email": f"m{n}@example.invalid",
         "majlis": majlis,
-        "tanzeem": "Khadim",
+        "tanzeem": "Khuddam",
         "sf_status": "Active",
         "sf_last_modified": "2026-12-01",
         "halqa": "",
@@ -100,7 +100,7 @@ async def test_import_apply_writes_members_and_import_row(db, org):
     assert set(got) == {cid(1), cid(2)}
     m2 = got[cid(2)]
     assert (m2.majlis, m2.region, m2.active) == ("Rochester", "Northeast", True)
-    assert m2.amc_id == "102" and m2.tanzeem == "khadim" and m2.last_import_id == report.import_id
+    assert m2.amc_id == "102" and m2.tanzeem == "khuddam" and m2.last_import_id == report.import_id
     imp = await db.get(MkaMemberImport, report.import_id)
     assert imp.dry_run is False and imp.counts["created"] == 2 and len(imp.file_sha256) == 64
 
@@ -201,13 +201,13 @@ async def test_import_purges_old_inactive(db, org):
 async def test_import_messy_csv(db, org):
     headers = [H[f] for f in H]
     lines = [
-        ",".join(h.upper() for h in headers),  # header case differs
+        ",".join(f" {h.upper()} " for h in headers),  # header case and padding differ
         "",
         f" {cid(1)} , 0101 ,\"Smith, Jr.\", Lee ,A@Example.INVALID, CHICAGO ,khadim, active ,12/01/2026,",
         "   ,,,,,,,,,",
         f"{cid(2)},abc12,Bad,Amc,b@example.invalid,Chicago,Khadim,Active,2026-12-01,",  # bad AMC
         f",103,No,Contact,c@example.invalid,Chicago,Khadim,Active,2026-12-01,",  # no contact id
-        f"{cid(3)},104,Short,Row,d@example.invalid,Dallas",  # short row: tanzeem/status empty
+        f"{cid(3)},104,Short,Row,d@example.invalid,Dallas",  # short row: tanzeem/status missing
         f"{cid(4)},105,Extra,Cols,e@example.invalid,Dallas,Khadim,Active,2026-12-01,,surplus",  # too many fields
         f"{cid(5)},106,Ok,Row,,Dallas,Khadim,Active,not-a-date,",
     ]
@@ -222,8 +222,32 @@ async def test_import_messy_csv(db, org):
     assert m1.sf_email == "a@example.invalid" and m1.sf_last_modified is not None
     assert got[cid(5)].sf_email is None and got[cid(5)].sf_last_modified is None
     reasons = sorted(r["reason"] for r in report.rejects)
-    assert reasons == ["invalid_amc_id", "malformed_row", "missing_contact_id"]
-    assert report.skipped_non_khadim == 1  # the short row has no tanzeem
+    assert reasons == ["invalid_amc_id", "malformed_row", "missing_contact_id", "missing_tanzeem"]
+    assert report.skipped_non_khadim == 0
+
+
+async def test_blank_tanzeem_rejected_and_keeps_member_active(db, org):
+    await do_import(db, org, [row(1), row(2)])
+    report = await do_import(db, org, [row(1), row(2, tanzeem="  ")])
+    assert [r["reason"] for r in report.rejects] == ["missing_tanzeem"]
+    assert report.deactivated == 0 and all(m.active for m in await members(db, org))
+
+
+async def test_tanzeem_spellings_accepted(db, org):
+    report = await do_import(db, org, [row(1, tanzeem=" KHADIM "), row(2, tanzeem="khuddam")])
+    assert report.created == 2 and report.skipped_non_khadim == 0
+
+
+def test_csv_reader_error_is_value_error():
+    with pytest.raises(ValueError, match="not valid CSV"):
+        parse_salesforce_csv(make_csv([row(1)]) + b"x," + b"a" * 200_000 + b"\n")  # over csv's field size limit
+
+
+def test_member_csv_columns_match_format_doc():
+    assert list(MEMBER_CSV_COLUMNS.values()) == [
+        "contact_id", "amc_id", "first_name", "last_name", "email", "majlis", "tanzeem",
+        "status", "last_modified", "halqa",
+    ]
 
 
 def test_parse_requires_headers():
