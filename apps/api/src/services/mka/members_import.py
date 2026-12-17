@@ -28,7 +28,12 @@ from sqlmodel import delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_member import MkaMember, MkaMemberImport, MkaMemberSuppression, utcnow
-from src.services.users.mka_profile import canonical_majlis, normalize_amc_id, region_for
+from src.services.users.mka_profile import (
+    canonical_majlis,
+    normalize_amc_id,
+    region_for,
+    sync_member_groups_after_save,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -424,15 +429,21 @@ async def run_import(
 
     if applier is not None:
         report.profile_updates = 0
+        synced_users: list[int] = []
         for member_id in profile_targets:
             member = await db.get(MkaMember, member_id)
             if member is None or member.user_id is None:
                 continue
+            user_id = member.user_id
             try:
-                await applier(db, member, member.user_id)
+                await applier(db, member, user_id)
                 report.profile_updates += 1
+                if user_id not in synced_users:
+                    synced_users.append(user_id)
             except Exception:  # one profile must not undo a committed import
                 logger.exception("apply_member_to_profile failed for member %s", member_id)
                 await db.rollback()
                 report.profile_update_failures += 1
+        for user_id in synced_users:  # group sync once per affected user (apply_member_to_profile does not sync)
+            await sync_member_groups_after_save(db, user_id)
     return report

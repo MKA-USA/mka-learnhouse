@@ -1,0 +1,194 @@
+"""MKA fork: member linking (the ONLY writer of roster links and of ``mka_user_profile.amc_id``).
+
+``link_member`` ties one roster row (``mka_member``) to one account. Every path (import auto-match, sign-up
+claim, Qaid-pushed claim link, Qaid approval, admin) goes through it. The winner of a race is decided by one
+conditional ``UPDATE ... WHERE user_id IS NULL`` (no read-then-write); losers change nothing.
+
+Helpers never commit unless stated; ``link_member`` / ``unlink_member`` / ``apply_member_to_profile`` own their
+transaction. Group sync is NOT done by ``apply_member_to_profile`` (the import syncs once per user afterwards).
+"""
+
+import logging
+import re
+import unicodedata
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
+from src.db.mka_user_profile import MkaUserProfile
+from src.services.users.mka_profile import region_for, sync_member_groups_after_save
+
+logger = logging.getLogger(__name__)
+
+# Roster stores Salesforce's "khuddam"; the profile enum is khadim | tifl.
+_TANZEEM_TO_PROFILE = {"khuddam": "khadim", "khadim": "khadim"}
+
+
+def profile_tanzeem(member_tanzeem: str) -> str:
+    return _TANZEEM_TO_PROFILE.get((member_tanzeem or "").strip().casefold(), "khadim")
+
+
+def _name_words(name: str) -> list[str]:
+    decomposed = unicodedata.normalize("NFKD", name or "")
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return re.sub(r"[\s\-]+", " ", stripped.casefold()).split()
+
+
+def last_name_matches(a: str, b: str) -> bool:
+    """Accent/case/hyphen-insensitive: equal, or one is a whole-word suffix of the other. Empty never matches."""
+    wa, wb = _name_words(a), _name_words(b)
+    if not wa or not wb:
+        return False
+    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    return long_[len(long_) - len(short):] == short
+
+
+async def audit(
+    db: AsyncSession,
+    *,
+    org_id: int,
+    actor_user_id: Optional[int],
+    member_id: Optional[int],
+    user_id: Optional[int],
+    action: str,
+    reason: Optional[str] = None,
+) -> None:
+    """Add an audit row to the caller's transaction (no commit)."""
+    db.add(
+        MkaMemberAudit(
+            org_id=org_id,
+            actor_user_id=actor_user_id,
+            member_id=member_id,
+            user_id=user_id,
+            action=action,
+            reason=reason,
+        )
+    )
+
+
+async def _write_profile(db: AsyncSession, member: MkaMember, user_id: int, actor_user_id: Optional[int]) -> None:
+    """Roster values onto the user's profile (no commit). If another profile holds the AMC ID, the roster wins:
+    clear it there and audit ``amc_reassigned``."""
+    if member.amc_id:
+        others = (
+            await db.execute(
+                select(MkaUserProfile).where(
+                    MkaUserProfile.amc_id == member.amc_id, MkaUserProfile.user_id != user_id  # type: ignore[arg-type]
+                )
+            )
+        ).scalars().all()
+        for other in others:
+            other.amc_id = None
+            other.updated_at = str(datetime.now())
+            db.add(other)
+            await audit(
+                db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member.id,
+                user_id=other.user_id, action="amc_reassigned", reason=f"amc {member.amc_id} moved to user {user_id}",
+            )
+        if others:
+            await db.flush()  # free the unique index before the new holder writes it
+
+    now = str(datetime.now())
+    profile = (
+        await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == user_id))  # type: ignore[arg-type]
+    ).scalars().first()
+    if profile is None:
+        profile = MkaUserProfile(user_id=user_id, created_at=now, majlis=member.majlis, region=region_for(member.majlis))
+    profile.majlis = member.majlis
+    profile.region = region_for(member.majlis)
+    profile.tanzeem = profile_tanzeem(member.tanzeem)
+    profile.amc_id = member.amc_id
+    profile.updated_at = now
+    db.add(profile)
+    await db.flush()
+
+
+async def apply_member_to_profile(db: AsyncSession, member: MkaMember, user_id: int) -> None:
+    """Import hook: push a linked member's current roster values to the profile and commit. No group sync here."""
+    await _write_profile(db, member, user_id, actor_user_id=None)
+    await db.commit()
+
+
+async def link_member(
+    db: AsyncSession, member_id: int, user_id: int, method: str, actor_user_id: Optional[int]
+) -> bool:
+    """Spec "Linking" steps 1-4 in one transaction, step 5 (group sync) after commit.
+
+    Returns ``False`` (nothing written) when the member is already linked (lost the race) or the user is already
+    linked to another roster row."""
+    now = utcnow()
+    try:
+        result = await db.execute(
+            update(MkaMember)
+            .where(MkaMember.id == member_id, MkaMember.user_id.is_(None))  # type: ignore[union-attr]
+            .values(user_id=user_id, claimed_at=now, claim_method=method, updated_at=now)
+        )
+    except IntegrityError:  # uq_mka_member_org_user: this account already holds another roster row
+        await db.rollback()
+        return False
+    if result.rowcount != 1:
+        await db.rollback()
+        return False
+
+    try:
+        member = (
+            await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
+        ).scalars().one()
+        await _write_profile(db, member, user_id, actor_user_id)
+
+        pending = (
+            await db.execute(
+                select(MkaMemberClaim).where(
+                    MkaMemberClaim.member_id == member_id,
+                    MkaMemberClaim.status == "pending",
+                    MkaMemberClaim.user_id != user_id,  # type: ignore[arg-type]
+                )
+            )
+        ).scalars().all()
+        for claim in pending:
+            claim.status = "superseded"
+            claim.decided_at = now
+            claim.decided_by = actor_user_id
+            db.add(claim)
+        await audit(
+            db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=user_id,
+            action="linked", reason=method,
+        )
+        org_id = member.org_id
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    logger.info("mka member %s linked to user %s via %s (org %s)", member_id, user_id, method, org_id)
+    await sync_member_groups_after_save(db, user_id)
+    return True
+
+
+async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) -> None:
+    """Clear the link, bump ``claim_epoch`` (outstanding claim links die) and audit. The profile is left as is."""
+    member = (
+        await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
+    ).scalars().first()
+    if member is None or member.user_id is None:
+        return
+    previous_user, org_id = member.user_id, member.org_id
+    result = await db.execute(
+        update(MkaMember)
+        .where(MkaMember.id == member_id, MkaMember.user_id == previous_user)  # type: ignore[arg-type]
+        .values(
+            user_id=None, claimed_at=None, claim_method=None,
+            claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
+        )
+    )
+    if result.rowcount != 1:  # someone else unlinked first
+        await db.rollback()
+        return
+    await audit(
+        db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user, action="unlinked",
+    )
+    await db.commit()

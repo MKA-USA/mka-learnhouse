@@ -257,7 +257,6 @@ def test_parse_requires_headers():
         parse_salesforce_csv(b"")
 
 
-@pytest.mark.xfail(strict=True, reason="apply_member_to_profile arrives in Task 3")
 async def test_reimport_updates_linked_profile(db, org, regular_user):
     await do_import(db, org, [row(1, amc="101", majlis="Chicago")])
     m = (await members(db, org))[0]
@@ -269,3 +268,20 @@ async def test_reimport_updates_linked_profile(db, org, regular_user):
     prof = await db.get(MkaUserProfile, regular_user.id)
     await db.refresh(prof)
     assert (prof.majlis, prof.region) == ("Dallas", "Gulf")
+
+
+async def test_reimport_syncs_groups_once_per_affected_user(db, org, regular_user, monkeypatch):
+    calls = []
+
+    async def fake_sync(_db, user_id):
+        calls.append(user_id)
+
+    monkeypatch.setattr("src.services.mka.members_import.sync_member_groups_after_save", fake_sync)
+    await do_import(db, org, [row(1, amc="101", majlis="Chicago")])
+    m = (await members(db, org))[0]
+    m.user_id = regular_user.id
+    db.add(MkaUserProfile(user_id=regular_user.id, majlis="Chicago", region="Midwest", amc_id="101"))
+    await db.commit()
+    uid = regular_user.id
+    await do_import(db, org, [row(1, amc="101", majlis="Dallas")])
+    assert calls == [uid]

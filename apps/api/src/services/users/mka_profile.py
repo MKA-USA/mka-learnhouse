@@ -284,23 +284,49 @@ async def _amc_taken(
     return (await db_session.execute(stmt)).first() is not None
 
 
-async def upsert_profile(
+def _locked_field_error(field: str, message: str) -> HTTPException:
+    return HTTPException(
+        status_code=422, detail=[{"field": field, "message": message, "msg": message}]
+    )
+
+
+async def _linked_member(db_session: AsyncSession, user_id: int):
+    from src.db.mka_member import MkaMember  # lazy: keeps this module importable without the roster tables
+
+    stmt = select(MkaMember).where(MkaMember.user_id == user_id)  # type: ignore[arg-type]
+    return (await db_session.execute(stmt)).scalars().first()
+
+
+async def upsert_profile_with_claim(
     db_session: AsyncSession,
     user_id: int,
     data: MkaProfileIn,
     *,
-    actor: Literal["self", "admin"] = "self",
-) -> MkaUserProfile:
-    """Full-replace upsert of a profile row.
+    actor: Literal["self", "admin", "salesforce"] = "self",
+) -> tuple[MkaUserProfile, Optional[str]]:
+    """Full-replace upsert of a profile row. Returns ``(row, claim_amc_id)``.
 
-    AMC ID is admin-managed once set (Salesforce will later be the source of
-    truth): with actor="self", if the stored row already has an amc_id it is
-    KEPT regardless of data.amc_id (no error); a first-time amc_id is allowed.
-    actor="admin" may set, change and clear it. Default is "self" (safe).
+    The roster owns AMC IDs. actor="self" NEVER writes ``amc_id``: the stored value is kept and a differing
+    submitted value is returned as ``claim_amc_id`` (a claim request for the linking flow; ``None`` when there
+    is nothing to claim). While a roster row is linked to the user, a self save may not change majlis (422) and
+    cannot pick Tifl (422); tanzeem stays "khadim". actor="admin" may set/change/clear ``amc_id`` (409 if taken);
+    actor="salesforce" is the linking routine's writer and behaves like admin without the self locks.
+    Default is "self" (safe).
     """
     row = await get_profile(db_session, user_id)
-    if actor == "self" and row is not None and row.amc_id is not None:
-        data = data.model_copy(update={"amc_id": row.amc_id})
+    claim_amc_id: Optional[str] = None
+    if actor == "self":
+        stored_amc = row.amc_id if row is not None else None
+        if data.amc_id is not None and data.amc_id != stored_amc:
+            claim_amc_id = data.amc_id
+        member = await _linked_member(db_session, user_id)
+        if member is not None:
+            if data.majlis != member.majlis:
+                raise _locked_field_error("majlis", "Majlis comes from Salesforce and cannot be changed here")
+            if data.tanzeem == Tanzeem.TIFL.value:
+                raise _locked_field_error("tanzeem", "Tanzeem comes from Salesforce; contact your Qaid to change it")
+            data = data.model_copy(update={"tanzeem": Tanzeem.KHADIM.value})
+        data = data.model_copy(update={"amc_id": stored_amc})
     if await _amc_taken(db_session, data.amc_id, exclude_user_id=user_id):
         raise HTTPException(status_code=409, detail=_AMC_TAKEN)
     now = str(datetime.now())
@@ -322,6 +348,18 @@ async def upsert_profile(
         raise
     await db_session.refresh(row)
     await sync_member_groups_after_save(db_session, user_id)
+    return row, claim_amc_id
+
+
+async def upsert_profile(
+    db_session: AsyncSession,
+    user_id: int,
+    data: MkaProfileIn,
+    *,
+    actor: Literal["self", "admin", "salesforce"] = "self",
+) -> MkaUserProfile:
+    """``upsert_profile_with_claim`` without the claim request (see it for the rules)."""
+    row, _claim = await upsert_profile_with_claim(db_session, user_id, data, actor=actor)
     return row
 
 
@@ -344,10 +382,9 @@ async def validate_signup_profile(
     db_session: AsyncSession, raw: Optional[dict], is_oauth: bool
 ) -> Optional[MkaProfileIn]:
     """Run BEFORE the user row exists. OAuth users may omit it (the gate collects it)."""
-    data = parse_profile(raw, required=not is_oauth)
-    if data is not None and await _amc_taken(db_session, data.amc_id, exclude_user_id=None):
-        raise HTTPException(status_code=409, detail=_AMC_TAKEN)
-    return data
+    # No AMC-taken check: it was an unauthenticated "is this AMC registered" oracle. ``data.amc_id`` is a claim
+    # REQUEST only; ``upsert_profile(actor="self")`` never writes it (the linking flow consumes it).
+    return parse_profile(raw, required=not is_oauth)
 
 
 async def save_signup_profile(

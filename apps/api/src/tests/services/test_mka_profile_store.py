@@ -39,6 +39,7 @@ async def test_upsert_derives_region_and_round_trips(db):
     await upsert_profile(
         db, u.id,
         MkaProfileIn(majlis="Baltimore", mobile="(703) 234-0142", amc_id="00123", tanzeem="tifl"),
+        actor="admin",
     )
     s = await profile_status(db, u.id)
     assert s == {
@@ -61,9 +62,9 @@ async def test_upsert_updates_and_rederives_region(db):
 @pytest.mark.asyncio
 async def test_duplicate_amc_is_409(db):
     a, b = await _mk_user(db, 1), await _mk_user(db, 2)
-    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="777"))
+    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="777"), actor="admin")
     with pytest.raises(HTTPException) as e:
-        await upsert_profile(db, b.id, MkaProfileIn(majlis="Zion", amc_id="777"))
+        await upsert_profile(db, b.id, MkaProfileIn(majlis="Zion", amc_id="777"), actor="admin")
     assert e.value.status_code == 409
     assert await get_profile(db, b.id) is None
 
@@ -98,12 +99,12 @@ async def test_validate_signup_profile_rules(db):
 
 
 @pytest.mark.asyncio
-async def test_validate_signup_profile_precheck_conflict(db):
+async def test_validate_signup_profile_taken_amc_is_not_a_conflict(db):
+    # was a 409 (an unauthenticated "is this AMC registered" oracle); now just a claim request
     a = await _mk_user(db, 1)
-    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="9"))
-    with pytest.raises(HTTPException) as e:
-        await validate_signup_profile(db, {"majlis": "Zion", "amc_id": "9"}, is_oauth=False)
-    assert e.value.status_code == 409
+    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="9"), actor="admin")
+    data = await validate_signup_profile(db, {"majlis": "Zion", "amc_id": "9"}, is_oauth=False)
+    assert data.amc_id == "9"
 
 
 @pytest.mark.asyncio
@@ -119,7 +120,7 @@ async def test_integrity_error_is_409_when_amc_really_taken(db, monkeypatch):
 
     u1, u2 = await _mk_user(db, 91), await _mk_user(db, 92)
     id1, id2 = u1.id, u2.id  # rollback expires ORM instances; keep plain ids
-    await upsert_profile(db, id1, MkaProfileIn(majlis="Zion", amc_id="9001"))
+    await upsert_profile(db, id1, MkaProfileIn(majlis="Zion", amc_id="9001"), actor="admin")
     real = mp._amc_taken
     calls = {"n": 0}
 
@@ -131,7 +132,7 @@ async def test_integrity_error_is_409_when_amc_really_taken(db, monkeypatch):
 
     monkeypatch.setattr(mp, "_amc_taken", fake)
     with pytest.raises(HTTPException) as e:
-        await upsert_profile(db, id2, MkaProfileIn(majlis="Zion", amc_id="9001"))
+        await upsert_profile(db, id2, MkaProfileIn(majlis="Zion", amc_id="9001"), actor="admin")
     assert e.value.status_code == 409
     assert (await get_profile(db, id1)).amc_id == "9001"  # session still usable
     assert await get_profile(db, id2) is None
