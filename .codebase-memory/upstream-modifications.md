@@ -2111,3 +2111,23 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 +    tags=["mka-members"],
 +)
 ```
+
+### MKA error-report scrubbing (Sentry)
+
+- **Date**: 2026-12-17
+- **File**: `apps/api/app.py` (upstream-owned)
+- **Reason**: roster PII (names, emails, AMC IDs) must never reach an error report. Sentry is not configured on dev/prod today; this is preventive. `sentry_sdk.init` has no hook for these defaults and `_before_send` is the only scrub point, so five one-line edits. All logic is fork-only (`apps/api/src/services/mka/observability.py`, tests `src/tests/services/mka/test_observability.py`): `scrub_event` strips frame vars everywhere and, for roster events, request body/cookies/query string, user/extra, breadcrumbs and any exception/log message containing `@` or 6+ digits; `harden_engine` sets `hide_parameters=True` on the app's SQLAlchemy engine (no bind values in `StatementError` text).
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/api/app.py`; run `cd apps/api && uv run --no-sync --with greenlet pytest src/tests/services/mka/test_observability.py -q`.
+
+```diff
+ import sentry_sdk
++from src.services.mka.observability import harden_engine, scrub_event  # MKA fork
+@@ _before_send, last line
+-    return event
++    return scrub_event(event)  # MKA fork: roster PII out of error reports (see src/services/mka/observability.py)
+@@ in the `if ...sentry_config.dsn:` block, just before sentry_sdk.init(
++    harden_engine()  # MKA fork: no SQL bind parameters in error text
+@@ sentry_sdk.init(...) kwargs, after send_default_pii=False
++        include_local_variables=False,  # MKA fork: no frame variables (roster PII)
++        max_request_body_size="never",  # MKA fork
+```

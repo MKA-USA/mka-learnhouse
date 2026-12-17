@@ -10,7 +10,7 @@ from src.db.mka_member import MkaMemberViewAudit
 from src.db.organization_config import OrganizationConfig
 from src.db.roles import Role, RoleTypeEnum
 from src.services.mka import member_view_audit as va
-from src.services.mka.compliance_scope import Scope, resolve_scope as real_resolve_scope
+from src.services.mka.compliance_scope import Scope
 from src.tests.routers.mka_compliance_world import add_course
 from src.tests.routers.test_mka_members_import_router import session_client, token_client
 from src.tests.routers.test_mka_members_report_router import fake_scopes, report
