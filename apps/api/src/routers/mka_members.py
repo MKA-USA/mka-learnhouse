@@ -9,6 +9,12 @@
 * ``GET ""`` (``org_slug``, ``state``), ``POST /claims/{id}/approve|reject``: the Qaid queue. Scope is
   ``scope_manages_member`` (admins, superadmins, majlis/region Qaideen); everybody else gets 403.
 * ``POST /{member_id}/link`` and ``/unlink``: org ADMIN (role 1) or superadmin only, never maintainers or Qaideen.
+* ``GET /report`` (``org_slug``, ``course_uuid``): member-wide course report. Scope is ``resolve_scope`` exactly as for the
+  compliance reports (membership, MFA, token rights); ``all`` gets rollups only, region/majlis Qaideen rollups + their
+  rows, department Mohtamims rollups for their department's courses. Maintainers are NOT excluded here (reports are not
+  member management).
+* ``GET /report/courses``: the member-wide courses the viewer may report on (same scope rules).
+* ``GET`` / ``PUT /courses`` (``org_slug``): the member-wide course list; org ADMIN (role 1) or superadmin, no API tokens.
 """
 
 from typing import Optional
@@ -17,13 +23,14 @@ import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
 from src.db import mka_member as _mka_member  # noqa: F401  (registers the roster tables with SQLModel metadata at startup)
-from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
+from src.db.courses.courses import Course
+from src.db.mka_member import MkaMember, MkaMemberClaim, MkaMemberCourse, utcnow
 from src.db.organizations import Organization
 from src.db.users import User
 from src.routers.mka_attributes import _resolve_admin, _target_user
@@ -31,9 +38,10 @@ from src.security.auth import get_authenticated_user
 from src.services.email.utils import get_org_signup_base_url
 from src.services.mka import member_claim_token as claim_token
 from src.services.mka import member_queue as queue
+from src.services.mka import member_reports as reports
 from src.services.mka import members_import as imp
 from src.services.mka.member_link import audit, link_member, unlink_member
-from src.services.mka.compliance_scope import resolve_scope
+from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
 
@@ -336,3 +344,98 @@ async def api_admin_unlink(
         raise HTTPException(status_code=409, detail="This member is not linked")
     await unlink_member(db_session, member_id, int(admin.actor_user_id))  # type: ignore[arg-type]
     return {"status": "unlinked"}
+
+
+# --- member-wide course reports -----------------------------------------------------------------------------------
+
+
+@router.get("/report")
+async def api_member_report(
+    request: Request,
+    response: Response,
+    org_slug: str = Query(..., description="Org slug"),
+    course_uuid: str = Query(..., max_length=200, description="A member-wide course"),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    scope = await resolve_scope(request, current_user, None, org_slug, db_session)
+    _link, course = await reports.resolve_report_course(db_session, scope, course_uuid)  # 403 / 404
+    return await reports.member_report(db_session, scope, course)
+
+
+@router.get("/report/courses")
+async def api_report_courses(
+    request: Request,
+    response: Response,
+    org_slug: str = Query(..., description="Org slug"),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[dict]:
+    """The member-wide courses the viewer can open a report for (same scope rules as ``/report``)."""
+    response.headers["Cache-Control"] = "private, no-store"
+    scope = await resolve_scope(request, current_user, None, org_slug, db_session)
+    return await reports.viewer_courses(db_session, scope)
+
+
+class MemberCourseIn(BaseModel):
+    course_uuid: str = Field(..., max_length=200)
+    department: Optional[str] = Field(None, max_length=100)
+
+
+async def _member_courses(db_session: AsyncSession, org_id: int) -> list[dict]:
+    rows = (
+        await db_session.execute(
+            select(MkaMemberCourse, Course)
+            .join(Course, Course.id == MkaMemberCourse.course_id)
+            .where(MkaMemberCourse.org_id == org_id, Course.org_id == org_id)
+            .order_by(Course.name, MkaMemberCourse.id)  # type: ignore[arg-type]
+        )
+    ).all()
+    return [{"course_uuid": c.course_uuid, "name": c.name, "department": link.department} for link, c in rows]
+
+
+@router.get("/courses")
+async def api_list_member_courses(
+    response: Response,
+    org_slug: str = Query(..., description="Org slug"),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[dict]:
+    response.headers["Cache-Control"] = "private, no-store"
+    admin = await _resolve_admin(current_user, None, org_slug, db_session)
+    return await _member_courses(db_session, admin.org_id)
+
+
+@router.put("/courses")
+async def api_set_member_courses(
+    body: list[MemberCourseIn],
+    response: Response,
+    org_slug: str = Query(..., description="Org slug"),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[dict]:
+    """Replace the whole list. Every course must belong to the org (404 otherwise, nothing is written)."""
+    response.headers["Cache-Control"] = "private, no-store"
+    admin = await _resolve_admin(current_user, None, org_slug, db_session)
+    wanted: dict[int, Optional[str]] = {}
+    for item in body:
+        course = (
+            await db_session.execute(
+                select(Course).where(Course.org_id == admin.org_id, Course.course_uuid.in_(uuid_candidates(item.course_uuid)))  # type: ignore[attr-defined]
+            )
+        ).scalars().first()
+        if course is None:
+            raise HTTPException(status_code=404, detail="Course not found")
+        if course.id in wanted:
+            raise HTTPException(status_code=422, detail="A course can be listed only once")
+        wanted[int(course.id)] = (item.department or "").strip() or None  # type: ignore[arg-type]
+    await db_session.execute(delete(MkaMemberCourse).where(MkaMemberCourse.org_id == admin.org_id))  # type: ignore[arg-type]
+    for course_id, department in wanted.items():
+        db_session.add(MkaMemberCourse(org_id=admin.org_id, course_id=course_id, department=department))
+    await audit(
+        db_session, org_id=admin.org_id, actor_user_id=admin.actor_user_id, member_id=None, user_id=None,
+        action="member_courses_set", reason=f"{len(wanted)} courses",
+    )
+    await db_session.commit()
+    return await _member_courses(db_session, admin.org_id)

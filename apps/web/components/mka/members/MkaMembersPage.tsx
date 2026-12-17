@@ -7,6 +7,7 @@ import { Button } from '@components/ui/button'
 import { Breadcrumbs } from '@components/Objects/Breadcrumbs/Breadcrumbs'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import { ErrorState, StateCard } from '@components/mka/compliance/states'
+import MkaMemberReport from '@components/mka/members/MkaMemberReport'
 import {
   approveClaim,
   listMembers,
@@ -17,10 +18,11 @@ import {
   type MemberState,
 } from '@services/mka/memberQueue'
 
-type Tab = Extract<MemberState, 'unclaimed' | 'pending'>
+type Tab = Extract<MemberState, 'unclaimed' | 'pending'> | 'report'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'unclaimed', label: 'Unclaimed' },
   { id: 'pending', label: 'Pending' },
+  { id: 'report', label: 'Report' },
 ]
 
 /**
@@ -37,8 +39,8 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
 
   const { data, isPending, error, refetch } = useQuery({
     queryKey: key,
-    queryFn: () => listMembers(orgslug, tab, token as string),
-    enabled: !!token,
+    queryFn: () => listMembers(orgslug, tab as 'unclaimed' | 'pending', token as string),
+    enabled: !!token && tab !== 'report',
     retry: false,
   })
 
@@ -72,17 +74,21 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
         ))}
       </div>
 
-      <input
-        type="search"
-        aria-label="Search by name or majlis"
-        placeholder="Search by name or majlis"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="mb-4 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
-      />
+      {tab === 'report' ? null : (
+        <input
+          type="search"
+          aria-label="Search by name or majlis"
+          placeholder="Search by name or majlis"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="mb-4 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
+        />
+      )}
 
       <div id="members-panel" role="tabpanel" aria-labelledby={`members-tab-${tab}`}>
-        {!token || isPending ? (
+        {tab === 'report' ? (
+          token ? <MkaMemberReport orgslug={orgslug} token={token} /> : <div className="h-40 animate-pulse rounded-lg bg-gray-100" aria-hidden="true" />
+        ) : !token || isPending ? (
           <div className="h-40 animate-pulse rounded-lg bg-gray-100" aria-hidden="true" />
         ) : error ? (
           <ErrorState error={error} onRetry={() => refetch()} />
