@@ -128,6 +128,9 @@ async def mint_token(db: AsyncSession, member: MkaMember, issued_by: int) -> tup
     return f"{body}.{sig}", expires_at
 
 
+_INT64_MAX = 2**63 - 1
+
+
 def _parse(token: str) -> Optional[tuple[str, int, int, int]]:
     """Signature-valid ``(jti, member_id, epoch, exp)`` or ``None`` for anything malformed or tampered."""
     try:
@@ -137,13 +140,16 @@ def _parse(token: str) -> Optional[tuple[str, int, int, int]]:
         jti, member_id, epoch, exp = payload["j"], payload["m"], payload["e"], payload["x"]
         if not isinstance(jti, str) or any(type(v) is not int for v in (member_id, epoch, exp)):
             return None
+        # a signature-valid token can still carry a value no database integer holds: refuse it cleanly
+        if not (0 < member_id <= _INT64_MAX and 0 <= epoch <= _INT64_MAX and 0 <= exp <= _INT64_MAX):
+            return None
         if not hmac.compare_digest(_unb64(sig), _sign(secret, jti, member_id, epoch, exp)):
             return None
         return jti, member_id, epoch, exp
     except ClaimSecretMissing:
         logger.warning("MKA claim link redeem refused: secret not configured")
         return None
-    except (ValueError, KeyError, TypeError, binascii.Error, UnicodeError, AttributeError):
+    except (ValueError, KeyError, TypeError, OverflowError, binascii.Error, UnicodeError, AttributeError):
         return None
 
 

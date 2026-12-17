@@ -104,7 +104,7 @@ async def _id_scope(request: Request, current_user, org_id: int, db_session: Asy
     try:
         return await resolve_scope(request, current_user, org_id, None, db_session)
     except HTTPException as exc:
-        if exc.status_code == 403:
+        if exc.status_code in (401, 403, 404, 422):  # every refusal reads the same (API-token 422 included)
             raise _not_allowed() from None
         raise
 
@@ -114,7 +114,7 @@ async def _id_admin(current_user, org_id: int, db_session: AsyncSession):
     try:
         return await _resolve_admin(current_user, org_id, None, db_session)
     except HTTPException as exc:
-        if exc.status_code == 403:
+        if exc.status_code in (401, 403, 404, 422):  # every refusal reads the same (API-token 422 included)
             raise _not_allowed() from None
         raise
 

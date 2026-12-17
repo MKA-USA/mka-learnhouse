@@ -61,6 +61,9 @@ def _sign(secret: bytes, action: str, jti: str, member_id: int, user_id: int, ep
     return hmac.new(secret, f"own|{action}|{jti}|{member_id}|{user_id}|{epoch}|{exp}".encode(), hashlib.sha256).digest()
 
 
+_INT64_MAX = 2**63 - 1
+
+
 def _parse(token: str) -> Optional[tuple[str, str, int, int, int, int]]:
     """Signature-valid ``(action, jti, member_id, user_id, epoch, exp)`` or ``None`` for anything malformed."""
     try:
@@ -72,6 +75,8 @@ def _parse(token: str) -> Optional[tuple[str, str, int, int, int, int]]:
             return None
         if any(type(v) is not int for v in (member_id, user_id, epoch, exp)):
             return None
+        if not (0 < member_id <= _INT64_MAX and 0 < user_id <= _INT64_MAX and 0 <= epoch <= _INT64_MAX and 0 <= exp <= _INT64_MAX):
+            return None  # signature-valid but outside the database integer range
         if not hmac.compare_digest(_unb64(sig), _sign(secret, action, jti, member_id, user_id, epoch, exp)):
             return None
         return action, jti, member_id, user_id, epoch, exp

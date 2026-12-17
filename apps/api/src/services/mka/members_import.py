@@ -309,16 +309,22 @@ async def run_import(
     candidates = drop_duplicates(candidates, lambda c: c.row.sf_contact_id, "duplicate_contact_in_file")
     candidates = drop_duplicates(candidates, lambda c: c.amc_id, "duplicate_amc_in_file")
 
-    # An AMC ID still held by a contact this file does not touch cannot move: reject instead of colliding.
-    touched = {c.row.sf_contact_id for c in candidates}
-    held_by_untouched = {m.amc_id: cid for cid, m in existing.items() if m.amc_id and cid not in touched}
-    kept: list[_Candidate] = []
-    for c in candidates:
-        if c.amc_id and held_by_untouched.get(c.amc_id, c.row.sf_contact_id) != c.row.sf_contact_id:
-            _reject(rejects, c.row, "amc_held_by_other_contact")
-        else:
-            kept.append(c)
-    candidates = kept
+    # An AMC ID still held by a contact this file does not touch cannot move: reject instead of colliding. Rejections
+    # are decided BEFORE anything is considered freed: a rejected row keeps the AMC ID it holds (it is "untouched"
+    # from then on), which can in turn block another row that wanted that ID, so repeat until nothing changes. Every
+    # pass removes at least one candidate, so this ends. Dry run and apply share this code path.
+    while True:
+        touched = {c.row.sf_contact_id for c in candidates}
+        held_by_untouched = {m.amc_id: cid for cid, m in existing.items() if m.amc_id and cid not in touched}
+        kept: list[_Candidate] = []
+        for c in candidates:
+            if c.amc_id and held_by_untouched.get(c.amc_id, c.row.sf_contact_id) != c.row.sf_contact_id:
+                _reject(rejects, c.row, "amc_held_by_other_contact")
+            else:
+                kept.append(c)
+        if len(kept) == len(candidates):
+            break
+        candidates = kept
     candidate_ids = {c.row.sf_contact_id for c in candidates}
 
     # --- plan ---------------------------------------------------------------------------------------

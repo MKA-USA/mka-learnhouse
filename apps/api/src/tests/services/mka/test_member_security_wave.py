@@ -592,3 +592,23 @@ async def _pending_rows(db, org):
     from src.services.mka.compliance_scope import Scope
 
     return await queue.list_members(db, Scope("all", org.id, "superadmin", 1), "pending")
+
+
+async def test_the_ownership_token_parser_refuses_out_of_range_integers(monkeypatch):
+    import base64
+    import json
+
+    from src.services.mka import member_ownership as own
+
+    monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", "test-secret-not-real")
+    secret = own._secret()
+
+    def forge(**over):
+        p = {"a": "confirm", "j": "x", "m": 1, "u": 1, "e": 0, "x": 2_000_000_000, **over}
+        sig = own._sign(secret, p["a"], p["j"], p["m"], p["u"], p["e"], p["x"]) if max(p["m"], p["u"]) < 2**63 else b"\0"
+        enc = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()  # noqa: E731
+        return f"{enc(json.dumps(p).encode())}.{enc(sig)}"
+
+    assert own._parse(forge()) is not None
+    for bad in ({"m": 2**63}, {"u": 2**64}, {"m": 0}, {"u": -1}, {"e": -1}, {"x": 10**30}):
+        assert own._parse(forge(**bad)) is None, bad

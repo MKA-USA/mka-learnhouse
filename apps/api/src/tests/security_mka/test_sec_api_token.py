@@ -76,7 +76,7 @@ async def test_a_token_is_refused_on_the_queue_and_on_every_decision(db, world, 
                              (f"/{world.mid('dallas')}/link", {"json": {"user_id": 1}}),
                              (f"/{world.mid('dallas')}/unlink", {})):
                 r = await c.post(f"{base}{path}", **kw)
-                assert r.status_code in (403, 422), (update, path, r.text)
+                assert r.status_code == 403 and r.json() == {"detail": "Not allowed"}, (update, path, r.text)
                 assert "token=" not in r.text
                 for value in ("Zebraquill", "Yarrowmint", "9001001", "003SEC0000000"):
                     assert value not in r.text
@@ -148,6 +148,6 @@ async def test_a_token_cannot_mint_a_link_even_with_full_access(db, world, seede
     async with await token_client(db, world.org.id, update=True, name="mint") as c:
         for key in ("dallas", "austin", "boston"):
             r = await c.post(f"/api/v1/mka/members/{world.mid(key)}/claim-link")
-            assert r.status_code in (403, 422), (key, r.text)  # 422 = resolve_scope's token gate
+            assert r.status_code == 403 and r.json() == {"detail": "Not allowed"}, (key, r.text)
     assert await token_rows(db) == []
     assert await state_snapshot(db) == before
