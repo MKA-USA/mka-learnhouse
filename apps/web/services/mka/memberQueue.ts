@@ -10,6 +10,7 @@ export type MemberClaim = {
   account_name: string
   account_email: string
   created_at: string
+  last_name_matches: boolean
 }
 
 export type MemberRow = {

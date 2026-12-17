@@ -1,5 +1,5 @@
 'use client'
-import React, { useState } from 'react'
+import React, { type Dispatch, type SetStateAction, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { BarChart3 } from 'lucide-react'
@@ -186,7 +186,7 @@ function LessonsTable({ lessons }: { lessons: ReportLesson[] }) {
 }
 
 /** One column per identity field the API returned, so a wider scope shows fewer columns. */
-function MembersTable({ rows, all, search, onSearch }: { rows: ReportRow[]; all: ReportRow[]; search: string; onSearch: (value: string) => void }) {
+function MembersTable({ rows, all, search, onSearch }: { rows: ReportRow[]; all: ReportRow[]; search: string; onSearch: Dispatch<SetStateAction<string>> }) {
   const first = all[0]
   const has = (k: keyof ReportRow) => first !== undefined && k in first
   return (

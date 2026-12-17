@@ -127,6 +127,11 @@ function MemberCell({ row }: { row: MemberRow }) {
           Claimed by {row.claim.account_name || 'an account'} ({row.claim.account_email})
         </p>
       ) : null}
+      {row.claim ? (
+        <p className="mt-0.5 text-xs text-gray-500">
+          {row.claim.last_name_matches ? 'Last name matches' : 'Last name differs'}
+        </p>
+      ) : null}
     </div>
   )
 }

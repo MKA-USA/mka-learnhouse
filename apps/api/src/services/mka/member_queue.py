@@ -89,6 +89,8 @@ def _row(member: MkaMember, state: str, claim: Optional[tuple] = None) -> dict:
         row["claim"] = {
             "id": c.id, "account_name": name, "account_email": user.email,
             "created_at": c.created_at.isoformat(),
+            # self-claims store the reason; a claim without it (import_match mismatch, legacy) is "differs"
+            "last_name_matches": c.reason == "last_name_match",
         }
     return row
 

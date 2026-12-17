@@ -193,7 +193,7 @@ async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
             "by_region": lesson_by_region, "by_majlis": lesson_by_majlis,
         })
 
-    return {
+    out = {
         "course": {"course_uuid": course.course_uuid, "name": course.name, "lessons_total": total},
         "rollup": {
             "overall": _finish(overall),
@@ -201,5 +201,7 @@ async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
             "by_majlis": _rolled(by_majlis, ("region", "majlis")),
         },
         "lessons": lessons,
-        "rows": rows,
     }
+    if scope.source != "token":  # an API token gets the rollup and lessons only, never row-level data
+        out["rows"] = rows
+    return out

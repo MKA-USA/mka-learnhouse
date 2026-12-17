@@ -112,7 +112,7 @@ async def course_activities(db: AsyncSession, course_id: int, org_id: Optional[i
             select(Activity.id, Activity.activity_uuid, Activity.name, Chapter.name)
             .select_from(ChapterActivity)
             .join(Activity, Activity.id == ChapterActivity.activity_id)
-            .join(Chapter, Chapter.id == ChapterActivity.chapter_id)
+            .outerjoin(Chapter, Chapter.id == ChapterActivity.chapter_id)
             .outerjoin(
                 CourseChapter,
                 (CourseChapter.chapter_id == ChapterActivity.chapter_id) & (CourseChapter.course_id == ChapterActivity.course_id),
@@ -120,7 +120,7 @@ async def course_activities(db: AsyncSession, course_id: int, org_id: Optional[i
             .where(*where)
             .order_by(
                 CourseChapter.order.asc().nulls_last(),  # type: ignore[attr-defined]
-                Chapter.id, ChapterActivity.order, Activity.id,  # type: ignore[arg-type]
+                ChapterActivity.chapter_id, ChapterActivity.order, Activity.id,  # type: ignore[arg-type]
             )
         )
     ).all()

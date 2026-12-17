@@ -8,8 +8,13 @@ Org: a claim only matches roster rows of ONE explicit org (sign-up passes the or
 the org(s) the account already belongs to. No org at all -> ``claim_no_org`` (audited), nothing linked.
 Rate limiting fails CLOSED: if the limiter errors there is no lookup and no link (``rate_limit_unavailable``).
 
-Transactions: ``link_member`` commits on success and leaves the session untouched on ``False``, so every audit/claim
-row for an outcome is added right before one commit at the end of ``claim_by_amc`` (never half-written state).
+A self-claim NEVER links (decided 2026-12-16, because AMC IDs appear in leadership reports): an AMC ID that resolves
+to an active, unlinked member always creates a pending claim for the Qaid, with reason ``last_name_match`` or
+``last_name_mismatch`` so the Qaid can tell them apart. Only the Qaid's approval, an admin, verified-email automatch,
+a profile that already holds the AMC (``automatch`` rule 1) or a claim link links.
+
+Transactions: every audit/claim row for an outcome is added right before one commit at the end of ``claim_by_amc``
+(never half-written state).
 """
 
 import logging
@@ -163,16 +168,12 @@ async def _claim_by_amc(
     elif member.user_id is not None:
         await note("already_linked", member.id, "member already claimed", member.org_id)
     else:
-        member_id, member_org = member.id, member.org_id
-        if last_name_matches(user_last, member.last_name):
-            if await link_member(db, member_id, user_id, "signup_amc", user_id):
-                return  # link_member committed and audited
-            await note("already_linked", member_id, "lost race", member_org)
-        else:
-            await _add_pending(
-                db, org_id=member_org, member_id=member_id, user_id=user_id, source=source, reason="last_name_mismatch",
-                amc_id=amc_id,
-            )
+        # Decided 2026-12-16: an AMC ID (which leadership reports show) plus a last name is never enough to link.
+        # Every self-claim is a pending claim for the Qaid; the reason tells the two cases apart.
+        reason = "last_name_match" if last_name_matches(user_last, member.last_name) else "last_name_mismatch"
+        await _add_pending(
+            db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source, reason=reason, amc_id=amc_id
+        )
     await db.commit()
 
 

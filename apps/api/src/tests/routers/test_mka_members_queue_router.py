@@ -45,8 +45,8 @@ async def call(db, uid, method, path, scopes=None, **kw):
             return await getattr(c, method)(f"{BASE}{path}", **kw)
 
 
-async def pending(db, org, member, user, age_days=0):
-    assert await _add_pending(db, org_id=org.id, member_id=member.id, user_id=user.id, source="signup_amc", reason="x")
+async def pending(db, org, member, user, age_days=0, reason="x"):
+    assert await _add_pending(db, org_id=org.id, member_id=member.id, user_id=user.id, source="signup_amc", reason=reason)
     await db.commit()
     claim = (await db.execute(select(MkaMemberClaim).where(
         MkaMemberClaim.member_id == member.id, MkaMemberClaim.user_id == user.id))).scalars().one()
@@ -87,7 +87,7 @@ async def test_list_filtered_by_scope(db, org, admin_user, regular_user):
     rows = (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")).json()
     assert len(rows) == 1 and rows[0]["id"] == boston.id and rows[0]["state"] == "pending"
     assert rows[0]["claim"]["account_email"] == claimant.email and rows[0]["claim"]["account_name"] == "U 40"
-    assert set(rows[0]["claim"]) == {"id", "account_name", "account_email", "created_at"}
+    assert set(rows[0]["claim"]) == {"id", "account_name", "account_email", "created_at", "last_name_matches"}
     # the pending row never reaches a Qaid outside the member's unit
     assert (await call(db, q_majlis.id, "get", f"?org_slug={org.slug}&state=pending", scopes)).json() == []
     assert len((await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=all")).json()) == 3
@@ -97,6 +97,15 @@ async def test_list_filtered_by_scope(db, org, admin_user, regular_user):
     linked = (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=linked&user_id={claimant.id}")).json()
     assert [(x["id"], x["state"]) for x in linked] == [(dallas.id, "linked")]
     assert (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=linked&user_id=99999")).json() == []
+
+
+async def test_pending_rows_carry_last_name_matches(db, org, admin_user):
+    m1 = await mk_member(db, org.id, 1)
+    m2 = await mk_member(db, org.id, 2)
+    await pending(db, org, m1, await mk_user(db, org.id, 60), reason="last_name_match")
+    await pending(db, org, m2, await mk_user(db, org.id, 61), reason="last_name_mismatch")
+    rows = (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")).json()
+    assert {r["id"]: r["claim"]["last_name_matches"] for r in rows} == {m1.id: True, m2.id: False}
 
 
 async def test_list_forbidden_for_non_managers(db, org, admin_user, regular_user):
@@ -113,7 +122,8 @@ async def test_approve_links_and_supersedes(db, org, admin_user, regular_user):
     m = await mk_member(db, org.id, 1, majlis="Dallas")
     winner = await mk_user(db, org.id, 50)
     loser = await mk_user(db, org.id, 51)
-    c_win, c_lose = await pending(db, org, m, winner), await pending(db, org, m, loser)
+    c_win = await pending(db, org, m, winner, reason="last_name_match")  # a self-claim only links on approval
+    c_lose = await pending(db, org, m, loser)
     q = await mk_user(db, org.id, 52)
     scopes = {q.id: qaid(org.id, q.id)}
     r = await call(db, q.id, "post", f"/claims/{c_win.id}/approve", scopes)

@@ -217,6 +217,25 @@ async def test_report_non_member_wide_course_404(db, org, other_org):
     assert (await resolve_report_course(db, ALL(org), "mw2"))[1].id == 2  # the bare uuid resolves too (stored as course_mw2)
 
 
+async def test_report_token_scope_has_no_rows(db, org):
+    course = await world(db, org)
+    report = await member_report(db, Scope("all", org.id, "token"), course)
+    assert "rows" not in report
+    assert report["rollup"]["overall"]["total"] > 0 and report["lessons"]
+    assert "rows" in await member_report(db, ALL(org), course)  # an admin still gets rows
+
+
+async def test_course_activities_keeps_lessons_whose_chapter_row_is_missing(db, org):
+    from sqlalchemy import delete
+    from src.db.courses.chapters import Chapter
+
+    await member_wide(db, org, n_lessons=2)
+    await db.execute(delete(Chapter))
+    await db.commit()
+    acts = await course_activities(db, 1, org.id)
+    assert [a["name"] for a in acts] == ["act101", "act102"] and all(a["chapter_name"] is None for a in acts)
+
+
 async def test_report_other_scopes_403(db, org):
     await member_wide(db, org)
     for kind in ("own", "none"):
