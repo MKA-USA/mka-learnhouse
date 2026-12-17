@@ -6,7 +6,6 @@ import { BarChart3 } from 'lucide-react'
 import { Button } from '@components/ui/button'
 import { ErrorState, StateCard } from '@components/mka/compliance/states'
 import { getAllOrgCourses } from '@services/courses/courses'
-import { memberName } from '@services/mka/memberQueue'
 import {
   DEPARTMENT_OPTIONS,
   REPORT_STATES,
@@ -14,9 +13,12 @@ import {
   listMemberCourses,
   listReportCourses,
   pct,
+  reportRowName,
   setMemberCourses,
   type MemberCourse,
   type ReportBucket,
+  type ReportLesson,
+  type ReportRow,
 } from '@services/mka/memberReport'
 
 const stateLabel = (id: string) => REPORT_STATES.find((s) => s.id === id)?.label ?? id
@@ -81,7 +83,7 @@ function ReportBody({ orgslug, token, courseUuid }: { orgslug: string; token: st
 
   const { overall, by_region, by_majlis } = data.rollup
   const needle = search.trim().toLowerCase()
-  const rows = (data.rows ?? []).filter((r) => !needle || `${memberName(r)} ${r.majlis}`.toLowerCase().includes(needle))
+  const rows = data.rows.filter((r) => !needle || `${reportRowName(r)} ${r.amc_id ?? ''} ${r.majlis}`.toLowerCase().includes(needle))
   return (
     <div className="space-y-6">
       <section aria-label="Overall">
@@ -101,35 +103,136 @@ function ReportBody({ orgslug, token, courseUuid }: { orgslug: string; token: st
         rows={by_majlis.map((m) => ({ key: `${m.region}/${m.majlis}`, name: `${m.majlis} (${m.region})`, bucket: m }))}
       />
 
-      {data.rows ? (
-        <section aria-label="Members">
-          <h2 className="mb-2 text-base font-bold text-gray-900">Members</h2>
-          <input
-            type="search"
-            aria-label="Search by name or majlis"
-            placeholder="Search by name or majlis"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="mb-3 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
-          />
-          <ul className="divide-y divide-gray-100 rounded-xl bg-white nice-shadow">
-            {rows.map((r) => (
-              <li key={r.member_id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
-                <span className="min-w-0">
-                  <span className="font-semibold text-gray-900">{memberName(r)}</span>
-                  <span className="ms-2 text-gray-500">{r.majlis}</span>
-                </span>
-                <span className="text-gray-700">
-                  {stateLabel(r.state)}
-                  {r.state === 'in_progress' ? ` (${r.lessons_done} of ${r.lessons_total})` : ''}
-                </span>
-              </li>
-            ))}
-            {rows.length === 0 ? <li className="p-3 text-sm text-gray-500">No matches.</li> : null}
-          </ul>
-        </section>
-      ) : null}
+      <LessonsTable lessons={data.lessons} />
+
+      <MembersTable rows={rows} all={data.rows} search={search} onSearch={setSearch} />
     </div>
+  )
+}
+
+/** Per-lesson completions against the whole visible roster, with a region / majlis drill-down. */
+function LessonsTable({ lessons }: { lessons: ReportLesson[] }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const [by, setBy] = useState<'region' | 'majlis'>('region')
+  if (lessons.length === 0) return null
+  return (
+    <section aria-label="Lessons">
+      <h2 className="mb-2 text-base font-bold text-gray-900">Lessons</h2>
+      <div className="overflow-x-auto rounded-xl bg-white nice-shadow">
+        <table className="w-full text-start text-sm">
+          <thead className="text-xs text-gray-500">
+            <tr>
+              <th scope="col" className="p-3 font-medium">Lesson</th>
+              <th scope="col" className="p-3 font-medium">Completed</th>
+              <th scope="col" className="p-3 font-medium">Rate</th>
+              <th scope="col" className="p-3 font-medium"><span className="sr-only">Breakdown</span></th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {lessons.map((l) => {
+              const expanded = open === l.activity_uuid
+              const split = Object.entries(by === 'region' ? l.by_region : l.by_majlis).sort(([a], [b]) => a.localeCompare(b))
+              return (
+                <React.Fragment key={l.activity_uuid}>
+                  <tr>
+                    <th scope="row" className="p-3 font-medium text-gray-900">
+                      {l.name}
+                      <span className="block text-xs font-normal text-gray-500">{l.chapter}</span>
+                    </th>
+                    <td className="p-3">{l.completed}</td>
+                    <td className="p-3">{pct(l.completion_rate)}</td>
+                    <td className="p-3 text-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="bg-white"
+                        aria-expanded={expanded}
+                        onClick={() => setOpen(expanded ? null : l.activity_uuid)}
+                      >
+                        {expanded ? 'Hide' : 'Breakdown'}
+                      </Button>
+                    </td>
+                  </tr>
+                  {expanded ? (
+                    <tr>
+                      <td colSpan={4} className="bg-gray-50 p-3">
+                        <div className="mb-2 flex gap-2" role="group" aria-label="Group by">
+                          {(['region', 'majlis'] as const).map((k) => (
+                            <Button key={k} type="button" size="sm" variant={by === k ? 'default' : 'outline'} aria-pressed={by === k} onClick={() => setBy(k)}>
+                              {k === 'region' ? 'Region' : 'Majlis'}
+                            </Button>
+                          ))}
+                        </div>
+                        <ul className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                          {split.map(([name, n]) => (
+                            <li key={name} className="flex justify-between gap-2">
+                              <span className="text-gray-700">{name}</span>
+                              <span className="font-medium text-gray-900">{n}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </td>
+                    </tr>
+                  ) : null}
+                </React.Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+/** One column per identity field the API returned, so a wider scope shows fewer columns. */
+function MembersTable({ rows, all, search, onSearch }: { rows: ReportRow[]; all: ReportRow[]; search: string; onSearch: (value: string) => void }) {
+  const first = all[0]
+  const has = (k: keyof ReportRow) => first !== undefined && k in first
+  return (
+    <section aria-label="Members">
+      <h2 className="mb-2 text-base font-bold text-gray-900">Members</h2>
+      <input
+        type="search"
+        aria-label="Search by name, AMC ID or majlis"
+        placeholder="Search by name, AMC ID or majlis"
+        value={search}
+        onChange={(e) => onSearch(e.target.value)}
+        className="mb-3 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
+      />
+      <div className="overflow-x-auto rounded-xl bg-white nice-shadow">
+        <table className="w-full text-start text-sm">
+          <thead className="text-xs text-gray-500">
+            <tr>
+              <th scope="col" className="p-3 font-medium">Name</th>
+              {has('amc_id') ? <th scope="col" className="p-3 font-medium">AMC ID</th> : null}
+              {has('email') ? <th scope="col" className="p-3 font-medium">Email</th> : null}
+              <th scope="col" className="p-3 font-medium">Majlis</th>
+              <th scope="col" className="p-3 font-medium">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {rows.map((r) => (
+              <tr key={r.member_id}>
+                <th scope="row" className="p-3 font-semibold text-gray-900">{reportRowName(r)}</th>
+                {has('amc_id') ? <td className="p-3">{r.amc_id ?? ''}</td> : null}
+                {has('email') ? <td className="p-3">{r.email ?? ''}</td> : null}
+                <td className="p-3">{r.majlis}</td>
+                <td className="p-3 text-gray-700">
+                  {stateLabel(r.state)}
+                  {r.state === 'in_progress' ? ` (${r.steps_done} of ${r.steps_total})` : ''}
+                </td>
+              </tr>
+            ))}
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="p-3 text-sm text-gray-500">No matches.</td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 }
 

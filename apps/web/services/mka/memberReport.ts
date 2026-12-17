@@ -15,23 +15,44 @@ export type ReportBucket = Record<MemberReportState, number> & { total: number; 
 export type ReportMajlis = ReportBucket & { region: string; majlis: string }
 export type ReportRegion = ReportBucket & { region: string }
 
+/** Identity fields shrink as the viewer's scope widens; the API decides which are present (majlis Qaid: all; regional
+ *  Qaid: first name, last initial, AMC ID; national / department: first name, AMC ID). */
 export type ReportRow = {
   member_id: number
-  first_name: string
-  last_name: string
+  state: MemberReportState
+  steps_done: number
+  steps_total: number
   majlis: string
   region: string
-  state: MemberReportState
-  lessons_done: number
-  lessons_total: number
+  first_name?: string
+  last_name?: string
+  last_initial?: string
+  amc_id?: string | null
+  email?: string | null
+  claimed?: boolean
+}
+
+export type ReportLesson = {
+  activity_uuid: string
+  name: string
+  chapter: string
+  completed: number
+  /** Completed / every active roster member in the viewer's scope (claimed or not). */
+  completion_rate: number
+  by_region: Record<string, number>
+  by_majlis: Record<string, number>
 }
 
 export type MemberReport = {
   course: { course_uuid: string; name: string; lessons_total: number }
   rollup: { overall: ReportBucket; by_region: ReportRegion[]; by_majlis: ReportMajlis[] }
-  /** Only for a majlis / region Qaid, and only for members inside their unit. */
-  rows?: ReportRow[]
+  lessons: ReportLesson[]
+  rows: ReportRow[]
 }
+
+/** The name as far as the API revealed it ("Ali Khan", "Ali K.", or "Ali"). */
+export const reportRowName = (r: ReportRow) =>
+  [r.first_name, r.last_name ?? r.last_initial].filter(Boolean).join(' ').trim() || 'Unnamed member'
 
 export type MemberCourse = { course_uuid: string; name: string; department: string | null }
 

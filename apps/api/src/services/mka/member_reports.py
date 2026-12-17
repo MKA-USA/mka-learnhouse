@@ -1,4 +1,4 @@
-"""MKA fork: member-wide course reports (member roster, Task 7).
+"""MKA fork: member-wide course reports (member roster, Tasks 7 and 9).
 
 Denominator: ``mka_member`` rows with ``active=true`` in the viewer's scope. Per member, for ONE member-wide course:
 
@@ -7,16 +7,20 @@ Denominator: ``mka_member`` rows with ``active=true`` in the viewer's scope. Per
   course's published lessons (``trail_counts``, the same counting the officeholder compliance read model uses:
   ``completed`` = all lessons done, ``in_progress`` = at least one, else ``not_started``).
 
-Scope (decided by ``compliance_scope.resolve_scope``, the same resolver the compliance reports use):
+Scope (decided by ``compliance_scope.resolve_scope``, the same resolver the compliance reports use) limits the members
+and sets how much identity each ``rows`` entry carries. The server enforces the tiers; the client never filters:
 
-* ``all``                          national rollup only: no names, no ``rows`` key;
-* ``filtered`` by region / majlis  the rollup plus ``rows``, both limited to members inside the filter;
-* ``filtered`` by department       all active members (members have no department), rollup only, and only for
-                                   courses whose member-wide setting names that department (403 otherwise);
-* ``own`` / ``none``               403.
+* ``filtered`` majlis (majlis Qaid)      ``first_name``, ``last_name``, ``amc_id``, ``email``, ``claimed``;
+* ``filtered`` region (regional Qaid)    ``first_name``, ``last_initial``, ``amc_id``;
+* ``all`` (national / admin) and ``filtered`` department (department head: all members, only for courses whose
+  member-wide setting names that department, 403 otherwise)   ``first_name``, ``amc_id``;
+* ``own`` / ``none``                     403.
 
-A course that is not member-wide (or is not this org's) is a 404. ``member_report`` runs 3 queries however many
-members there are (members, published-lesson total, completed-step counts).
+``last_name`` / ``email`` / ``user_id`` / ``sf_contact_id`` never leave the majlis tier. ``lessons`` breaks the course down
+per published lesson (completions and rate against the whole visible active roster, by region and by majlis).
+
+A course that is not member-wide (or is not this org's) is a 404. ``member_report`` runs 5 queries however many members
+there are (members, lesson total, completed-step counts, lesson list, completions per lesson).
 """
 
 from __future__ import annotations
@@ -123,48 +127,79 @@ def _rolled(groups: dict[tuple, dict], keys: tuple[str, ...]) -> list[dict]:
     return [_finish({**dict(zip(keys, key)), **bucket}) for key, bucket in sorted(groups.items())]
 
 
+def _identity(scope: Scope, m) -> dict:
+    """The identity fields of one row, by the viewer's tier (see the module docstring)."""
+    if scope.kind == "filtered" and scope.filter_field == "majlis":
+        return {
+            "first_name": m.first_name, "last_name": m.last_name, "amc_id": m.amc_id, "email": m.sf_email,
+            "claimed": m.user_id is not None,
+        }
+    if scope.kind == "filtered" and scope.filter_field == "region":
+        last = (m.last_name or "").strip()
+        return {"first_name": m.first_name, "last_initial": f"{last[0]}." if last else "", "amc_id": m.amc_id}
+    return {"first_name": m.first_name, "amc_id": m.amc_id}
+
+
 async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
     """The report for one member-wide course. The caller has resolved the course with :func:`resolve_report_course`."""
     require_report_viewer(scope)
     members = (
         await db.execute(
             select(
-                MkaMember.id, MkaMember.first_name, MkaMember.last_name, MkaMember.majlis, MkaMember.region,
-                MkaMember.user_id,
+                MkaMember.id, MkaMember.first_name, MkaMember.last_name, MkaMember.amc_id, MkaMember.sf_email,
+                MkaMember.majlis, MkaMember.region, MkaMember.user_id,
             )
             .where(MkaMember.org_id == scope.org_id, MkaMember.active.is_(True), *_scope_clauses(scope))  # type: ignore[attr-defined]
             .order_by(MkaMember.id)  # type: ignore[arg-type]
         )
     ).all()
-    total = await trail_counts.total_steps(db, int(course.id))  # type: ignore[arg-type]
+    org_id, course_id = int(scope.org_id), int(course.id)  # type: ignore[arg-type]
+    total = await trail_counts.total_steps(db, course_id, org_id)
     linked = [m.user_id for m in members if m.user_id is not None]
-    done = await trail_counts.count_completed_steps(db, int(course.id), linked)  # type: ignore[arg-type]
+    done = await trail_counts.count_completed_steps(db, course_id, linked, org_id)
+    activities = await trail_counts.course_activities(db, course_id, org_id)
+    by_activity = await trail_counts.completed_by_activity(db, course_id, linked, org_id)
 
     overall = _bucket()
     by_region: dict[tuple, dict] = {}
     by_majlis: dict[tuple, dict] = {}
     rows = []
-    with_rows = scope.kind == "filtered" and scope.filter_field in MEMBER_COLUMNS
     for m in members:
         n_done = done.get(m.user_id, 0) if m.user_id is not None else 0
         state = _state(m.user_id, n_done, total)
         for bucket in (overall, by_region.setdefault((m.region,), _bucket()), by_majlis.setdefault((m.region, m.majlis), _bucket())):
             bucket["total"] += 1
             bucket[state] += 1
-        if with_rows:
-            rows.append({
-                "member_id": m.id, "first_name": m.first_name, "last_name": m.last_name, "majlis": m.majlis,
-                "region": m.region, "state": state, "lessons_done": n_done, "lessons_total": total,
-            })
+        rows.append({
+            "member_id": m.id, "state": state, "steps_done": n_done, "steps_total": total,
+            "majlis": m.majlis, "region": m.region, **_identity(scope, m),
+        })
 
-    report = {
+    roster = len(members)
+    lessons = []
+    for act in activities:
+        finished = by_activity.get(act["activity_id"], set())
+        lesson_by_region = {r: 0 for (r,) in by_region}
+        lesson_by_majlis = {mj: 0 for (_r, mj) in by_majlis}
+        completed = 0
+        for m in members:
+            if m.user_id is not None and m.user_id in finished:
+                completed += 1
+                lesson_by_region[m.region] += 1
+                lesson_by_majlis[m.majlis] += 1
+        lessons.append({
+            "activity_uuid": act["activity_uuid"], "name": act["name"], "chapter": act["chapter_name"],
+            "completed": completed, "completion_rate": round(completed / roster, 4) if roster else 0.0,
+            "by_region": lesson_by_region, "by_majlis": lesson_by_majlis,
+        })
+
+    return {
         "course": {"course_uuid": course.course_uuid, "name": course.name, "lessons_total": total},
         "rollup": {
             "overall": _finish(overall),
             "by_region": _rolled(by_region, ("region",)),
             "by_majlis": _rolled(by_majlis, ("region", "majlis")),
         },
+        "lessons": lessons,
+        "rows": rows,
     }
-    if with_rows:
-        report["rows"] = rows
-    return report

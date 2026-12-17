@@ -48,23 +48,26 @@ def report(org, uuid="course_one"):
     return f"/report?org_slug={org.slug}&course_uuid={uuid}"
 
 
-async def test_report_admin_gets_rollup_only(db, org, admin_user):
+async def test_report_admin_gets_first_name_and_amc_rows(db, org, admin_user):
     r = await call(db, admin_user.id, "get", report(org))
     assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
     body = r.json()
-    assert "rows" not in body and body["rollup"]["overall"]["total"] == 2 and body["course"]["course_uuid"] == "course_one"
+    assert body["rollup"]["overall"]["total"] == 2 and body["course"]["course_uuid"] == "course_one"
+    assert {frozenset(row) for row in body["rows"]} == {frozenset({"member_id", "state", "steps_done", "steps_total", "majlis", "region", "first_name", "amc_id"})}
+    assert len(body["lessons"]) == 2 and "last_name" not in r.text and "example.invalid" not in r.text
 
 
 async def test_report_qaid_gets_rows_only_inside_scope(db, org, admin_user, regular_user):
     qaid = {regular_user.id: Scope("filtered", org.id, "attribute_filter", regular_user.id, filter_field="majlis", filter_value="Boston")}
     body = (await call(db, regular_user.id, "get", report(org), qaid)).json()
     assert [row["majlis"] for row in body["rows"]] == ["Boston"]
+    assert {"last_name", "email", "claimed", "amc_id"} <= set(body["rows"][0]) and "user_id" not in body["rows"][0]
 
 
 async def test_report_department_scope(db, org, regular_user):
     dept = {regular_user.id: Scope("filtered", org.id, "attribute_filter", regular_user.id, filter_field="department", filter_value="tabligh")}
     ok = await call(db, regular_user.id, "get", report(org), dept)
-    assert ok.status_code == 200 and "rows" not in ok.json()
+    assert ok.status_code == 200 and len(ok.json()["rows"]) == 2 and "last_name" not in ok.text
     db_course = await call(db, regular_user.id, "get", report(org, "course_two"), dept)
     assert db_course.status_code == 404  # not member-wide at all
 
