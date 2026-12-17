@@ -72,7 +72,7 @@ async def test_mint_requires_scope(db, org, admin_user, regular_user, user_role)
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "private, no-store"
     body = r.json()
-    assert "/mka/claim?t=" in body["url"] and body["expires_at"]
+    assert "/mka/claim?token=" in body["url"] and body["expires_at"]
     assert (await post_mint(db, admin_user.id, m.id, scopes)).status_code == 200
 
 
@@ -81,7 +81,7 @@ async def test_mint_503_without_secret(db, org, admin_user, monkeypatch):
     monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", "")
     r = await post_mint(db, admin_user.id, m.id)
     assert r.status_code == 503
-    assert "t=" not in r.text
+    assert "token=" not in r.text
 
 
 async def test_mint_linked_member_409(db, org, admin_user):
@@ -103,7 +103,7 @@ async def test_end_to_end_mint_and_redeem_is_always_submitted(db, org, admin_use
     m = await mk_member(db, org.id)
     recipient = await mk_user(db, org.id, 30)
     r = await post_mint(db, admin_user.id, m.id)
-    token = r.json()["url"].split("t=")[1]
+    token = r.json()["url"].split("token=")[1]
     ok = await redeem(db, recipient.id, token)
     again = await redeem(db, recipient.id, token)
     junk = await redeem(db, recipient.id, "junk")
@@ -117,7 +117,7 @@ async def test_end_to_end_mint_and_redeem_is_always_submitted(db, org, admin_use
 async def test_redeem_unverified_looks_the_same_and_links_nothing(db, org, admin_user):
     m = await mk_member(db, org.id)
     recipient = await mk_user(db, org.id, 31, verified=False)
-    token = (await post_mint(db, admin_user.id, m.id)).json()["url"].split("t=")[1]
+    token = (await post_mint(db, admin_user.id, m.id)).json()["url"].split("token=")[1]
     r = await redeem(db, recipient.id, token)
     assert r.json() == {"status": "submitted"}
     await db.refresh(m)
@@ -127,7 +127,7 @@ async def test_redeem_unverified_looks_the_same_and_links_nothing(db, org, admin
 async def test_redeem_rate_limited_does_nothing_but_looks_the_same(db, org, admin_user):
     m = await mk_member(db, org.id)
     recipient = await mk_user(db, org.id, 32)
-    token = (await post_mint(db, admin_user.id, m.id)).json()["url"].split("t=")[1]
+    token = (await post_mint(db, admin_user.id, m.id)).json()["url"].split("token=")[1]
     with patch(RL_PATCH, return_value=(False, 99, 60)):
         r = await redeem(db, recipient.id, token)
     assert r.json() == {"status": "submitted"}
@@ -143,7 +143,7 @@ async def test_maintainer_minter_loses_power_before_redeem(db, org, admin_user):
     """A link minted by an admin who is later demoted to maintainer no longer redeems."""
     m = await mk_member(db, org.id)
     recipient = await mk_user(db, org.id, 33)
-    token = (await post_mint(db, admin_user.id, m.id)).json()["url"].split("t=")[1]
+    token = (await post_mint(db, admin_user.id, m.id)).json()["url"].split("token=")[1]
     db.add(Role(id=2, name="Maintainer", org_id=org.id, role_type=RoleTypeEnum.TYPE_ORGANIZATION, role_uuid="role_maint",
                 rights={}, creation_date=str(datetime.now()), update_date=str(datetime.now())))
     uo = (await db.execute(select(UserOrganization).where(UserOrganization.user_id == admin_user.id))).scalars().one()

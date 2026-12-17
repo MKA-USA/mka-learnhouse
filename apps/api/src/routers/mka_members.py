@@ -93,7 +93,7 @@ async def api_mint_claim_link(
     org = await db_session.get(Organization, member.org_id)
     token, expires_at = await claim_token.mint_token(db_session, member, int(user_id))
     base = await get_org_signup_base_url(org.slug, request, db_session=db_session, org_id=org.id)  # type: ignore[union-attr]
-    return {"url": f"{base.rstrip('/')}/mka/claim?t={token}", "expires_at": expires_at.isoformat()}
+    return {"url": f"{base.rstrip('/')}/mka/claim?token={token}", "expires_at": expires_at.isoformat()}
 
 
 @router.post("/claim/redeem")

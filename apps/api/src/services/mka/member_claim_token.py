@@ -5,9 +5,9 @@ key is ``MKA_MEMBER_CLAIM_SECRET``, read at call time; without it minting is ref
 Tokens, secrets and signatures are never logged or audited (the ``jti`` is fine).
 
 Redeem outcome is NEVER visible to the caller (the HTTP layer always answers ``submitted``). Order of checks:
-signature -> single-use consume of the jti row (atomic ``UPDATE .. WHERE used_at IS NULL``, done whether or not
-linking later succeeds) -> exp -> claim_epoch == member.claim_epoch -> redeemer is in the member's org ->
-``inbox_proven`` -> the MINTER's CURRENT scope still covers the member -> ``link_member(.., "claim_link")``.
+signature -> signed exp -> token row (exists, unused, not expired) -> epoch -> redeemer in the member's org ->
+``inbox_proven`` -> the MINTER's CURRENT scope still covers the member -> atomic consume + ``link_member(..,
+"claim_link")`` in one commit. The jti is burned only on terminal outcomes (see :func:`redeem`).
 """
 
 import base64
@@ -77,11 +77,11 @@ def _sign(secret: bytes, jti: str, member_id: int, epoch: int, exp: int) -> byte
     return hmac.new(secret, f"{jti}|{member_id}|{epoch}|{exp}".encode(), hashlib.sha256).digest()
 
 
-def can_manage_member(scope: Scope, member: MkaMember) -> bool:
-    """Pure scope check shared with the approval queue (task 6). Superadmin / ``admin_role`` see every member;
+def _scope_could_manage(scope: Scope, member: MkaMember) -> bool:
+    """Pure scope check (private; use :func:`scope_manages_member`). Superadmin / ``admin_role`` see every member;
     a filtered Qaid scope (``majlis`` or ``region``) must match the member. A department filter, ``own`` and
-    ``none`` never manage members. NOTE ``admin_role`` also covers org maintainers: the async
-    :func:`scope_manages_member` narrows that to real admins (spec: v1 mints for admins and Qaid scope only)."""
+    ``none`` never manage members. NOTE ``admin_role`` also covers org maintainers, which
+    :func:`scope_manages_member` narrows to real admins."""
     if scope.org_id != member.org_id:
         return False
     if scope.source in {"superadmin", "admin_role"}:
@@ -92,8 +92,9 @@ def can_manage_member(scope: Scope, member: MkaMember) -> bool:
 
 
 async def scope_manages_member(db: AsyncSession, scope: Scope, member: MkaMember) -> bool:
-    """:func:`can_manage_member` minus maintainers (``admin_role`` scope but not the org admin role)."""
-    if not can_manage_member(scope, member):
+    """THE scope predicate for managing a roster member (Task 6, the approval queue, reuses it): superadmin, org
+    ADMIN (not maintainers), or a filtered majlis/region Qaid whose unit matches the member."""
+    if not _scope_could_manage(scope, member):
         return False
     if scope.source == "admin_role":
         membership = await get_user_org(scope.user_id or 0, member.org_id, db)
@@ -158,12 +159,19 @@ async def _minter_covers(db: AsyncSession, request: Optional[Request], issued_by
 
 
 async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Request] = None) -> bool:
-    """True only when ``user`` was linked. Never raises for outcomes. Commits (consume + audit) on every path
-    that passed the signature check."""
+    """True only when ``user`` was linked. Never raises for outcomes.
+
+    Recoverable rejections (``not_in_org``, ``email_not_verified``, ``minter_lost_scope``) are audited WITHOUT using
+    up the jti, so the recipient can fix the cause (verify the email) and open the same link again. The jti is
+    consumed only on terminal outcomes: success, expired, ``epoch_mismatch`` and a ``link_member`` that returned
+    False. The consume and ``link_member`` share one commit."""
     parsed = _parse(token or "")
     if parsed is None:
         return False
     jti, member_id, epoch, exp = parsed
+    now = utcnow()
+    if exp < _ts(now):  # signed expiry, checked before any database access
+        return False
     user_id = int(user.id)
 
     member = await db.get(MkaMember, member_id)
@@ -171,7 +179,9 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
         return False
     org_id = member.org_id
 
-    async def reject(why: str) -> bool:
+    async def finish(why: str, *, burn: bool) -> bool:
+        if burn:
+            await _consume(db, jti, member_id, user_id, now)
         await audit(
             db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
             action="claim_link_rejected", reason=f"{why} jti={jti}",
@@ -179,8 +189,34 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
         await db.commit()
         return False
 
-    now = utcnow()
-    consumed = await db.execute(
+    row = (
+        await db.execute(
+            select(MkaMemberClaimToken).where(MkaMemberClaimToken.jti == jti, MkaMemberClaimToken.member_id == member_id)
+        )
+    ).scalars().first()
+    if row is None or row.used_at is not None:
+        return await finish("unknown_or_used", burn=False)
+    if row.expires_at < now:
+        return await finish("expired", burn=True)
+    if row.claim_epoch != epoch or member.claim_epoch != epoch:
+        return await finish("epoch_mismatch", burn=True)
+    if await get_user_org(user_id, org_id, db) is None:
+        return await finish("not_in_org", burn=False)
+    if not inbox_proven(user):
+        return await finish("email_not_verified", burn=False)
+    if not await _minter_covers(db, request, row.issued_by, member):
+        return await finish("minter_lost_scope", burn=False)
+
+    if not await _consume(db, jti, member_id, user_id, now):  # lost a race with another redeem
+        return await finish("unknown_or_used", burn=False)
+    if not await link_member(db, member_id, user_id, "claim_link", row.issued_by):  # commits on success
+        return await finish("not_linked", burn=False)  # consume is already pending in this session
+    return True
+
+
+async def _consume(db: AsyncSession, jti: str, member_id: int, user_id: int, now) -> bool:
+    """Atomic single use: exactly one caller flips ``used_at``. No commit."""
+    result = await db.execute(
         update(MkaMemberClaimToken)
         .where(
             MkaMemberClaimToken.jti == jti,
@@ -189,22 +225,7 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
         )
         .values(used_at=now, used_by=user_id)
     )
-    if consumed.rowcount != 1:
-        return await reject("unknown_or_used")
-    row = (await db.execute(select(MkaMemberClaimToken).where(MkaMemberClaimToken.jti == jti))).scalars().one()
-    if exp < _ts(now) or row.expires_at < now or row.claim_epoch != epoch:
-        return await reject("expired")
-    if member.claim_epoch != epoch:
-        return await reject("epoch_changed")
-    if await get_user_org(user_id, org_id, db) is None:
-        return await reject("not_in_org")
-    if not inbox_proven(user):
-        return await reject("email_not_verified")
-    if not await _minter_covers(db, request, row.issued_by, member):
-        return await reject("minter_lost_scope")
-    if not await link_member(db, member_id, user_id, "claim_link", row.issued_by):
-        return await reject("not_linked")
-    return True
+    return result.rowcount == 1
 
 
 def rate_state(user_id: int, ip: Optional[str]) -> str:

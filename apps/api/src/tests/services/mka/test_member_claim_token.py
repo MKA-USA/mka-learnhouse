@@ -69,18 +69,18 @@ async def reload(db, member):
     return member
 
 
-def test_can_manage_member_rules():
+def test_scope_could_manage_rules():
     m = MkaMember(org_id=1, sf_contact_id="x", majlis="Dallas", region="Gulf", tanzeem="khuddam", sf_status="Active")
-    assert mct.can_manage_member(Scope("all", 1, "superadmin", 1), m)
-    assert mct.can_manage_member(Scope("all", 1, "admin_role", 1), m)
-    assert mct.can_manage_member(qaid_scope(1, 1), m)
-    assert mct.can_manage_member(qaid_scope(1, 1, "region", " gulf "), m)
-    assert not mct.can_manage_member(qaid_scope(1, 1, "majlis", "Austin"), m)
-    assert not mct.can_manage_member(qaid_scope(1, 1, "department", "tabligh"), m)
-    assert not mct.can_manage_member(Scope("all", 1, "org_update_right", 1), m)
-    assert not mct.can_manage_member(Scope("all", 1, "token"), m)
-    assert not mct.can_manage_member(Scope("own", 1, "author", 1), m)
-    assert not mct.can_manage_member(Scope("all", 2, "admin_role", 1), m)  # other org
+    assert mct._scope_could_manage(Scope("all", 1, "superadmin", 1), m)
+    assert mct._scope_could_manage(Scope("all", 1, "admin_role", 1), m)
+    assert mct._scope_could_manage(qaid_scope(1, 1), m)
+    assert mct._scope_could_manage(qaid_scope(1, 1, "region", " gulf "), m)
+    assert not mct._scope_could_manage(qaid_scope(1, 1, "majlis", "Austin"), m)
+    assert not mct._scope_could_manage(qaid_scope(1, 1, "department", "tabligh"), m)
+    assert not mct._scope_could_manage(Scope("all", 1, "org_update_right", 1), m)
+    assert not mct._scope_could_manage(Scope("all", 1, "token"), m)
+    assert not mct._scope_could_manage(Scope("own", 1, "author", 1), m)
+    assert not mct._scope_could_manage(Scope("all", 2, "admin_role", 1), m)  # other org
 
 
 async def test_mint_without_secret_raises_and_writes_nothing(db, org, monkeypatch):
@@ -168,6 +168,56 @@ async def test_redeem_requires_email_verified(db, org):
         assert await mct.redeem(db, token, unverified) is False
     assert (await reload(db, m)).user_id is None
     assert "email_not_verified" in (await audits(db, "claim_link_rejected"))[0].reason
+    row = (await db.execute(select(MkaMemberClaimToken))).scalars().one()
+    assert row.used_at is None  # recoverable: the token survives
+
+
+async def test_unverified_then_verified_redeem_succeeds(db, org):
+    qaid = await mk_user(db, org.id, 1)
+    u = await mk_user(db, org.id, 2, verified=False)
+    m = await mk_member(db, org.id)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, u) is False
+        u.email_verified = True
+        await db.commit()
+        assert await mct.redeem(db, token, u) is True
+    assert (await reload(db, m)).user_id == u.id
+
+
+async def test_not_in_org_redeem_leaves_token_usable(db, org, other_org):
+    qaid = await mk_user(db, org.id, 1)
+    outsider = await mk_user(db, other_org.id, 2)
+    insider = await mk_user(db, org.id, 3)
+    m = await mk_member(db, org.id)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, outsider) is False
+        assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is None
+        assert await mct.redeem(db, token, insider) is True
+
+
+async def test_minter_lost_scope_does_not_burn_token(db, org):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2)
+    m = await mk_member(db, org.id)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id, "majlis", "Austin")):
+        assert await mct.redeem(db, token, a) is False
+    assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is None
+
+
+async def test_epoch_mismatch_burns_with_own_reason(db, org):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2)
+    m = await mk_member(db, org.id)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    m.claim_epoch += 1
+    await db.commit()
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is False
+    assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is not None
+    assert "epoch_mismatch" in (await audits(db, "claim_link_rejected"))[0].reason
 
 
 async def test_redeem_unproven_selfhosted_signup_rejected(db, org):
