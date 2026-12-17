@@ -107,12 +107,22 @@ async def test_full_pii_tier_fails_closed_without_leaking(db, org, regular_user)
         assert secret not in r.text
 
 
-async def test_admin_tier_fails_open(db, org, admin_user):
+async def test_admin_report_fails_open(db, org, admin_user):
     def boom(*a, **k):
         raise RuntimeError("db down F1 AMC0001")
     with patch.object(va.MkaMemberViewAudit, "__init__", side_effect=boom):
         r = await get(db, admin_user.id, report(org))
     assert r.status_code == 200
+
+
+async def test_admin_queue_fails_closed_without_leaking(db, org, admin_user):
+    def boom(*a, **k):
+        raise RuntimeError("db down F1 AMC0001")
+    with patch.object(va.MkaMemberViewAudit, "__init__", side_effect=boom):
+        q = await get(db, admin_user.id, f"?org_slug={org.slug}&state=all")
+    assert q.status_code == 503 and q.json() == {"detail": "Audit unavailable"}
+    for secret in PII:
+        assert secret not in q.text
 
 
 async def test_redacted_tier_fails_open_and_logs_ids_only(db, org, regular_user, caplog):
