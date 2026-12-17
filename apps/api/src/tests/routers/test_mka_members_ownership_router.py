@@ -120,11 +120,35 @@ async def test_no_email_without_the_secret_or_when_the_send_fails(db, org, monke
 async def test_test_recipient_redirect_applies(db, org, monkeypatch):
     monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", "qa@test.invalid")
     _u, m, box = await provisional_with_email(db, org)
-    assert box.sent[0]["to"] == "qa@test.invalid" and box.sent[0]["subject"].startswith("[TEST -> parent@test.invalid]")
+    assert box.sent[0]["to"] == "qa@test.invalid" and box.sent[0]["subject"].startswith("[TEST -> p***@t***.invalid]")
     # the roster owner never got it: the notice stays required (the link cannot auto-confirm) and the audit says so
     assert (await db.get(MkaMember, m.id, populate_existing=True)).owner_notice == "required"
     actions = [a.action for a in (await db.execute(select(MkaMemberAudit))).scalars().all()]
     assert "ownership_email_test_delivery" in actions and "ownership_email_sent" not in actions
+
+
+async def test_test_redirect_masks_the_address_and_carries_no_live_token(db, org, monkeypatch):
+    monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", "qa@test.invalid")
+    _u, _m, box = await provisional_with_email(db, org, sf_email="parent@test.invalid")
+    (msg,) = box.sent
+    for part in (msg["subject"], msg["body"], msg["text"]):
+        assert "parent@test.invalid" not in part and "parent" not in part
+    assert "p***@t***.invalid" in msg["subject"] and "TEST REDIRECT" in msg["text"]
+    assert "token=" not in msg["body"] and "token=" not in msg["text"] and box.tokens() == {}
+    # every minted token is unrevealed: nothing in the mail can redeem one
+    assert "action=confirm" not in msg["text"] and "action=reject" not in msg["text"]
+
+
+def test_mask_address():
+    assert own.mask_address("jane.doe@gmail.com") == "j***@g***.com"
+    assert own.mask_address("garbage") == "***" and own.mask_address("") == "***"
+
+
+async def test_non_redirected_mail_keeps_live_links_and_subject(db, org):
+    _u, _m, box = await provisional_with_email(db, org)
+    (msg,) = box.sent
+    assert msg["subject"] == "An Ilm account was linked to your MKA membership" and "TEST" not in msg["text"]
+    assert set(box.tokens()) == {"confirm", "reject"}
 
 
 # --- confirm / reject -----------------------------------------------------------------------------------------------

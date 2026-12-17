@@ -104,8 +104,20 @@ def ip_limited(ip: Optional[str]) -> bool:
 # --- sending ------------------------------------------------------------------------------------------------------
 
 
-def render_ownership_email(*, first_name: str, confirm_url: str, reject_url: str) -> tuple[str, str, str]:
-    """``(subject, html, text)``. No AMC ID, no account email, no other personal data: just the first name."""
+def mask_address(address: str) -> str:
+    """``j***@g***.com``: enough to tell test mails apart, never the real address (test-redirect subjects and notes)."""
+    local, _, domain = (address or "").strip().partition("@")
+    host, dot, tld = domain.rpartition(".")
+    if not local or not domain:
+        return "***"
+    return f"{local[0]}***@{(host[:1] + '***') if host else '***'}{dot}{tld}"
+
+
+def render_ownership_email(
+    *, first_name: str, confirm_url: str, reject_url: str, test_note: Optional[str] = None
+) -> tuple[str, str, str]:
+    """``(subject, html, text)``. No AMC ID, no account email, no other personal data: just the first name.
+    ``test_note`` (test-recipient redirect only) is shown first; the caller then passes inert, token-free links."""
     who = _plain(first_name)
     confirm_url, reject_url = _url(confirm_url), _url(reject_url)
     hello = f"Hello {who}," if who else "Hello,"
@@ -114,7 +126,8 @@ def render_ownership_email(*, first_name: str, confirm_url: str, reject_url: str
     subject = "An Ilm account was linked to your MKA membership"
     html = (
         '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:560px">'
-        f'<p style="margin:0 0 12px">{_esc(hello)}</p>'
+        + (f'<p style="margin:0 0 12px;padding:8px;background:#fff3cd">{_esc(test_note)}</p>' if test_note else "")
+        + f'<p style="margin:0 0 12px">{_esc(hello)}</p>'
         f'<p style="margin:0 0 12px">{_esc(line)}</p>'
         f'<p style="margin:0 0 16px">{_esc(ask)}</p>'
         f'<p style="margin:0 0 16px"><a href="{_esc(confirm_url)}" style="display:inline-block;padding:10px 18px;'
@@ -123,7 +136,7 @@ def render_ownership_email(*, first_name: str, confirm_url: str, reject_url: str
         '<p style="margin:16px 0 0;color:#666;font-size:12px">This is an automatic notice from MKA USA.</p></div>'
     )
     text = "\n\n".join(
-        [hello, line, ask, f"Yes, this is me: {confirm_url}", f"This wasn't me: {reject_url}", "This is an automatic notice from MKA USA."]
+        ([test_note] if test_note else []) + [hello, line, ask, f"Yes, this is me: {confirm_url}", f"This wasn't me: {reject_url}", "This is an automatic notice from MKA USA."]
     ) + "\n"
     return subject, html, text
 
@@ -203,14 +216,24 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
         )
     await db.commit()  # the tokens exist (and the rate limit holds) before the mail leaves
 
-    subject, html_body, text_body = render_ownership_email(
-        first_name=first_name,
-        confirm_url=f"{base}{PAGE_PATH}?action=confirm&token={confirm_token}",
-        reject_url=f"{base}{PAGE_PATH}?action=reject&token={reject_token}",
-    )
-    to = redirect or address
     if redirect:
-        subject = f"[TEST -> {address}] {subject}"
+        # A test-redirected mail must carry neither the real recipient address nor a live token: the links are inert
+        # (the minted tokens exist only to hold the 24-hour limit and are never revealed).
+        masked = mask_address(address)
+        subject, html_body, text_body = render_ownership_email(
+            first_name=first_name,
+            confirm_url=f"{base}{PAGE_PATH}?test_redirect=1",
+            reject_url=f"{base}{PAGE_PATH}?test_redirect=1",
+            test_note=f"TEST REDIRECT: this notice would have gone to {masked}. The links below are inert.",
+        )
+        subject = f"[TEST -> {masked}] {subject}"
+    else:
+        subject, html_body, text_body = render_ownership_email(
+            first_name=first_name,
+            confirm_url=f"{base}{PAGE_PATH}?action=confirm&token={confirm_token}",
+            reject_url=f"{base}{PAGE_PATH}?action=reject&token={reject_token}",
+        )
+    to = redirect or address
     try:
         await asyncio.to_thread(
             lambda: email_pipeline.deliver_message(to=to, subject=subject, body=html_body, text=text_body, sender_name=org_name)
