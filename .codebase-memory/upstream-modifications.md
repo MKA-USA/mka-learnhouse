@@ -2111,3 +2111,13 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 +    tags=["mka-members"],
 +)
 ```
+
+## Manual upstream sync 2026-12-17 (sync/upstream-manual-2)
+
+Resolved by hand after the bot gave up. Conflicts and how they were resolved (hooks previously undocumented are logged here):
+
+- `apps/api/pyproject.toml`: `pydantic-ai-slim` MUST keep the `mcp` extra: `pydantic-ai-slim[openai,anthropic,google,mistral,mcp]==<upstream version>`. Upstream dropped the extra (it pins `mcp==2.3.0` separately), but the fork's Brand Center client (`src/tests/mka_brand`, `pydantic_ai.mcp.MCPToolset`) needs `fastmcp`, which only the extra pulls in. Dropping it breaks test collection. Also keep `"typesafe-sdk==0.7.2"` (Jev entry above). All other pins: take upstream. Lockfile: take upstream's, then `cd apps/api && uv lock`.
+- `packages/react/package.json`: the fork adds six dependencies upstream does not have: `@icons-pack/react-simple-icons`, `@radix-ui/react-slot`, `@radix-ui/react-toggle`, `@radix-ui/react-toggle-group`, `class-variance-authority`, `cmdk` (added in the 2.0.0 package sync, commit 305bf00a6). `apps/web/package.json` adds `@radix-ui/react-radio-group`. Re-add after a sync if a merge drops them; regenerate `packages/bun.lock` and `apps/web/bun.lock` with bun 1.4.5 (the pin; older bun cannot read the lockfile format).
+- `apps/e2e/features/assignments/pages/student.ts`: take upstream's new structure (autosave, `confirmHandIn` with `waitForResponse`), but selectors stay on the fork's relabelled buttons: submit button `getByRole('button', { name: 'Submit', exact: true })`, confirm `getByRole('dialog').getByRole('button', { name: 'Submit', exact: true })` (en.json relabel in "Learner activity navigation and submit labels" above). Upstream's "Submit for grading" / "Submit Assignment" labels do not exist on this fork.
+- `packages/sdk/openapi.json`, `packages/sdk/src/generated/schema.ts`: take upstream's, then `cd packages/sdk && LEARNHOUSE_AUTH_JWT_SECRET_KEY=dummy node scripts/generate.mjs` (the fork's `mka_*` routes are part of the snapshot). `generate.mjs --check` must report up to date.
+- Alembic: upstream added `r3p0b1k5m8c2` (content_report, user_block: new tables) and `m7c9o1r3g5s2` (MCP grant orgs). Two heads appeared (`m7c9o1r3g5s2` and `mka_20261216_member_roster`); fork merge migration `mka_20261217_merge_sync` joins them. No schema change in the merge revision.
