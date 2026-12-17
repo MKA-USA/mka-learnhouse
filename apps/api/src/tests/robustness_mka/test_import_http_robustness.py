@@ -103,35 +103,30 @@ async def test_a_well_formed_file_one_byte_over_the_cap_is_413(admin_client, org
 
 
 async def test_a_malformed_quote_in_the_header_is_422_not_500(admin_client, org):
-    """An unterminated quote swallows the rest of the file into one cell, so no required column is
-    found: a clean 422, never a 500."""
+    """An unterminated quote in the header is refused by the strict parser: a clean 422, never a 500."""
     payload = raw_bytes('"' + HEADER_LINE + "\n" + DATA_LINE + "\n")
     r = await admin_client.post(IMPORT_URL, params={"org_slug": org.slug}, files=upload(payload))
     assert r.status_code == 422, r.text
-    assert r.json()["detail"].startswith("Missing required column(s):")
+    assert r.json()["detail"].startswith("The file is not valid CSV")
     assert_no_pii(r)
 
 
-async def test_a_malformed_quote_in_a_data_row_is_a_clean_reject_not_500(admin_client, org, db):
-    """The quote is never closed, so that row swallows everything after it. One per-row reject and a
-    200 report — no exception, no 500, nothing stored."""
+async def test_a_malformed_quote_in_a_data_row_is_422_and_stores_nothing(admin_client, org, db):
+    """The quote is never closed, so the strict parser refuses the whole file: 422, nothing stored."""
     payload = raw_bytes(
         HEADER_LINE + "\n"
         + f'{cid(1)},101,"Smith, Lee,a@roster.invalid,Chicago,Khadim,Active,2026-01-01,\n'
         + f"{cid(2)},102,Ok,Row,b@roster.invalid,Dallas,Khadim,Active,2026-01-01,\n"
     )
     r = await admin_client.post(IMPORT_URL, params={"org_slug": org.slug, "apply": "true"}, files=upload(payload))
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["created"] == 0
-    assert [(x["contact_id"], x["reason"]) for x in body["rejects"]] == [(cid(1), "missing_tanzeem")]
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"].startswith("The file is not valid CSV")
     assert await all_members(db, org.id) == []
 
 
-async def test_a_swallowed_tail_deactivates_the_members_it_never_reached(admin_client, org, db):
-    """DOCUMENTED CURRENT BEHAVIOUR, pinned so any change is a deliberate one: on a FULL export a
-    stray quote hides every later row, and rows the file does not mention are deactivated (never
-    deleted). Running the dry run first is what surfaces this."""
+async def test_a_swallowed_tail_is_refused_and_deactivates_nobody(admin_client, org, db):
+    """On a FULL export a stray quote would hide every later row and deactivate the members it never reached.
+    The strict parser refuses the file (422) before anything is planned, so every member stays active."""
     seeded = parse_salesforce_csv(csv_bytes([member_row(1), member_row(2), member_row(3)]))
     await run_import(db, org.id, seeded, apply=True, partial=False, actor_user_id=1)
     payload = raw_bytes(
@@ -141,11 +136,10 @@ async def test_a_swallowed_tail_deactivates_the_members_it_never_reached(admin_c
         + f"{cid(3)},103,Gone,Row,c@roster.invalid,Chicago,Khadim,Active,2026-01-01,\n"
     )
     r = await admin_client.post(IMPORT_URL, params={"org_slug": org.slug, "apply": "true"}, files=upload(payload))
-    assert r.status_code == 200, r.text
+    assert r.status_code == 422, r.text
     members = {m.sf_contact_id: m for m in await all_members(db, org.id)}
-    assert set(members) == {cid(1), cid(2), cid(3)}  # nothing was deleted
-    assert members[cid(1)].active is True
-    assert members[cid(2)].active is False and members[cid(3)].active is False
+    assert set(members) == {cid(1), cid(2), cid(3)}
+    assert all(m.active for m in members.values())
 
 
 @pytest.mark.parametrize(

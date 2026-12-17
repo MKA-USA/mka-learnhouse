@@ -201,6 +201,7 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
             update(MkaMember)
             .where(
                 MkaMember.org_id == org_id,
+                MkaMember.active.is_(True),  # an import-deactivated member keeps its provisional link; the clock never hardens it
                 MkaMember.link_status == "provisional",
                 MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
                 MkaMember.provisional_until < now,  # type: ignore[operator]

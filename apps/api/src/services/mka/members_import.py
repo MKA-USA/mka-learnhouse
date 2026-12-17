@@ -132,7 +132,10 @@ def _parse_date(raw: str) -> Optional[datetime]:
     if parsed is None:
         return None
     if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        try:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        except OverflowError:  # e.g. 0001-01-01T00:00:00+01:00 cannot be expressed in UTC: treat as invalid
+            return None
     return parsed
 
 
@@ -147,7 +150,7 @@ def parse_salesforce_csv(data: bytes) -> ParsedImport:
 
 def _parse(data: bytes) -> ParsedImport:
     sha = hashlib.sha256(data).hexdigest()
-    reader = csv.reader(io.StringIO(_decode(data), newline=""))
+    reader = csv.reader(io.StringIO(_decode(data), newline=""), strict=True)  # an unterminated quote is a csv.Error
     header: Optional[list[str]] = None
     for first in reader:
         if any(c.strip() for c in first):
@@ -188,6 +191,13 @@ def _parse(data: bytes) -> ParsedImport:
             continue
         if not contact:
             rejects.append({"line": line, "contact_id": None, "reason": "missing_contact_id"})
+            continue
+        if any(pos >= len(cells) for fld, pos in index.items() if fld not in OPTIONAL_COLUMNS):
+            # the record ends before a required column: an absent status would read as "inactive"
+            rejects.append({"line": line, "contact_id": contact, "reason": "malformed_row"})
+            continue
+        if any("\x00" in c for c in cells):  # PostgreSQL cannot store NUL in text
+            rejects.append({"line": line, "contact_id": contact, "reason": "invalid_characters"})
             continue
         rows.append(
             MemberRow(
@@ -306,8 +316,19 @@ async def run_import(
                 kept.append(c)
         return kept
 
-    candidates = drop_duplicates(candidates, lambda c: c.row.sf_contact_id, "duplicate_contact_in_file")
-    candidates = drop_duplicates(candidates, lambda c: c.amc_id, "duplicate_amc_in_file")
+    # AMC duplicates are counted over DISTINCT contacts BEFORE duplicate contacts are dropped: with A/100, A/100,
+    # B/100 the A rows would otherwise vanish first and B would be handed AMC 100 although the file gave it to two.
+    contacts_per_amc: dict[str, set[str]] = {}
+    for c in candidates:
+        if c.amc_id:
+            contacts_per_amc.setdefault(c.amc_id, set()).add(c.row.sf_contact_id)
+    kept_amc: list[_Candidate] = []
+    for c in candidates:
+        if c.amc_id and len(contacts_per_amc[c.amc_id]) > 1:
+            _reject(rejects, c.row, "duplicate_amc_in_file")
+        else:
+            kept_amc.append(c)
+    candidates = drop_duplicates(kept_amc, lambda c: c.row.sf_contact_id, "duplicate_contact_in_file")
 
     # An AMC ID still held by a contact this file does not touch cannot move: reject instead of colliding. Rejections
     # are decided BEFORE anything is considered freed: a rejected row keeps the AMC ID it holds (it is "untouched"
@@ -358,7 +379,7 @@ async def run_import(
 
     purge = [
         m for cid, m in existing.items()
-        if not m.active and m.updated_at < now - PURGE_AFTER and cid not in candidate_ids
+        if not m.active and m.updated_at < now - PURGE_AFTER and cid not in candidate_ids and cid not in protected
     ]
 
     report.created = len(to_create)
@@ -406,9 +427,19 @@ async def run_import(
         for m in deactivate:
             m.active = False
             m.updated_at = now
+        purged = 0
         for i in range(0, len(purge), 500):
             ids = [m.id for m in purge[i : i + 500]]
-            await db.execute(delete(MkaMember).where(MkaMember.id.in_(ids)))
+            # eligibility is re-checked in the DELETE: a concurrent import may have reactivated the row since the read
+            result = await db.execute(
+                delete(MkaMember).where(
+                    MkaMember.id.in_(ids),
+                    MkaMember.active.is_(False),
+                    MkaMember.updated_at < now - PURGE_AFTER,
+                )
+            )
+            purged += result.rowcount or 0
+        report.purged = purged
         if profile_targets and applier is None:
             logger.warning("apply_member_to_profile unavailable: %d linked profiles not updated", len(profile_targets))
             report.profile_updates = 0

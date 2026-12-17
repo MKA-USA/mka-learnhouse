@@ -367,3 +367,37 @@ async def test_second_account_for_same_member_row_rolls_back_only_savepoint(pg_f
         u.first_name = "Pending"
         assert await link_member(db, m2_id, u_id, "admin", None) is False  # unique violation inside the savepoint
         assert u.first_name == "Pending"  # session usable, nothing expired
+
+
+# --- race fences (CodeRabbit review on the member roster) ---------------------------------------------------------
+
+
+async def test_displacing_a_provisional_holder_never_overrides_a_link_confirmed_meanwhile(db, org):
+    """The displacement reads the member as provisional; a Qaid confirms the holder before the unlink runs. The unlink
+    must not clear the confirmed link, and nothing is written for the rival."""
+    from sqlalchemy import update
+
+    from src.services.mka.member_claim import _displace_provisional
+
+    holder, rival = await mk_user(db, 1), await mk_user(db, 2)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    assert await link_member(db, m.id, holder.id, "signup_amc", None, provisional=True) is True
+    stale = await db.get(MkaMember, m.id, populate_existing=True)
+    assert stale.link_status == "provisional"
+    await db.execute(update(MkaMember).where(MkaMember.id == m.id).values(link_status="confirmed", provisional_until=None))
+    await db.commit()
+    assert await _displace_provisional(db, stale, rival.id, "signup_amc", "1001") is False
+    await db.refresh(m)
+    assert (m.user_id, m.link_status) == (holder.id, "confirmed")
+    assert await audits(db, "provisional_displaced") == []
+
+
+async def test_unlink_member_resyncs_the_account_the_update_cleared(db, org):
+    from unittest.mock import AsyncMock, patch
+
+    u = await mk_user(db, 1)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    assert await link_member(db, m.id, u.id, "admin", None) is True
+    with patch("src.services.mka.member_link.resync_groups", new=AsyncMock()) as resync:
+        await unlink_member(db, m.id, None)
+    resync.assert_awaited_once_with(db, u.id)

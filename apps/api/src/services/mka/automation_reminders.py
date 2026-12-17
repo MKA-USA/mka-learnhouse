@@ -438,30 +438,39 @@ async def _send_digests(
     counts = {"would_send": 0, "sent": 0, "skipped_recent": 0, "skipped_nothing_outstanding": 0, "failed": 0,
               "suppressed": 0, "disabled": 0, "stopped": None, "disabled_reason": None, "remaining": 0,
               "time_budget_hit": False}
+    # Plain values, read BEFORE the auto-confirm below: its failure path rolls the session back, which expires every
+    # loaded ORM object, and an async session cannot lazy-load them again (MissingGreenlet).
+    org_id, org_slug, cycle_id, cycle_label = org.id, org.slug, cycle.id, cycle.label
     targets = digest_targets(ds.roster, excluded)
-    fails = await failing_addresses(db, org.id, test_mode=current_mode_is_test(), now=now)  # type: ignore[arg-type]
+    fails = await failing_addresses(db, org_id, test_mode=current_mode_is_test(), now=now)  # type: ignore[arg-type]
     failing = frozenset(e for e, n in fails.items() if n >= cfg.reminder_max_address_failures())
     week = current_iso_week(now)
-    try:  # a provisional link past its 30 days is confirmed before anyone is told about it
-        await member_queue.confirm_stale_provisional(db, org.id)  # type: ignore[arg-type]
-    except Exception:  # noqa: BLE001 - never worth failing the digest run
-        logger.warning("MKA digest: auto-confirm of provisional links failed (ignored)", exc_info=True)
-        await db.rollback()
-    claim_members = await member_queue.pending_claim_members(db, org.id)  # type: ignore[arg-type]  # one query per run
-    overdue_members = await member_queue.overdue_contest_members(db, org.id)  # type: ignore[arg-type]
-    flagged_members = await member_queue.flagged_members(db, org.id)  # type: ignore[arg-type]
-    closed_members = await member_queue.closed_dispute_members(db, org.id)  # type: ignore[arg-type]
-    members_url = _members_url(org.slug)
+    if not dry_run:  # a dry run writes nothing: the helper commits, so it must not run for a preview
+        try:  # a provisional link past its 30 days is confirmed before anyone is told about it
+            await member_queue.confirm_stale_provisional(db, org_id)  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 - never worth failing the digest run
+            logger.warning("MKA digest: auto-confirm of provisional links failed (ignored)", exc_info=True)
+            await db.rollback()
+        try:  # the queue read expires old claims first; the digest must not count what the Qaid can no longer see
+            await member_queue.expire_stale(db, org_id)
+        except Exception:  # noqa: BLE001 - never worth failing the digest run
+            logger.warning("MKA digest: expiry sweep of old claims failed (ignored)", exc_info=True)
+            await db.rollback()
+    claim_members = await member_queue.pending_claim_members(db, org_id)  # type: ignore[arg-type]  # one query per run
+    overdue_members = await member_queue.overdue_contest_members(db, org_id)  # type: ignore[arg-type]
+    flagged_members = await member_queue.flagged_members(db, org_id)  # type: ignore[arg-type]
+    closed_members = await member_queue.closed_dispute_members(db, org_id)  # type: ignore[arg-type]
+    members_url = _members_url(org_slug)
     for index, target in enumerate(targets):
         if target.claims_only:
             view, nudge = {}, []
         else:
             view, nudge = digest_view(target, ds.roster, per_course, ds.user_map, excluded, failing)
-        waiting = await member_queue.claims_waiting_for(db, org.id, ds.user_map.get(target.email), claim_members)  # type: ignore[arg-type]
+        waiting = await member_queue.claims_waiting_for(db, org_id, ds.user_map.get(target.email), claim_members)  # type: ignore[arg-type]
         recipient = ds.user_map.get(target.email)
-        overdue = await member_queue.claims_waiting_for(db, org.id, recipient, overdue_members)  # type: ignore[arg-type]
-        flagged = await member_queue.claims_waiting_for(db, org.id, recipient, flagged_members)  # type: ignore[arg-type]
-        closed = await member_queue.claims_waiting_for(db, org.id, recipient, closed_members)  # type: ignore[arg-type]
+        overdue = await member_queue.claims_waiting_for(db, org_id, recipient, overdue_members)  # type: ignore[arg-type]
+        flagged = await member_queue.claims_waiting_for(db, org_id, recipient, flagged_members)  # type: ignore[arg-type]
+        closed = await member_queue.claims_waiting_for(db, org_id, recipient, closed_members)  # type: ignore[arg-type]
         if not nudge and not waiting and not flagged and not closed:
             counts["skipped_nothing_outstanding"] += 1
             continue
@@ -469,14 +478,14 @@ async def _send_digests(
             sorted([svc.dept_name(d) for d in target.departments] + [f"{r} region" for r in target.regions])
         ) or target.place
         mail = tpl.render_digest(
-            addressee=tpl.addressee(role_title=target.role_title, majlis=target.place), cycle_label=cycle.label,
+            addressee=tpl.addressee(role_title=target.role_title, majlis=target.place), cycle_label=cycle_label,
             scope_label=scope_label, counts=view, needs_nudge=nudge, url=url, contact_email=cfg.contact_email(),
             claims_waiting=waiting, claims_url=members_url, claims_only=target.claims_only,
             claims_overdue=overdue, claims_flagged=flagged, claims_closed=closed,
         )
         result = await send_automation_email(
-            db, org_id=org.id, kind="digest", dedupe_key=f"digest:{week}:{target.email}", to_email=target.email,  # type: ignore[arg-type]
-            subject=mail.subject, html_body=mail.html, user_id=ds.user_map.get(target.email), cycle_id=cycle.id,
+            db, org_id=org_id, kind="digest", dedupe_key=f"digest:{week}:{target.email}", to_email=target.email,  # type: ignore[arg-type]
+            subject=mail.subject, html_body=mail.html, user_id=ds.user_map.get(target.email), cycle_id=cycle_id,
             dry_run=dry_run, budget=budget, now=now,
         )
         status = result.status

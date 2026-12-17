@@ -119,6 +119,21 @@ async def test_contested_provisional_creates_pending_no_link(db, org):
     assert (by_user[other.id].reason, by_user[other.id].status) == ("contested_provisional", "pending")
 
 
+async def test_a_verified_retry_turns_an_unverified_claim_into_a_recorded_contest(db, org):
+    holder = await mk_user(db, org, 1, last="Khan")
+    rival = await mk_user(db, org, 2, last="Rana", verified=False)
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    await claim_by_amc(db, request(), rival, "1001", "signup_amc")  # unlinked member, unverified inbox: pending only
+    await claim_by_amc(db, request(), holder, "1001", "signup_amc")  # then somebody else is linked provisionally
+    assert [c.reason for c in await claims(db) if c.user_id == rival.id] == ["email_unverified"]
+    rival.email_verified = True
+    await db.commit()
+    await claim_by_amc(db, request(), rival, "1001", "signup_amc")  # verified now: the same claim is a contest
+    assert [c.reason for c in await claims(db) if c.user_id == rival.id] == ["contested_provisional"]
+    contested = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_contested"))).scalars().all()
+    assert [(a.member_id, a.user_id) for a in contested] == [(m.id, rival.id)]
+
+
 async def test_provisional_holder_is_contested_whatever_the_last_name(db, org):
     holder = await mk_user(db, org, 1, last="Khan")
     stranger = await mk_user(db, org, 2, last="Rana")
@@ -379,6 +394,24 @@ async def test_automatch_by_amc_requires_name(db, org):
     assert (c.member_id, c.user_id, c.source) == (m2.id, bad.id, "import_match")
     assert (await automatch(db, org.id))["pending"] == 0  # idempotent: no duplicate claim
     assert len(await claims(db)) == 1
+
+
+async def test_an_import_match_approves_the_accounts_own_pending_claim(db, org):
+    """The account already has a pending claim on the member the import now links it to: it must not linger undecided
+    on a confirmed member, where the queue and digest never show it."""
+    from src.services.mka.member_claim import _add_pending
+
+    u = await mk_user(db, org, 1, last="Khan")
+    await set_profile_amc(db, u, "1001")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    assert await _add_pending(db, org_id=org.id, member_id=m.id, user_id=u.id, source="signup_amc", reason="email_unverified")
+    await db.commit()
+    assert (await automatch(db, org.id))["linked_by_amc"] == 1
+    (c,) = await claims(db)
+    await db.refresh(c)
+    assert (c.status, c.reason, c.decided_by) == ("approved", "import_match", None)
+    assert (await fresh(db, MkaMember, m.id)).user_id == u.id
+    assert "claim_approved" in await audit_actions(db)
 
 
 async def test_automatch_by_unique_email(db, org):

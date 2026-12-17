@@ -57,6 +57,19 @@ async def test_report_admin_gets_first_name_and_amc_rows(db, org, admin_user):
     assert len(body["lessons"]) == 2 and "last_name" not in r.text and "example.invalid" not in r.text
 
 
+async def test_a_lock_conflict_during_auto_confirm_does_not_break_the_report(db, org, admin_user):
+    """The skipped auto-confirm rolls the session back (expiring the loaded course): the report must still answer."""
+    from src.routers import mka_members as R
+
+    async def conflict(session, org_id):
+        await session.rollback()
+        return 0
+
+    with patch.object(R.queue, "confirm_stale_provisional_safely", conflict):
+        r = await call(db, admin_user.id, "get", report(org))
+    assert r.status_code == 200 and r.json()["course"]["course_uuid"] == "course_one"
+
+
 async def test_report_qaid_gets_rows_only_inside_scope(db, org, admin_user, regular_user):
     qaid = {regular_user.id: Scope("filtered", org.id, "attribute_filter", regular_user.id, filter_field="majlis", filter_value="Boston")}
     body = (await call(db, regular_user.id, "get", report(org), qaid)).json()

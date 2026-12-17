@@ -9,7 +9,7 @@ export type OwnershipAction = 'confirm' | 'reject'
 
 const url = (action: OwnershipAction) => `${getAPIUrl()}mka/members/ownership/${action}`
 
-/** True when the link is still good. Never changes anything. */
+/** True when the link is still good; false only for an invalid one (HTTP 400); throws for a temporary failure. Never changes anything. */
 export async function checkOwnershipLink(action: OwnershipAction, token: string): Promise<boolean> {
   const res = await fetch(`${url(action)}/check`, {
     method: 'POST',
@@ -17,7 +17,9 @@ export async function checkOwnershipLink(action: OwnershipAction, token: string)
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token }),
   })
-  return res.ok
+  if (res.status === 400) return false // the server answers 400 for an invalid, used or expired link
+  if (!res.ok) throw new Error(`ownership check failed (${res.status})`) // 429 / 5xx: a temporary failure, not a dead link
+  return true
 }
 
 /** True when this call confirmed / rejected the link; false for an invalid, used or expired one. */

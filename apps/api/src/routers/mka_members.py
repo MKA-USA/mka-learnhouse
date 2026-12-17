@@ -23,7 +23,7 @@
 * ``GET`` / ``PUT /courses`` (``org_slug``): the member-wide course list; org ADMIN (role 1) or superadmin, no API tokens.
 """
 
-from typing import Optional
+from typing import Any, Optional
 
 import logging
 
@@ -203,8 +203,8 @@ class RejectIn(BaseModel):
 
 async def _claim_in_scope(
     claim_id: int, request: Request, current_user, db_session: AsyncSession
-) -> tuple[MkaMemberClaim, MkaMember, int]:
-    """The claim, its member and the caller's id. 403 for an unknown claim, no session or a member outside the
+) -> tuple[MkaMemberClaim, MkaMember, int, Any]:
+    """The claim, its member, the caller's id and the caller's scope. 403 for an unknown claim, no session or a member outside the
     caller's scope (same answer for all three)."""
     user_id = getattr(current_user, "id", None)
     claim = await db_session.get(MkaMemberClaim, claim_id) if user_id else None
@@ -214,7 +214,7 @@ async def _claim_in_scope(
     scope = await _id_scope(request, current_user, member.org_id, db_session)
     if not await claim_token.scope_manages_member(db_session, scope, member):
         raise HTTPException(status_code=403, detail="Not allowed")
-    return claim, member, int(user_id)
+    return claim, member, int(user_id), scope
 
 
 async def _require_open(db_session: AsyncSession, claim: MkaMemberClaim) -> None:
@@ -250,14 +250,19 @@ async def _decision(db_session: AsyncSession, work):
         raise HTTPException(status_code=409, detail="Another decision on this member is in progress; try again")
 
 
-async def _lock_member(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int) -> MkaMember:
+async def _lock_member(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, scope: Any) -> MkaMember:
     """Lock the member row FIRST (every decision takes member then claim, so two decisions on one member queue up
-    instead of deadlocking), then reload the member and claim as they are now."""
+    instead of deadlocking), then reload the member and claim as they are now. The caller's scope is checked again
+    against the LOCKED row (a roster import may have moved the member to another majlis, or purged it, since
+    ``_claim_in_scope`` ran): the same uniform 403 as for any out-of-scope id."""
     member = (
         await db_session.execute(
             select(MkaMember).where(MkaMember.id == member_id).with_for_update().execution_options(populate_existing=True)
         )
-    ).scalars().one()
+    ).scalars().one_or_none()
+    if member is None or not await claim_token.scope_manages_member(db_session, scope, member):
+        await db_session.rollback()
+        raise _not_allowed()
     await db_session.refresh(claim)
     return member
 
@@ -289,13 +294,13 @@ async def api_approve_claim(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
-    claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
-    return await _decision(db_session, _approve(db_session, claim, int(member.id), actor))  # type: ignore[arg-type]
+    claim, member, actor, scope = await _claim_in_scope(claim_id, request, current_user, db_session)
+    return await _decision(db_session, _approve(db_session, claim, int(member.id), actor, scope))  # type: ignore[arg-type]
 
 
-async def _approve(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, actor: int) -> dict:
+async def _approve(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, actor: int, scope: Any) -> dict:
     claim_id = int(claim.id)  # type: ignore[arg-type]
-    member = await _lock_member(db_session, claim, member_id)
+    member = await _lock_member(db_session, claim, member_id, scope)
     await _require_open(db_session, claim)
     org_id, claimant = member.org_id, claim.user_id  # type: ignore[arg-type]
     approved_audit = dict(org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="claim_approved")
@@ -424,15 +429,17 @@ async def api_reject_claim(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
-    claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
+    claim, member, actor, scope = await _claim_in_scope(claim_id, request, current_user, db_session)
     return await _decision(
-        db_session, _reject(db_session, claim, int(member.id), actor, body.reason if body and body.reason else None)  # type: ignore[arg-type]
+        db_session, _reject(db_session, claim, int(member.id), actor, body.reason if body and body.reason else None, scope)  # type: ignore[arg-type]
     )
 
 
-async def _reject(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, actor: int, reason: Optional[str]) -> dict:
+async def _reject(
+    db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, actor: int, reason: Optional[str], scope: Any
+) -> dict:
     claim_id = int(claim.id)  # type: ignore[arg-type]
-    member = await _lock_member(db_session, claim, member_id)
+    member = await _lock_member(db_session, claim, member_id, scope)
     await _require_open(db_session, claim)
     org_id, claimant = member.org_id, claim.user_id
 
@@ -550,6 +557,7 @@ async def api_member_report(
     scope = await resolve_scope(request, current_user, None, org_slug, db_session)
     _link, course = await reports.resolve_report_course(db_session, scope, course_uuid)  # 403 / 404
     await queue.confirm_stale_provisional_safely(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting (a lock conflict skips it)
+    await db_session.refresh(course)  # a skipped auto-confirm rolled the session back, which expires the loaded course
     return await reports.member_report(db_session, scope, course)
 
 
@@ -619,6 +627,8 @@ async def api_set_member_courses(
         if course.id in wanted:
             raise HTTPException(status_code=422, detail="A course can be listed only once")
         wanted[int(course.id)] = (item.department or "").strip() or None  # type: ignore[arg-type]
+    # Serialise replacements per org: two admins saving at once would both delete an empty list and then both insert
+    await db_session.execute(select(Organization.id).where(Organization.id == admin.org_id).with_for_update())  # type: ignore[arg-type]
     await db_session.execute(delete(MkaMemberCourse).where(MkaMemberCourse.org_id == admin.org_id))  # type: ignore[arg-type]
     for course_id, department in wanted.items():
         db_session.add(MkaMemberCourse(org_id=admin.org_id, course_id=course_id, department=department))

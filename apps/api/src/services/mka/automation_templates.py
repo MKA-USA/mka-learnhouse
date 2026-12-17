@@ -239,8 +239,8 @@ def render_digest(
         text_line, html_line = claims_blocks(n_claims)
         return Rendered(
             subject=f"Membership claims waiting: {scope}",
-            html=_layout([_p(_greeting_text(who)), html_line], link if not members_link else None, contact),
-            text=_text([_greeting_text(who), text_line], link if not members_link else None, contact),
+            html=_layout([_p(_greeting_text(who)), html_line], ("Review membership claims", link) if not members_link else None, contact),
+            text=_text([_greeting_text(who), text_line], ("Review membership claims", link) if not members_link else None, contact),
         )
 
     def n(key: str) -> int:

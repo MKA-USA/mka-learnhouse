@@ -17,9 +17,17 @@ export interface MemberImportReport {
   automatch?: Record<string, unknown> | null;
 }
 
+/** A boolean flag is bare (`--apply`). `--apply=false` / `--apply false` must never read as "on", so any value is refused. */
+export function boolFlag(a: Args, name: string): boolean {
+  const v = a.flag(name);
+  if (v === undefined) return false;
+  if (v === true) return true;
+  throw new Error(`--${name} takes no value (got "${v}"): pass it bare to turn it on, or leave it out`);
+}
+
 /** Query sent to POST /mka/members/import. `apply` is always sent explicitly, `false` unless --apply. */
 export function importQuery(a: Args, slug: string): Record<string, string> {
-  return { org_slug: slug, apply: a.has("apply") ? "true" : "false", partial: a.has("partial") ? "true" : "false" };
+  return { org_slug: slug, apply: boolFlag(a, "apply") ? "true" : "false", partial: boolFlag(a, "partial") ? "true" : "false" };
 }
 
 const table = (rows: [string, string | number][]) => {
@@ -58,7 +66,9 @@ export function formatReport(r: MemberImportReport): string {
 export async function cmdMembersImport(a: Args, client?: LhClient): Promise<MemberImportReport> {
   const file = a.pos[1];
   if (!file) throw new Error("usage: members-import <file.csv> [--apply] [--partial] [--target dev|prod]");
-  if (a.has("apply") && !writeOk(a)) throw new SafetyError(`members-import --apply requires ${confirmHint()}`);
+  const apply = boolFlag(a, "apply");
+  boolFlag(a, "partial"); // refuse a value-bearing --partial before anything is read or sent
+  if (apply && !writeOk(a)) throw new SafetyError(`members-import --apply requires ${confirmHint()}`);
   if (!existsSync(file)) throw new Error(`file not found: ${file}`);
   if (statSync(file).size > MAX_MEMBER_IMPORT_BYTES) throw new Error("file is over the 10 MB import limit");
   const c = client ?? (() => { process.env.LH_API_BASE = currentTarget().apiBase; return LhClient.fromEnv({ ...process.env, LH_ORG_SLUG: orgSlug() }, { delayMs: 0, maxRetries: 0 }); })();

@@ -84,7 +84,8 @@ async def test_the_email_goes_to_the_roster_address_without_pii(db, org):
     assert msg["subject"] == "An Ilm account was linked to your MKA membership"
     html, text = msg["body"], msg["text"]
     assert "Hello F," in html and "An Ilm account was linked to your MKA membership." in html
-    assert "Yes, this is me" in html and "This wasn&#x27;t me" in html or "This wasn't me" in html
+    assert "Yes, this is me" in html
+    assert "This wasn&#x27;t me" in html or "This wasn't me" in html
     for secret in ("1001", "me1@test.invalid", "parent@test.invalid", "Khan"):  # no AMC ID, account email or last name
         assert secret not in html and secret not in text, secret
     assert set(box.tokens()) == {"confirm", "reject"}
@@ -118,8 +119,12 @@ async def test_no_email_without_the_secret_or_when_the_send_fails(db, org, monke
 
 async def test_test_recipient_redirect_applies(db, org, monkeypatch):
     monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", "qa@test.invalid")
-    _u, _m, box = await provisional_with_email(db, org)
+    _u, m, box = await provisional_with_email(db, org)
     assert box.sent[0]["to"] == "qa@test.invalid" and box.sent[0]["subject"].startswith("[TEST -> parent@test.invalid]")
+    # the roster owner never got it: the notice stays required (the link cannot auto-confirm) and the audit says so
+    assert (await db.get(MkaMember, m.id, populate_existing=True)).owner_notice == "required"
+    actions = [a.action for a in (await db.execute(select(MkaMemberAudit))).scalars().all()]
+    assert "ownership_email_test_delivery" in actions and "ownership_email_sent" not in actions
 
 
 # --- confirm / reject -----------------------------------------------------------------------------------------------
@@ -266,6 +271,31 @@ async def test_this_wasnt_me_still_works_after_a_qaid_confirm(db, org):
     claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid, MkaMemberClaim.user_id == uid))).scalars().one()
     assert claim.status == "rejected" and claim.reason == "owner_rejected"
     assert oid == org.id
+
+
+@pytest.mark.parametrize("action", ["confirm", "reject"])
+async def test_a_token_that_expires_while_waiting_for_the_member_lock_is_refused(db, org, action):
+    """``redeem`` judges the token before the member lock; it must judge it again under the lock."""
+    u, m, box = await provisional_with_email(db, org)
+    uid, mid = u.id, m.id
+    token = box.tokens()[action]
+    original = own._live_row
+    calls = []
+
+    async def expiring_after_the_first_look(session, tok, act):
+        result = await original(session, tok, act)
+        calls.append(1)
+        if len(calls) == 1:  # valid at the first look...
+            for t in (await session.execute(select(MkaMemberOwnershipToken))).scalars().all():
+                t.expires_at = utcnow() - timedelta(minutes=1)  # ...and expired before the lock is granted
+            await session.commit()
+        return result
+
+    with patch.object(own, "_live_row", expiring_after_the_first_look):
+        assert await own.redeem(db, token, action) is None
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (uid, "provisional")
+    assert all(t.used_at is None for t in (await db.execute(select(MkaMemberOwnershipToken))).scalars().all())
 
 
 async def test_a_case_b_link_only_auto_confirms_after_the_owner_tokens_expire(db, org):

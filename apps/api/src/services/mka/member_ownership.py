@@ -225,7 +225,17 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
         await db.commit()
         return False
     # Round 4: ``owner_notice`` flips to 'sent' only for THIS link (holder + epoch + still provisional); the audit row
-    # stays as the record. A crash before this point leaves 'required': the link never auto-confirms.
+    # stays as the record. A crash before this point leaves 'required': the link never auto-confirms. A message that
+    # went to the automation TEST recipient never reached the roster owner: it is audited as a test delivery and the
+    # notice stays 'required'.
+    if redirect:
+        await audit(
+            db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
+            action="ownership_email_test_delivery",
+        )
+        await db.commit()
+        logger.info("MKA ownership email for member %s went to the test recipient (owner not notified)", member_id)
+        return True
     await db.execute(
         update(MkaMember)
         .where(
@@ -308,6 +318,10 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
         await db.execute(select(MkaMember).where(MkaMember.id == member_id).with_for_update().execution_options(populate_existing=True))
     ).scalars().one()
     if member.user_id != user_id or member.link_status not in _STATUSES[action] or member.claim_epoch != epoch:
+        await db.rollback()
+        return None
+    # The token may have expired while this call waited for the member lock: judge it again, under the lock.
+    if await _live_row(db, token, action) is None:
         await db.rollback()
         return None
     org_id, now = int(member.org_id), utcnow()

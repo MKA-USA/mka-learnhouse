@@ -117,8 +117,14 @@ async def _add_pending(
     ).scalars().first()
     if existing is not None:
         if existing.status == "pending" and refresh_pending:
+            was = existing.reason
             existing.source, existing.reason = source, reason
             db.add(existing)
+            if reason == "contested_provisional" and was != reason:  # e.g. an unverified claim retried once verified
+                await audit(
+                    db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
+                    action="claim_contested", reason=f"was {was} amc={amc_id}",
+                )
             return True
         if existing.status not in revive:
             return False
@@ -189,7 +195,10 @@ async def _claim_by_amc(
             await db.execute(
                 select(MkaMember)
                 .where(MkaMember.org_id.in_(orgs), MkaMember.amc_id == amc_id)  # type: ignore[attr-defined]
-                .execution_options(populate_existing=True)  # the link state decides the outcome: never a stale copy
+                # Locked like every Qaid decision (member row first): a claim cannot slip a contest in between a Qaid's
+                # "no contest" check and the confirmation, and the link state read here is never a stale copy.
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalars().first()
     user = (
@@ -233,7 +242,7 @@ async def _claim_by_amc(
             # Somebody else holds only a temporary link: the Qaid picks, whatever this account's last name is.
             await _add_pending(
                 db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source,
-                reason="contested_provisional", amc_id=amc_id,
+                reason="contested_provisional", amc_id=amc_id, refresh_pending=True,
             )
     elif not proven:
         await _add_pending(
@@ -333,7 +342,7 @@ async def _displace_provisional(db: AsyncSession, member: MkaMember, user_id: in
         )
         .values(status="superseded", decided_at=now, decided_by=None)
     )
-    if await unlink_in_transaction(db, member_id, None) != "unlinked":
+    if await unlink_in_transaction(db, member_id, None, only_provisional_holder=holder) != "unlinked":
         await staged.rollback()
         return False
     await db.execute(
@@ -380,6 +389,27 @@ async def _link_provisionally(db: AsyncSession, member: MkaMember, user_id: int,
 
 
 # --- import auto-match ------------------------------------------------------------------------------------------
+
+
+async def _link_import_match(db: AsyncSession, member_id: int, user_id: int, org_id: int) -> bool:
+    """A confirmed ``import_match`` link. The account's OWN pending claim on this member is approved in the same
+    commit, so it does not linger undecided on a confirmed member (the queue and digest skip confirmed members, where
+    nobody could ever decide it)."""
+    staged = await db.begin_nested()
+    approved = await db.execute(
+        update(MkaMemberClaim)
+        .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
+        .values(status="approved", decided_at=utcnow(), decided_by=None, reason="import_match")
+    )
+    if approved.rowcount:
+        await audit(
+            db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
+            action="claim_approved", reason="import match",
+        )
+    if await link_member(db, member_id, user_id, "import_match", None):  # confirmed; commits
+        return True
+    await staged.rollback()
+    return False
 
 
 async def automatch(db: AsyncSession, org_id: int) -> dict:
@@ -462,7 +492,7 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
             if holder in taken_users or await blocked_claim(db, member_id, holder):
                 continue
             if last_name_matches(last_by_user.get(holder, ""), last_name):
-                if await link_member(db, member_id, holder, "import_match", None):
+                if await _link_import_match(db, member_id, holder, org_id):
                     counts["linked_by_amc"] += 1
                     taken_users.add(holder)
             elif await _add_pending(
@@ -497,7 +527,7 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
             ):
                 counts["pending"] += 1
             continue
-        if await link_member(db, member_id, uid, "import_match", None):
+        if await _link_import_match(db, member_id, uid, org_id):
             counts["linked_by_email"] += 1
             taken_users.add(uid)
 

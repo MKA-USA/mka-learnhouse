@@ -1,7 +1,7 @@
 """MKA fork: the Qaid approval queue, the unclaimed list and the admin link / unlink endpoints (Task 6)."""
 
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -183,6 +183,42 @@ async def test_approve_out_of_scope_403(db, org, admin_user, regular_user):
     await db.refresh(m)
     await db.refresh(c)
     assert m.user_id is None and c.status == "pending"
+
+
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+@pytest.mark.parametrize("change", ["moved_majlis", "purged"])
+async def test_a_decision_rechecks_the_qaid_scope_against_the_locked_member(db, org, admin_user, verb, change):
+    """A roster import can move (or purge) the member between the scope check and the row lock: the decision must
+    then refuse with the same uniform 403 and change nothing."""
+    from src.routers import mka_members as R
+
+    m = await mk_member(db, org.id, 1, majlis="Dallas", region="Gulf")
+    claimant = await mk_user(db, org.id, 60)
+    c = await pending(db, org, m, claimant)
+    q = await mk_user(db, org.id, 64)
+    scopes = {q.id: qaid(org.id, q.id, "majlis", "Dallas")}
+    member_id, claim_id = m.id, c.id
+    original = R._claim_in_scope
+
+    async def in_scope_then_import(*args, **kwargs):
+        result = await original(*args, **kwargs)  # the Qaid is in scope here...
+        row = await db.get(MkaMember, member_id)
+        if change == "moved_majlis":
+            row.majlis, row.region = "Austin", "Gulf"  # ...and an import then moves the member away
+        else:
+            await db.delete(row)
+        await db.commit()
+        return result
+
+    with patch.object(R, "_claim_in_scope", in_scope_then_import):
+        r = await call(db, q.id, "post", f"/claims/{claim_id}/{verb}", scopes)
+    assert r.status_code == 403 and r.json() == {"detail": "Not allowed"}
+    claim = await db.get(MkaMemberClaim, claim_id)
+    assert claim is not None and claim.status == "pending"
+    if change == "moved_majlis":
+        member = await db.get(MkaMember, member_id)
+        await db.refresh(member)
+        assert member.user_id is None
 
 
 async def test_reject_marks_rejected(db, org, admin_user):
@@ -604,6 +640,21 @@ async def test_auto_confirm_after_30_days(db, org, admin_user):
     assert [a.member_id for a in await audits(db, "auto_confirmed")] == [m.id]  # exactly one audit
 
 
+async def test_auto_confirm_never_hardens_the_link_of_a_deactivated_member(db, org, admin_user):
+    from src.services.mka import member_queue as q
+
+    m = await mk_member(db, org.id, 1)
+    u = await mk_user(db, org.id, 133)
+    c = await provisional(db, org, m, u, days_left=-1)  # past its 30 days...
+    m.active = False  # ...but a roster import deactivated the member meanwhile
+    await db.commit()
+    assert await q.confirm_stale_provisional(db, org.id) == 0
+    await db.refresh(m)
+    await db.refresh(c)
+    assert (m.link_status, m.user_id) == ("provisional", u.id) and c.status == "pending"
+    assert await audits(db, "auto_confirmed") == []
+
+
 async def test_expiry_skips_provisional_link_claims(db, org, admin_user):
     from src.services.mka import member_queue as q
 
@@ -736,7 +787,7 @@ async def test_concurrent_decisions_on_one_member_never_deadlock_on_postgres():
 
     async def in_scope(claim_id, request, current_user, session):
         claim = await session.get(MkaMemberClaim, claim_id)
-        return claim, await session.get(MkaMember, claim.member_id), 9
+        return claim, await session.get(MkaMember, claim.member_id), 9, None
 
     async def decide(verb, cid):
         async with factory() as session:
@@ -748,13 +799,16 @@ async def test_concurrent_decisions_on_one_member_never_deadlock_on_postgres():
                 return exc.status_code
 
     try:
-        with patch.object(R, "_claim_in_scope", in_scope):
+        with patch.object(R, "_claim_in_scope", in_scope), patch.object(R.claim_token, "scope_manages_member", AsyncMock(return_value=True)):
             results = await asyncio.gather(decide("approve", 1), decide("reject", 1), decide("approve", 2), decide("approve", 3))
         assert all(r in ("approved", "rejected", 409) for r in results), results  # never a deadlock / 500
         async with factory() as session:
-            winners = (await session.execute(select(MkaMember.user_id).where(MkaMember.id == 1))).scalars().all()
-            assert winners[0] in (1, 2, 3) or winners[0] is None
-            approved = (await session.execute(select(MkaMemberClaim.id).where(MkaMemberClaim.status == "approved"))).scalars().all()
-            assert len(approved) <= 1
+            holder = (await session.execute(select(MkaMember.user_id).where(MkaMember.id == 1))).scalars().one()
+            approved = (await session.execute(
+                select(MkaMemberClaim.id, MkaMemberClaim.user_id).where(MkaMemberClaim.status == "approved")
+            )).all()
+            # a losing request may answer 409, but the race has exactly one committed winner, and it is the linked holder
+            assert len(approved) == 1, approved
+            assert approved[0].user_id == holder
     finally:
         await eng.dispose()

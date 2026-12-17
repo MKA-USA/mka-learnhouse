@@ -19,7 +19,6 @@ import io
 import random
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from src.db.mka_member import MkaMemberImport
@@ -54,16 +53,8 @@ KNOWN_REJECT_REASONS = frozenset({
     "duplicate_contact_in_file",
     "duplicate_amc_in_file",
     "amc_held_by_other_contact",
+    "invalid_characters",
 })
-
-# The fuzzer reaches the collision documented and reproduced in test_amc_collision_bug.py. When it
-# does, the transaction is already broken, so the invariant assertions cannot run; the affected case is
-# labelled with this instead of being reported as a bare failure or quietly dropped from the generator.
-BUG_AMC_COLLISION = (
-    "BUG: run_import() raises IntegrityError (UNIQUE constraint failed: mka_member.org_id, "
-    "mka_member.amc_id) -> HTTP 500, because a row rejected with amc_held_by_other_contact was already "
-    "counted as vacating its current AMC ID; minimal repro in test_amc_collision_bug.py"
-)
 
 MAJLIS_POOL = sorted(MAJLIS_TO_REGION) + ["Buffalo", "San Diego", "Denver", "Atlantis", "", "  ", "chicago",
                                           " CHICAGO ", "Chicago2", "Muqami", "unknown-majlis"]
@@ -141,7 +132,8 @@ def build_roster(seed: int) -> tuple[bytes, dict]:
         text += f"{cid(9)},999,Extra,Cells,a@b.invalid,Chicago,Khadim,Active,2026-12-01,,surplus{line_sep}"
     if rng.random() < 0.15:  # a truncated row
         text += f"{cid(9)},998,Short{line_sep}"
-    if rng.random() < 0.1:  # an unterminated quote that swallows the tail
+    unterminated = rng.random() < 0.1
+    if unterminated:  # an unterminated quote that would swallow the tail: the strict parser refuses the whole file
         text += f'{cid(9)},997,"Never closed{line_sep}'
 
     encoding = "utf-8"
@@ -153,7 +145,7 @@ def build_roster(seed: int) -> tuple[bytes, dict]:
             pass
     data = encode_text(text, encoding=encoding, bom=rng.random() < 0.2)
     return data, {"encoding": encoding, "rows": n_rows, "header": header_style, "apply": rng.random() < 0.7,
-                  "partial": rng.random() < 0.4, "bytes": len(data)}
+                  "partial": rng.random() < 0.4, "bytes": len(data), "unterminated": unterminated}
 
 
 def corrupt_header(seed: int) -> bytes:
@@ -187,12 +179,12 @@ async def import_random(db, org, seed: int, *, pre_rows=()):
         await run_import(db, org.id, parse_salesforce_csv(_csv(pre_rows)), apply=True,
                          partial=False, actor_user_id=1)
     before = snapshot(await all_members(db, org.id))
+    if meta["unterminated"]:
+        with pytest.raises(ValueError):
+            parse_salesforce_csv(data)
+        pytest.skip("an unterminated quote is refused outright (HTTP 422): nothing to import")
     parsed = parse_salesforce_csv(data)
-    try:
-        report = await run_import(db, org.id, parsed, apply=meta["apply"], partial=meta["partial"],
-                                  actor_user_id=1)
-    except IntegrityError:
-        pytest.xfail(f"{BUG_AMC_COLLISION} (reached by random seed {seed})")
+    report = await run_import(db, org.id, parsed, apply=meta["apply"], partial=meta["partial"], actor_user_id=1)
     return data, meta, parsed, report, before
 
 
@@ -309,18 +301,22 @@ def test_random_bytes_never_raise_anything_but_value_error(seed):
             assert isinstance(row.sf_contact_id, str)
         for reject in parsed.rejects:
             assert set(reject) == {"line", "contact_id", "reason"}
-            assert reject["reason"] in {"malformed_row", "missing_contact_id"}
+            assert reject["reason"] in {"malformed_row", "missing_contact_id", "invalid_characters"}
 
 
 @pytest.mark.parametrize("seed", range(12))
 def test_a_random_roster_file_round_trips_through_the_parser(seed):
     """Same generator as the database tests, but asserted on the parser alone: whatever it returns must
     be well formed, and its sha must match the bytes it was given."""
-    data, _meta = build_roster(seed)
+    data, meta = build_roster(seed)
+    if meta["unterminated"]:
+        with pytest.raises(ValueError):
+            parse_salesforce_csv(data)
+        return
     parsed = parse_salesforce_csv(data)
     assert parsed.file_sha256 == hashlib.sha256(data).hexdigest()
     assert isinstance(parsed.rows, list) and isinstance(parsed.rejects, list)
-    assert {r["reason"] for r in parsed.rejects} <= {"malformed_row", "missing_contact_id"}
+    assert {r["reason"] for r in parsed.rejects} <= {"malformed_row", "missing_contact_id", "invalid_characters"}
 
 
 # --- end to end over HTTP -----------------------------------------------------------------------------------------
@@ -334,8 +330,9 @@ async def test_a_random_roster_upload_never_produces_a_500(admin_client, org, db
         params={"org_slug": org.slug, "apply": str(meta["apply"]).lower(), "partial": str(meta["partial"]).lower()},
         files={"file": ("members.csv", data, "text/csv")},
     )
-    if r.status_code == 500:  # the known AMC-move collision, reached over HTTP
-        pytest.xfail(f"{BUG_AMC_COLLISION} (reached by random seed {seed})")
+    if meta["unterminated"]:
+        assert r.status_code == 422, f"seed {seed}: {r.status_code} {r.text[:300]}"
+        return
     assert r.status_code == 200, f"seed {seed}: {r.status_code} {r.text[:300]}"
     body = r.json()
     assert body["dry_run"] is (not meta["apply"])

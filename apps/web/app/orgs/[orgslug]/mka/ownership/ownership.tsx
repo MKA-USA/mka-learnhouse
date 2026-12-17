@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Button } from '@components/ui/button'
 import { checkOwnershipLink, decideOwnershipLink, OwnershipAction } from '@services/mka/memberOwnership'
@@ -19,11 +19,23 @@ export default function OwnershipClient() {
   const params = useSearchParams()
   const action: OwnershipAction = params.get('action') === 'reject' ? 'reject' : 'confirm' // not secret: stays in the URL
   const [phase, setPhase] = useState<Phase>('loading')
+  // In-memory copy of the token: sessionStorage is only a reload fallback, so a browser that blocks it still works.
+  const tokenRef = useRef<string | null>(null)
+
+  const readToken = (): string | null => {
+    if (tokenRef.current) return tokenRef.current
+    try {
+      return window.sessionStorage.getItem(STORAGE_KEY)
+    } catch {
+      return null
+    }
+  }
 
   useEffect(() => {
     const url = new URL(window.location.href)
     const fromUrl = url.searchParams.get('token')
     if (fromUrl) {
+      tokenRef.current = fromUrl
       try {
         window.sessionStorage.setItem(STORAGE_KEY, fromUrl)
       } catch {
@@ -32,12 +44,7 @@ export default function OwnershipClient() {
       url.searchParams.delete('token')
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
     }
-    let token: string | null = null
-    try {
-      token = window.sessionStorage.getItem(STORAGE_KEY)
-    } catch {
-      token = null
-    }
+    const token = readToken()
     // State is only set from the promise callbacks, never synchronously in the effect body.
     const check = token ? checkOwnershipLink(action, token) : Promise.resolve(false)
     let cancelled = false
@@ -54,12 +61,7 @@ export default function OwnershipClient() {
   }, [action])
 
   const submit = () => {
-    let token: string | null = null
-    try {
-      token = window.sessionStorage.getItem(STORAGE_KEY)
-    } catch {
-      token = null
-    }
+    const token = readToken()
     if (!token) {
       setPhase('invalid')
       return

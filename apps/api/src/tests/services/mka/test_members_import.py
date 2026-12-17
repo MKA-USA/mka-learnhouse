@@ -218,7 +218,8 @@ async def test_import_messy_csv(db, org):
     assert m1.sf_email == "a@example.invalid" and m1.sf_last_modified is not None
     assert got[cid(5)].sf_email is None and got[cid(5)].sf_last_modified is None
     reasons = sorted(r["reason"] for r in report.rejects)
-    assert reasons == ["invalid_amc_id", "malformed_row", "missing_contact_id", "missing_tanzeem"]
+    # the short row (ends before a required column) and the over-long row are both malformed
+    assert reasons == ["invalid_amc_id", "malformed_row", "malformed_row", "missing_contact_id"]
     assert report.skipped_non_khadim == 0
 
 

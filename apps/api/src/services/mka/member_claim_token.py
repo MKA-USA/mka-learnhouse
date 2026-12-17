@@ -149,7 +149,7 @@ def _parse(token: str) -> Optional[tuple[str, int, int, int]]:
     except ClaimSecretMissing:
         logger.warning("MKA claim link redeem refused: secret not configured")
         return None
-    except (ValueError, KeyError, TypeError, OverflowError, binascii.Error, UnicodeError, AttributeError):
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError, binascii.Error, UnicodeError, AttributeError):
         return None
 
 

@@ -238,28 +238,55 @@ async def link_member(
 
 
 async def unlink_in_transaction(
-    db: AsyncSession, member_id: int, actor_user_id: Optional[int], *, keep_history: bool = False
+    db: AsyncSession, member_id: int, actor_user_id: Optional[int], *, keep_history: bool = False,
+    only_provisional_holder: Optional[int] = None,
 ) -> str:
     """The unlink writes of :func:`unlink_member` WITHOUT committing (so a caller can unlink and relink atomically).
 
     Returns ``"unlinked"`` (the caller commits), ``"none"`` (nothing was linked, nothing written) or ``"lost"``
-    (a concurrent unlink won the conditional UPDATE: nothing written, the caller decides what to do)."""
+    (a concurrent unlink won the conditional UPDATE: nothing written, the caller decides what to do).
+
+    ``only_provisional_holder``: unlink ONLY while the member is still PROVISIONALLY linked to this account (a Qaid or
+    owner may have confirmed the link since the caller looked); otherwise ``"lost"`` and nothing is written."""
+    outcome, _cleared = await _unlink(
+        db, member_id, actor_user_id, keep_history=keep_history, only_provisional_holder=only_provisional_holder
+    )
+    return outcome
+
+
+async def _unlink(
+    db: AsyncSession, member_id: int, actor_user_id: Optional[int], *, keep_history: bool = False,
+    only_provisional_holder: Optional[int] = None,
+) -> tuple[str, Optional[int]]:
+    """:func:`unlink_in_transaction` plus the id of the account the conditional UPDATE actually cleared."""
     member = (
         await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
     ).scalars().first()
     if member is None or member.user_id is None:
-        return "none"
+        return "none", None
     previous_user, org_id = member.user_id, member.org_id
+    if only_provisional_holder is not None and (
+        previous_user != only_provisional_holder or member.link_status != "provisional"
+    ):
+        return "lost", None  # confirmed or re-linked since the caller evaluated it: never unlink a decided link
+    guard = [MkaMember.link_status == "provisional"] if only_provisional_holder is not None else []
     result = await db.execute(
         update(MkaMember)
-        .where(MkaMember.id == member_id, MkaMember.user_id == previous_user)  # type: ignore[arg-type]
+        .where(
+            MkaMember.id == member_id,
+            *guard,
+            MkaMember.user_id == previous_user,  # type: ignore[arg-type]
+            # fenced by the link generation too: a replacement link (unlink + admin re-link of the SAME account)
+            # must not be removed by a request that read the old one
+            MkaMember.claim_epoch == member.claim_epoch,
+        )
         .values(
             user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None,
             owner_notice=None, claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
         )
     )
     if result.rowcount != 1:  # someone else unlinked first
-        return "lost"
+        return "lost", None
     reason = None
     profile = (
         await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == previous_user))  # type: ignore[arg-type]
@@ -275,7 +302,7 @@ async def unlink_in_transaction(
         db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user,
         action="unlinked", reason=reason,
     )
-    return "unlinked"
+    return "unlinked", previous_user
 
 
 async def _remember_unlink(
@@ -328,10 +355,9 @@ async def resync_groups(db: AsyncSession, user_id: Optional[int]) -> None:
 async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: Optional[int]) -> None:
     """Clear the link (and ``link_status`` / ``provisional_until``), bump ``claim_epoch`` (outstanding claim links
     die), clear the profile's roster-written AMC ID and audit, in one transaction (commits)."""
-    previous = (await db.execute(select(MkaMember.user_id).where(MkaMember.id == member_id))).scalar_one_or_none()
-    outcome = await unlink_in_transaction(db, member_id, actor_user_id)
+    outcome, cleared = await _unlink(db, member_id, actor_user_id)
     if outcome == "unlinked":
         await db.commit()
-        await resync_groups(db, previous)
+        await resync_groups(db, cleared)  # the account the UPDATE really cleared, not one read beforehand
     elif outcome == "lost":
         await db.rollback()

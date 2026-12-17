@@ -29,7 +29,7 @@ export type MkaProfileStatus =
     }
 
 /** Shown after a save that sent an AMC ID. Never reveals whether the ID exists, is claimed, or matched. */
-export const MKA_CLAIM_NEUTRAL_COPY = 'Thanks. Your Qaid will confirm your membership.'
+export const MKA_CLAIM_NEUTRAL_COPY = 'Thanks. We have received your membership details.'
 
 export const emptyMkaProfile: MkaProfileValues = {
   majlis: '',

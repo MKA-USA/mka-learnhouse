@@ -35,7 +35,9 @@ export default function MkaMemberReport({ orgslug, token }: { orgslug: string; t
     queryFn: () => listReportCourses(orgslug, token),
     retry: false,
   })
-  const courseUuid = picked || courses.data?.[0]?.course_uuid || ''
+  // `picked` only counts while that course is still listed (an admin may have removed it from the member-wide list)
+  const pickedStillListed = !!picked && !!courses.data?.some((c) => c.course_uuid === picked)
+  const courseUuid = (pickedStillListed ? picked : courses.data?.[0]?.course_uuid) || ''
 
   return (
     <div className="space-y-6">
@@ -338,6 +340,7 @@ function MemberCourseSettings({ orgslug, token }: { orgslug: string; token: stri
               value={d.department}
               onChange={(e) => update(list.map((x, j) => (j === i ? { ...x, department: e.target.value } : x)))}
               className="rounded-md border border-gray-200 bg-white px-2 py-1 text-sm"
+              disabled={save.isPending} // a draft edited mid-save would be wiped by the save's success handler
             >
               <option value="">All departments</option>
               {DEPARTMENT_OPTIONS.map((o) => (
@@ -346,7 +349,7 @@ function MemberCourseSettings({ orgslug, token }: { orgslug: string; token: stri
                 </option>
               ))}
             </select>
-            <Button type="button" size="sm" variant="outline" className="bg-white" onClick={() => update(list.filter((_, j) => j !== i))}>
+            <Button type="button" size="sm" variant="outline" className="bg-white" disabled={save.isPending} onClick={() => update(list.filter((_, j) => j !== i))}>
               Remove
             </Button>
           </li>
@@ -359,7 +362,7 @@ function MemberCourseSettings({ orgslug, token }: { orgslug: string; token: stri
           value=""
           onChange={(e) => e.target.value && update([...list, { course_uuid: e.target.value, department: '' }])}
           className="rounded-md border border-gray-200 bg-white px-2 py-1 text-sm"
-          disabled={orgCourses.isPending}
+          disabled={orgCourses.isPending || save.isPending}
         >
           <option value="">Add a course…</option>
           {available.map((c: { course_uuid: string; name: string }) => (

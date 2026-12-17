@@ -19,7 +19,9 @@ export default function ClaimClient() {
   const status: string | undefined = session?.status
   const accessToken: string | undefined = session?.data?.tokens?.access_token
   const sentRef = useRef(false)
+  const tokenRef = useRef<string | null>(null) // in-memory copy: sessionStorage is only the sign-in round-trip fallback
   const [hasToken, setHasToken] = useState<boolean | null>(null)
+  const [storageBlocked, setStorageBlocked] = useState(false)
   const [failed, setFailed] = useState(false)
   const [done, setDone] = useState(false)
 
@@ -28,37 +30,39 @@ export default function ClaimClient() {
     const url = new URL(window.location.href)
     const fromUrl = url.searchParams.get('token')
     if (fromUrl) {
+      tokenRef.current = fromUrl
       try {
         window.sessionStorage.setItem(STORAGE_KEY, fromUrl)
       } catch {
-        /* storage blocked: the token is lost, the neutral "open the link again" text shows */
+        setStorageBlocked(true) // the token survives in memory, but not a sign-in redirect
       }
       url.searchParams.delete('token')
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
     }
-    let stored: string | null = null
+    let stored: string | null = tokenRef.current
     try {
-      stored = window.sessionStorage.getItem(STORAGE_KEY)
+      stored = stored ?? window.sessionStorage.getItem(STORAGE_KEY)
     } catch {
-      stored = null
+      /* keep the in-memory token */
     }
     setHasToken(!!stored)
   }, [])
 
   useEffect(() => {
-    if (status !== 'unauthenticated' || !hasToken) return
+    if (status !== 'unauthenticated' || !hasToken || storageBlocked) return
     window.location.replace(`/login?next=${encodeURIComponent(LOGIN_NEXT)}`)
-  }, [status, hasToken])
+  }, [status, hasToken, storageBlocked])
 
   useEffect(() => {
     if (!accessToken || !hasToken || sentRef.current) return
     sentRef.current = true // one POST per page load, even across re-renders
-    let token: string | null = null
+    let token: string | null = tokenRef.current
+    tokenRef.current = null
     try {
-      token = window.sessionStorage.getItem(STORAGE_KEY)
+      token = token ?? window.sessionStorage.getItem(STORAGE_KEY)
       window.sessionStorage.removeItem(STORAGE_KEY)
     } catch {
-      token = null
+      /* nothing to clean */
     }
     if (!token) return
     redeemMemberClaimLink(token, accessToken)
@@ -67,7 +71,9 @@ export default function ClaimClient() {
   }, [accessToken, hasToken])
 
   let message = 'One moment...'
-  if (hasToken === false) message = 'Please open the link from your Qaid again.'
+  if (storageBlocked && status === 'unauthenticated')
+    message = 'Your browser is blocking site storage, so the link cannot survive signing in. Sign in first, then open the link from your Qaid again.'
+  else if (hasToken === false) message = 'Please open the link from your Qaid again.'
   else if (failed) message = 'Something went wrong. Please open the link from your Qaid again.'
   else if (done) message = MKA_CLAIM_NEUTRAL_COPY
 

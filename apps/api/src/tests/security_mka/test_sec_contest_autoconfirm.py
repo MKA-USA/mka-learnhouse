@@ -140,11 +140,10 @@ async def test_a_contest_only_blocks_the_member_it_is_about(db, world):
     await provisional(db, world, "dallas")
     await contest(db, world, world.row("dallas"))
     other_holder, other_claim = await provisional(db, world, "austin", surname="Yarrowmint", uid=610)
-    other_holder_claim_id = other_claim.id
 
     await member_queue.confirm_stale_provisional(db, world.org.id)
 
     assert (await reload(db, world.row("dallas"))).link_status == "provisional"  # contested: untouched
     austin = await reload(db, world.row("austin"))
     assert (austin.user_id, austin.link_status) == (other_holder.id, "confirmed")  # uncontested: confirmed
-    assert other_holder_claim_id == other_claim.id
+    assert (await reload(db, other_claim)).status == "approved"  # and its own claim is approved with it

@@ -4,8 +4,12 @@ Everything here drives the real ``parse_salesforce_csv`` / ``run_import`` / ``PO
 with hostile-but-plausible exports. No product code is patched or bypassed.
 """
 
-import pytest
+from datetime import timedelta
 
+import pytest
+from sqlmodel import select
+
+from src.db.mka_member import MkaMember, utcnow
 from src.services.mka.members_import import (
     KHADIM_TANZEEM_VALUES,
     MEMBER_CSV_COLUMNS,
@@ -233,18 +237,19 @@ async def test_blank_lines_short_rows_and_missing_contact_ids_are_per_row_reject
         "   ,104,Blank,Contact,b@roster.invalid,Chicago,Khadim,Active,2026-12-01,",
     ]
     parsed = parse_salesforce_csv(raw_bytes("\n".join(lines) + "\n"))
-    # blank and all-comma lines are dropped; a SHORT row still parses (its missing cells read as "")
-    assert [r.sf_contact_id for r in parsed.rows] == [cid(1), cid(2)]
-    assert parsed.rows[1].tanzeem == "" and parsed.rows[1].halqa is None
+    # blank and all-comma lines are dropped; a SHORT row (it ends before a required column) is rejected, never read
+    # as an inactive member
+    assert [r.sf_contact_id for r in parsed.rows] == [cid(1)]
     assert [(r["line"], r["contact_id"], r["reason"]) for r in parsed.rejects] == [
+        (6, cid(2), "malformed_row"),
         (7, None, "missing_contact_id"),
         (8, None, "missing_contact_id"),
     ]
-    # the short row's empty tanzeem is refused one stage later, by the importer; rejects come back line-sorted
+    # rejects come back line-sorted
     report = await apply_parsed(db, org, parsed)
     assert [m.sf_contact_id for m in await all_members(db, org.id)] == [cid(1)]
     assert [(r["line"], r["contact_id"], r["reason"]) for r in report.rejects] == [
-        (6, cid(2), "missing_tanzeem"),
+        (6, cid(2), "malformed_row"),
         (7, None, "missing_contact_id"),
         (8, None, "missing_contact_id"),
     ]
@@ -277,11 +282,57 @@ async def test_unicode_and_layout_characters_survive_the_round_trip(db, org, val
     assert (await all_members(db, org.id))[0].first_name == value.strip()
 
 
-async def test_an_embedded_nul_byte_does_not_crash_the_import(db, org):
+async def test_an_embedded_nul_byte_rejects_only_that_row(db, org):
+    """PostgreSQL cannot store NUL in text, so the row is rejected (SQLite would accept it and hide the failure)."""
     report = await do_import(db, org, [member_row(1, first="before\x00after"), member_row(2)])
-    assert report.created == 2 and report.rejects == []
-    members = {m.sf_contact_id: m for m in await all_members(db, org.id)}
-    assert members[cid(1)].first_name == "before\x00after"
+    assert report.created == 1
+    assert [(r["contact_id"], r["reason"]) for r in report.rejects] == [(cid(1), "invalid_characters")]
+    assert [m.sf_contact_id for m in await all_members(db, org.id)] == [cid(2)]
+
+
+async def test_a_timestamp_that_overflows_utc_is_treated_as_invalid_not_a_crash(db, org):
+    parsed = parse_salesforce_csv(csv_bytes([member_row(1, modified="0001-01-01T00:00:00+01:00")]))
+    assert len(parsed.rows) == 1 and parsed.rows[0].sf_last_modified is None
+
+
+async def test_an_unterminated_quote_is_refused_instead_of_swallowing_later_rows():
+    text = HEADER_LINE + "\n" + ",".join(
+        [cid(1), "101", '"First1', "Last1", "m1@roster.invalid", "Chicago", "Khadim", "Active", "2026-12-01", ""]
+    ) + "\n" + ",".join(
+        [cid(2), "102", "First2", "Last2", "m2@roster.invalid", "Chicago", "Khadim", "Active", "2026-12-01", ""]
+    ) + "\n"
+    with pytest.raises(ValueError):
+        parse_salesforce_csv(raw_bytes(text))
+
+
+async def test_a_record_that_ends_before_a_required_column_is_rejected_not_read_as_inactive(db, org):
+    await do_import(db, org, [member_row(1), member_row(2)])
+    text = HEADER_LINE + "\n" + ",".join([cid(1), "101", "First1", "Last1", "m1@roster.invalid", "Chicago", "Khadim"]) + "\n"
+    parsed = parse_salesforce_csv(raw_bytes(text))
+    assert parsed.rows == [] and [(r["contact_id"], r["reason"]) for r in parsed.rejects] == [(cid(1), "malformed_row")]
+    report = await apply_parsed(db, org, parsed, partial=True)
+    assert report.deactivated == 0
+    assert all(m.active for m in await all_members(db, org.id))
+
+
+async def test_a_duplicated_contact_cannot_hand_its_amc_id_to_a_third_contact(db, org):
+    """A/100, A/100, B/100: the file gave AMC 100 to two contacts, so nobody gets it."""
+    report = await do_import(
+        db, org, [member_row(1, amc="900"), member_row(1, amc="900"), member_row(2, amc="900"), member_row(3)]
+    )
+    assert [m.sf_contact_id for m in await all_members(db, org.id)] == [cid(3)]
+    assert {r["contact_id"] for r in report.rejects} == {cid(1), cid(2)}
+
+
+async def test_a_rejected_contact_is_not_purged(db, org):
+    await do_import(db, org, [member_row(1), member_row(2)])
+    old = (await db.execute(select(MkaMember).where(MkaMember.sf_contact_id == cid(2)))).scalars().one()
+    old.active = False
+    old.updated_at = utcnow() - timedelta(days=800)
+    await db.commit()
+    report = await do_import(db, org, [member_row(1), member_row(2, majlis="Atlantis")], partial=True)
+    assert report.purged == 0 and [r["reason"] for r in report.rejects] == ["unknown_majlis"]
+    assert {m.sf_contact_id for m in await all_members(db, org.id)} == {cid(1), cid(2)}
 
 
 # --- values -------------------------------------------------------------------------------------------------------
@@ -368,7 +419,7 @@ async def test_a_leading_space_before_a_formula_is_stripped_not_preserved(db, or
 
 
 async def test_duplicate_contact_id_in_one_file_rejects_both_rows(db, org):
-    report = await do_import(db, org, [member_row(1, amc="101"), member_row(1, amc="102"), member_row(2)])
+    report = await do_import(db, org, [member_row(1, amc="901"), member_row(1, amc="902"), member_row(2)])
     assert sorted(r["contact_id"] for r in report.rejects) == [cid(1), cid(1)]
     assert {r["reason"] for r in report.rejects} == {"duplicate_contact_in_file"}
     assert [m.sf_contact_id for m in await all_members(db, org.id)] == [cid(2)]

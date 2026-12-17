@@ -38,6 +38,15 @@ describe("members-import", () => {
     await quiet(() => cmdMembersImport(parseArgs(["members-import", csv(), "--apply", "--partial", "--confirm-staging"]), client));
     expect(seen[0]!.query.get("apply")).toBe("true"); expect(seen[0]!.query.get("partial")).toBe("true");
   });
+  test("a value on --apply or --partial is refused, never read as on (--apply=false must not write)", async () => {
+    initTarget(parseArgs(["members-import"]), {});
+    const { seen, client } = mock({ dry_run: false });
+    for (const bad of [["--apply=false"], ["--apply=0"], ["--partial=false"]]) {
+      await expect(cmdMembersImport(parseArgs(["members-import", csv(), ...bad, "--confirm-staging"]), client)).rejects.toThrow(/takes no value/);
+    }
+    expect(seen).toHaveLength(0);
+    expect(() => importQuery(parseArgs(["x", "--apply=false"]), "s")).toThrow(/takes no value/);
+  });
   test("a prod target without --confirm-prod is refused before any request", () => {
     expect(() => initTarget(parseArgs(["members-import", "f.csv", "--target", "prod"]), {})).toThrow(SafetyError);
     expect(() => initTarget(parseArgs(["members-import", "f.csv", "--target", "prod", "--confirm-staging"]), {})).toThrow(SafetyError);

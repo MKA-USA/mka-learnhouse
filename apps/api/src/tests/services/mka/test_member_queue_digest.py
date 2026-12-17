@@ -180,3 +180,38 @@ async def test_claim_count_error_rolls_back_to_a_savepoint_and_counts_zero(db, o
     await db.commit()
     actions = {a.action for a in (await db.execute(select(MkaMemberAudit))).scalars().all()}
     assert actions == {"before_the_lookup"}
+
+
+async def test_a_digest_dry_run_does_not_auto_confirm_stale_provisional_links(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
+    holder = 95
+    await add_user(db, org.id, holder, "holder@example.invalid")
+    m = await member(db, org, 1, "Northeast")
+    m.user_id, m.link_status = holder, "provisional"
+    m.provisional_until = utcnow() - timedelta(days=1)  # past its 30 days
+    await db.commit()
+    member_id = m.id
+    await go(db, utc(2026, 11, 16), org, dry_run=True, kind="digest")
+    assert (await db.get(MkaMember, member_id, populate_existing=True)).link_status == "provisional"
+    await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")  # a real run still confirms it
+    assert (await db.get(MkaMember, member_id, populate_existing=True)).link_status == "confirmed"
+
+
+def test_claims_only_digest_without_a_claims_url_still_renders_a_labelled_link():
+    mail = render_digest(addressee="Qaid", cycle_label="2026-27", scope_label="Albany", counts={}, needs_nudge=[],
+                         url="https://x.example.invalid/compliance", claims_waiting=2, claims_only=True)
+    assert 'href="https://x.example.invalid/compliance">Review membership claims</a>' in mail.html
+    assert "Review membership claims: https://x.example.invalid/compliance" in mail.text
+
+
+async def test_the_digest_expires_an_old_contest_on_an_unlinked_member_before_counting(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
+    claimant = 96
+    await add_user(db, org.id, claimant, "contester@example.invalid")
+    m = await member(db, org, 1, "Northeast")  # no longer provisionally linked to anybody
+    assert await _add_pending(db, org_id=org.id, member_id=m.id, user_id=claimant, source="signup_amc", reason="contested_provisional")
+    await db.commit()
+    c = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == m.id))).scalars().one()
+    c.created_at = utcnow() - timedelta(days=70)
+    await db.commit()
+    claim_id = c.id
+    await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
+    assert (await db.get(MkaMemberClaim, claim_id, populate_existing=True)).status == "expired"

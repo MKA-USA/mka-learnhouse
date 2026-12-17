@@ -160,7 +160,9 @@ def rejected_corpus(token: str, rng: random.Random) -> list[tuple[str, str]]:
         # --- case ---
         ("upper", token.upper()),
         ("lower", token.lower()),
-        ("flipped-last-sig-char", token[:-1] + ("A" if token[-1] != "A" else "B")),
+        # flip a real signature BIT: swapping the last base64 char can change only the 2 unused padding bits, which
+        # leaves the decoded signature identical (a mere re-encoding, not a forgery)
+        ("flipped-sig-bit", body + "." + b64(bytes([mct._unb64(sig)[-1] ^ 1]).join([mct._unb64(sig)[:-1], b""]))),
         ("flipped-first-body-char", ("A" if token[0] != "A" else "B") + token[1:]),
         # --- trailing whitespace on the signature half (its length is fixed, so this is stable) ---
         ("trailing-newline", token + "\n"),
@@ -633,3 +635,9 @@ async def test_the_endpoint_still_redeems_a_real_link_after_the_storm(db, org):
     assert r.status_code == 200 and r.json() == {"status": "submitted"}
     await db.refresh(member)
     assert member.user_id == recipient.id and member.claim_method == "claim_link"
+
+
+def test_json_beyond_the_decoders_recursion_limit_is_an_invalid_token_not_an_exception(monkeypatch):
+    monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", CLAIM_SECRET)
+    deep = b64(("[" * 500000 + "]" * 500000).encode())
+    assert mct._parse(deep + "." + b64(b"\x00" * 32)) is None
