@@ -111,5 +111,9 @@ def test_member_roster_revision_is_single_head():
 
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATION.parents[1]))
-    heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["mka_20261216_member_roster"]
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    # the roster revision is the head or one of its ancestors, so later migrations do not break this
+    ancestors = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
+    assert "mka_20261216_member_roster" in ancestors

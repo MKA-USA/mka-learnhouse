@@ -2058,3 +2058,22 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 - Fork guard tests re-pointed at 2.0.0 hook sites (`mka-compliance-format` H1/H3, `mka-editor-hooks` allow-list: BoardCanvas removed upstream; LightEditor and NoteEditor allow-listed), and `org-theme` uses `DEFAULT_FONT` (Poppins).
 - Known pre-existing: API Tests job's Codecov upload fails ("Token required", fork has no CODECOV_TOKEN); also fails on dev push. Pytest itself: 15795 passed.
 - `packages/react` + `packages/vue` re-synced to 2.0.0 (`bun run sync` after build): their `@learnhouse/sdk` dependency was pinned at 1.4.5, so the `packages` test job resolved a stale registry SDK ("TrailStore is not a constructor").
+
+### MKA member roster import API (hook H7)
+
+- **Date**: 2026-12-16
+- **Reason**: mounts the fork-only `/mka/members` router (`POST /import`: Salesforce CSV member roster, dry-run by default). All logic is fork-only (`routers/mka_members.py`, `services/mka/members_import.py`, `db/mka_member.py`, migration `mka_20261216_member_roster`, tests). Spec: `docs/superpowers/specs/2026-12-16-mka-member-roster-design.md`. No extension point exists for adding a router. The router module imports `src.db.mka_member`, so the roster tables are registered with `SQLModel.metadata` before startup `create_all` (routers load at startup).
+- **Auth**: router-level `require_authenticated_user_or_api_token`; `/import` calls `_resolve_admin(..., allow_token=True, token_right=TOKEN_WRITE_FULL)`: org admin session or org API token with Full Access rights; members and weaker tokens get 403.
+- **Re-apply after pulling upstream**: `grep -n "mka_members" apps/api/src/router.py` (2 lines + the include block); run `cd apps/api && uv run --with greenlet python -m pytest src/tests/services/mka/test_members_import.py src/tests/routers/test_mka_members_import_router.py -q`.
+
+`apps/api/src/router.py` (import + mount, after the mka_course_audience block):
+```diff
++from src.routers import mka_members as mka_members_router_module  # MKA fork
+@@ after the mka_course_audience include_router block
++v1_router.include_router(  # MKA fork: member roster (Salesforce import); admin session or Full Access org API token, gated per handler
++    mka_members_router_module.router,
++    prefix="/mka/members",
++    tags=["mka-members"],
++    dependencies=[Depends(require_authenticated_user_or_api_token)],
++)
+```

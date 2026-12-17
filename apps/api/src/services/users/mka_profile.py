@@ -56,6 +56,42 @@ MAJLIS_TO_REGION: dict[str, str] = {
 }
 
 
+# Majalis merged into another one. Salesforce still carries the old names; the roster
+# import maps them here and never guesses any other name.
+MAJLIS_ALIASES: dict[str, str] = {
+    "Buffalo": "Rochester",
+    "San Diego": "Los Angeles",
+    "Fitchburg": "Boston",
+    "Binghamton": "Syracuse-Binghamton",
+    "Pittsburgh": "Cleveland",
+    "Lehigh Valley": "Philadelphia",
+    "Iowa": "Minnesota",
+    "Merced": "Silicon Valley",
+    "New Orleans": "Houston",
+    "Middletown": "North Jersey",
+    "Toledo": "Detroit",
+    "Denver": "Tulsa",
+}
+
+
+def _majlis_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+_MAJLIS_LOOKUP: dict[str, str] = {
+    **{_majlis_key(k): k for k in MAJLIS_TO_REGION},
+    **{_majlis_key(k): v for k, v in MAJLIS_ALIASES.items()},
+}
+
+
+def canonical_majlis(name: str) -> Optional[str]:
+    """Canonical majlis for a Salesforce name (case/whitespace-insensitive; merged majalis via
+    ``MAJLIS_ALIASES``), or ``None`` when it is not a known majlis."""
+    if not isinstance(name, str):
+        return None
+    return _MAJLIS_LOOKUP.get(_majlis_key(name))
+
+
 class Tanzeem(str, Enum):
     KHADIM = "khadim"
     TIFL = "tifl"
