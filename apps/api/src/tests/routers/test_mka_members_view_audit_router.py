@@ -96,14 +96,23 @@ async def test_refused_reads_write_no_row(db, org, regular_user):
     assert await rows(db) == []
 
 
-async def test_full_pii_tier_fails_closed_without_leaking(db, org, admin_user):
+async def test_full_pii_tier_fails_closed_without_leaking(db, org, regular_user):
+    maj = {regular_user.id: Scope("filtered", org.id, "attribute_filter", regular_user.id, filter_field="majlis", filter_value="Boston")}
+    def boom(*a, **k):
+        raise RuntimeError("db down F1 AMC0001")
+    with patch.object(va.MkaMemberViewAudit, "__init__", side_effect=boom):
+        r = await get(db, regular_user.id, report(org), maj)
+    assert r.status_code == 503 and r.json() == {"detail": "Audit unavailable"}
+    for secret in PII:
+        assert secret not in r.text
+
+
+async def test_admin_tier_fails_open(db, org, admin_user):
     def boom(*a, **k):
         raise RuntimeError("db down F1 AMC0001")
     with patch.object(va.MkaMemberViewAudit, "__init__", side_effect=boom):
         r = await get(db, admin_user.id, report(org))
-    assert r.status_code == 503 and r.json() == {"detail": "Audit unavailable"}
-    for secret in PII:
-        assert secret not in r.text
+    assert r.status_code == 200
 
 
 async def test_redacted_tier_fails_open_and_logs_ids_only(db, org, regular_user, caplog):

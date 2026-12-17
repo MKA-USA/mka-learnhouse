@@ -1,8 +1,8 @@
 """MKA fork: audit every request that returns roster identity data (queue list, member reports).
 
 One ``mka_member_view_audit`` row per request: actor user id, org id, action, scope/filters, the identity tier served and
-the row count. NEVER a name, email or AMC id. Failure policy: a tier that serves full PII (``majlis``, ``admin``) fails
-CLOSED (the read answers 503 and no data leaves); lower tiers fail OPEN with a warning that carries ids only.
+the row count. NEVER a name, email or AMC id. Failure policy: the tier that serves full PII (``majlis``) fails
+CLOSED (the read answers 503 and no data leaves); other tiers (admin reports show first name + AMC id only) fail OPEN with a warning that carries ids only.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from src.services.mka.member_identity import ADMIN_SOURCES, is_majlis_tier, is_r
 
 logger = logging.getLogger(__name__)
 
-FAIL_CLOSED_TIERS = frozenset({"majlis", "admin"})
+FAIL_CLOSED_TIERS = frozenset({"majlis"})
 
 
 def serving_tier(scope: Scope) -> str:
