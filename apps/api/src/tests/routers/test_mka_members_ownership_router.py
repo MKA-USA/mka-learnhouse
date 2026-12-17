@@ -66,8 +66,11 @@ async def provisional_with_email(db, org, n=1, sf_email="parent@test.invalid"):
     u = await mk_user(db, org, n, last="Khan", email=f"me{n}@test.invalid")
     m = await mk_member(db, org.id, n, f"10{n:02d}", last="Khan", email=sf_email)
     box = Mailbox()
-    with patch(DELIVER, side_effect=box):
+    with patch("src.services.mka.member_claim._schedule_ownership_email") as scheduled:
         await claim_by_amc(db, request(), u, f"10{n:02d}", "profile_gate")
+    scheduled.assert_called_once()
+    with patch(DELIVER, side_effect=box):  # what the background task does, with the test session
+        await own.send_ownership_email(db, request(), m.id, u.id)
     return u, await db.get(MkaMember, m.id, populate_existing=True), box
 
 
@@ -126,9 +129,10 @@ async def test_get_never_changes_anything(db, org):
     u, m, box = await provisional_with_email(db, org)
     token = box.tokens()["confirm"]
     async with client(db) as c:
-        r = await c.get(f"{BASE}/confirm", params={"token": token})
+        r = await c.post(f"{BASE}/confirm/check", json={"token": token})
         assert r.status_code == 200 and r.json() == {"status": "ready", "action": "confirm"}
-        assert (await c.get(f"{BASE}/reject", params={"token": token})).status_code == 400  # wrong action for the token
+        assert (await c.post(f"{BASE}/reject/check", json={"token": token})).status_code == 400  # wrong action for the token
+        assert (await c.get(f"{BASE}/confirm", params={"token": token})).status_code == 405  # no token in a GET query string
     m = await db.get(MkaMember, m.id, populate_existing=True)
     assert (m.user_id, m.link_status) == (u.id, "provisional")
     assert all(t.used_at is None for t in (await db.execute(select(MkaMemberOwnershipToken))).scalars().all())
@@ -140,7 +144,7 @@ async def test_confirm_makes_the_link_confirmed_and_approves_the_claim(db, org):
     async with client(db) as c:
         r = await c.post(f"{BASE}/confirm", json={"token": token})
         assert r.status_code == 200 and r.json() == {"status": "confirmed"}
-        replay = await c.post(f"{BASE}/confirm", params={"token": token})
+        replay = await c.post(f"{BASE}/confirm", json={"token": token})
         assert replay.status_code == 400  # single use
         assert (await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})).status_code == 400  # the pair is burned
     m = await db.get(MkaMember, mid, populate_existing=True)
@@ -159,6 +163,10 @@ async def test_confirm_closes_rival_claims(db, org):
         assert (await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})).status_code == 200
     contest = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.user_id == rival.id))).scalars().one()
     assert contest.status == "superseded"
+    # I-2: the loser's claim is visible: one audit row per rival, and the majlis digest lists the closed dispute
+    audits = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_superseded"))).scalars().all()
+    assert [a.user_id for a in audits] == [rival.id]
+    assert [x.id for x in await queue.closed_dispute_members(db, org.id)] == [m.id]
 
 
 async def test_reject_unlinks_blocks_and_flags(db, org):
@@ -192,7 +200,7 @@ async def test_a_token_for_an_old_epoch_is_dead(db, org):
     await db.commit()
     async with client(db) as c:
         assert (await c.post(f"{BASE}/confirm", json={"token": old})).status_code == 400
-        assert (await c.get(f"{BASE}/confirm", params={"token": old})).status_code == 400
+        assert (await c.post(f"{BASE}/confirm/check", json={"token": old})).status_code == 400
     assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "provisional"
 
 
@@ -226,7 +234,7 @@ async def test_api_token_callers_get_403(db, org):
     for caller in (APITokenUser(id=1, org_id=org.id), BackofficeAPITokenUser(id=1)):
         async with client(db, caller) as c:
             assert (await c.post(f"{BASE}/confirm", json={"token": token})).status_code == 403
-            assert (await c.get(f"{BASE}/confirm", params={"token": token})).status_code == 403
+            assert (await c.post(f"{BASE}/confirm/check", json={"token": token})).status_code == 403
             assert (await c.post("/api/v1/mka/members/claim/redeem", json={"token": "x"})).status_code == 403
     assert (await db.get(MkaMember, m.id, populate_existing=True)).link_status == "provisional"
 
@@ -241,3 +249,42 @@ async def test_confirm_needs_the_account_in_the_members_org(db, org):
     async with client(db) as c:
         assert (await c.post(f"{BASE}/confirm", json={"token": token})).status_code == 400
     assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "provisional"
+
+
+async def test_this_wasnt_me_still_works_after_a_qaid_confirm(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid, oid = m.id, u.id, org.id
+    pending = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid, MkaMemberClaim.reason == "provisional_link"))).scalars().one()
+    assert await queue.confirm_provisional(db, claim_id=pending.id, member_id=mid, org_id=oid, claimant=uid, actor=99)  # the owner's tokens are untouched
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "confirmed"
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/reject/check", json={"token": box.tokens()["reject"]})).status_code == 200
+        assert (await c.post(f"{BASE}/confirm/check", json={"token": box.tokens()["confirm"]})).status_code == 400  # nothing left to confirm
+        assert (await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})).status_code == 200
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (None, None)  # a confirmed (b) link is unlinked by the owner's reject
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid, MkaMemberClaim.user_id == uid))).scalars().one()
+    assert claim.status == "rejected" and claim.reason == "owner_rejected"
+    assert oid == org.id
+
+
+async def test_a_case_b_link_only_auto_confirms_after_the_owner_tokens_expire(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    mid = m.id
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    # the link and the owner's tokens both last 30 days: the clock may not harden it earlier
+    assert m.provisional_until is not None
+    live = (await db.execute(select(MkaMemberOwnershipToken))).scalars().all()
+    assert live and all(m.provisional_until >= t.expires_at for t in live)
+    m.provisional_until = utcnow() - timedelta(days=1)  # an earlier stamp (e.g. an older link): still waits for the tokens
+    db.add(m)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, org.id) == 0
+    for t in live:
+        t.expires_at = utcnow() - timedelta(minutes=1)
+        db.add(t)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, org.id) == 1
+    # and after the auto-confirm the (expired) reject link is dead
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})).status_code == 400

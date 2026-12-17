@@ -56,6 +56,36 @@ def last_name_matches(a: str, b: str) -> bool:
     return long_[len(long_) - len(short):] == short
 
 
+async def _proven_users(db: AsyncSession, user_ids: list[int]) -> set[int]:
+    """Ids among ``user_ids`` whose email inbox is proven (``inbox_proven``)."""
+    if not user_ids:
+        return set()
+    from src.db.users import User  # lazy
+    from src.services.users.users import inbox_proven
+
+    rows = (await db.execute(select(User).where(User.id.in_(user_ids)))).scalars().all()  # type: ignore[attr-defined]
+    return {u.id for u in rows if inbox_proven(u)}
+
+
+async def email_is_shared(db: AsyncSession, org_id: int, email: Optional[str]) -> bool:
+    """More than one ACTIVE roster member of the org holds this ``sf_email`` (lower-cased, trimmed): a shared family
+    inbox proves nothing about WHICH member the account is, so email rule (a) never applies to it."""
+    value = (email or "").strip().lower()
+    if not value:
+        return False
+    from sqlalchemy import func
+
+    count = (
+        await db.execute(
+            select(func.count()).select_from(MkaMember).where(
+                MkaMember.org_id == org_id, MkaMember.active.is_(True),  # type: ignore[attr-defined]
+                func.lower(func.trim(MkaMember.sf_email)) == value,
+            )
+        )
+    ).scalar_one()
+    return int(count) > 1
+
+
 async def audit(
     db: AsyncSession,
     *,
@@ -174,10 +204,14 @@ async def link_member(
                 )
             )
         ).scalars().all()
+        proven_claimants = await _proven_users(db, [c.user_id for c in pending]) if provisional else set()
         for claim in pending:
             if provisional:
-                # A temporary link must never wipe another account's claim: it becomes a contest the Qaid judges
-                # (the original reason is kept in the audit trail).
+                # A temporary link must never wipe another account's claim: a claim from an inbox-proven account becomes
+                # a contest the Qaid judges (the original reason is kept in the audit trail). An unproven account's
+                # claim (``email_unverified``) is left alone: it keeps its normal expiry and blocks nothing.
+                if claim.user_id not in proven_claimants:
+                    continue
                 if claim.reason != CONTESTED_REASON:
                     await audit(
                         db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=claim.user_id,

@@ -96,17 +96,25 @@ async def test_link_member_confirmed_by_default_provisional_on_request(db, org):
 
 
 async def test_provisional_link_keeps_the_claimants_own_pending_claim_and_contests_others(db, org):
-    me, rival = await mk_user(db, 1), await mk_user(db, 2)
+    me, rival, unproven = await mk_user(db, 1), await mk_user(db, 2), await mk_user(db, 3)
+    rival.email_verified, rival.email_verified_at = True, "2026-01-01"  # inbox proven
+    unproven.email_verified, unproven.email_verified_at = True, ""  # self-hosted sign-up, nothing proved the inbox
     m = await mk_member(db, org.id, 1, amc="1001")
     db.add_all([
+        rival, unproven,
         MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=me.id, source="signup_amc", status="pending", reason="provisional_link"),
         MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=rival.id, source="signup_amc", status="pending", reason="last_name_mismatch"),
+        MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=unproven.id, source="signup_amc", status="pending", reason="email_unverified"),
     ])
     await db.commit()
     assert await link_member(db, m.id, me.id, "signup_amc", None, provisional=True) is True
     by_user = {c.user_id: (c.status, c.reason) for c in (await db.execute(select(MkaMemberClaim))).scalars().all()}
     # my claim is the Qaid's confirm item; the rival's claim survives as a contest (security review I2)
-    assert by_user == {me.id: ("pending", "provisional_link"), rival.id: ("pending", "contested_provisional")}
+    # an unproven account's claim is left alone (round 2): it keeps its normal expiry and blocks nothing
+    assert by_user == {
+        me.id: ("pending", "provisional_link"), rival.id: ("pending", "contested_provisional"),
+        unproven.id: ("pending", "email_unverified"),
+    }
     audited = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_contested"))).scalars().all()
     assert [(a.user_id, a.reason) for a in audited] == [(rival.id, "was last_name_mismatch")]
 

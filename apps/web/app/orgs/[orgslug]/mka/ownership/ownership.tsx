@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { Button } from '@components/ui/button'
 import { checkOwnershipLink, decideOwnershipLink, OwnershipAction } from '@services/mka/memberOwnership'
 
@@ -11,17 +12,16 @@ type Phase = 'loading' | 'ready' | 'invalid' | 'working' | 'confirmed' | 'reject
 /**
  * Landing page of the ownership email (/mka/ownership?action=confirm|reject&token=...). No sign-in: the emailed token
  * proves the inbox. Like the claim page, the token is moved into sessionStorage and removed from the address bar at
- * once so it never reaches analytics or referrers. Opening the page changes nothing (GET only checks the link); the
+ * once so it never reaches analytics or referrers. Opening the page changes nothing (the check is read-only); the
  * button POSTs, so a mail scanner that opens the link cannot confirm or reject anything.
  */
 export default function OwnershipClient() {
+  const params = useSearchParams()
+  const action: OwnershipAction = params.get('action') === 'reject' ? 'reject' : 'confirm' // not secret: stays in the URL
   const [phase, setPhase] = useState<Phase>('loading')
-  const [action, setAction] = useState<OwnershipAction>('confirm')
 
   useEffect(() => {
     const url = new URL(window.location.href)
-    const asked = url.searchParams.get('action') === 'reject' ? 'reject' : 'confirm'
-    setAction(asked)
     const fromUrl = url.searchParams.get('token')
     if (fromUrl) {
       try {
@@ -38,14 +38,20 @@ export default function OwnershipClient() {
     } catch {
       token = null
     }
-    if (!token) {
-      setPhase('invalid')
-      return
+    // State is only set from the promise callbacks, never synchronously in the effect body.
+    const check = token ? checkOwnershipLink(action, token) : Promise.resolve(false)
+    let cancelled = false
+    check
+      .then((ok) => {
+        if (!cancelled) setPhase(ok ? 'ready' : 'invalid')
+      })
+      .catch(() => {
+        if (!cancelled) setPhase('error')
+      })
+    return () => {
+      cancelled = true
     }
-    checkOwnershipLink(asked, token)
-      .then((ok) => setPhase(ok ? 'ready' : 'invalid'))
-      .catch(() => setPhase('error'))
-  }, [])
+  }, [action])
 
   const submit = () => {
     let token: string | null = null

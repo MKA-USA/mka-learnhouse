@@ -32,6 +32,7 @@ Transactions: every audit/claim row for an outcome is added right before one com
 (never half-written state).
 """
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -50,6 +51,7 @@ from src.security.org_auth import get_user_org
 from src.services.mka.member_link import (
     audit,
     blocked_claim,
+    email_is_shared,
     last_name_matches,
     link_member,
     resync_groups,
@@ -197,6 +199,10 @@ async def _claim_by_amc(
     proven = user is not None and inbox_proven(user)
     own_row = (await db.execute(select(MkaMember.id).where(MkaMember.user_id == user_id))).first()
     email_match = bool(proven and member is not None and _same_email(user.email, member.sf_email))  # type: ignore[union-attr]
+    if email_match and await email_is_shared(db, member.org_id, member.sf_email):  # type: ignore[union-attr]
+        # A roster email held by several members (a family inbox) says nothing about which member this account is:
+        # no confirmed link, no displacement; the provisional / Qaid path decides.
+        email_match = False
     if email_match and await get_user_org(user_id, member.org_id, db) is None:  # type: ignore[union-attr]
         # Sign-up: the org join has not happened yet. No hard link for an account outside the member's org (review
         # M7); it falls through to the provisional path, which waits for the Qaid (whose confirm checks the org).
@@ -209,7 +215,9 @@ async def _claim_by_amc(
         await note("already_linked", member.id if member else None, "account already linked")
     elif member is None or not member.active:
         await note("unknown_amc", member.id if member else None, "inactive" if member else None)
-    elif await blocked_claim(db, int(member.id), user_id):  # type: ignore[arg-type]
+    elif not email_match and await blocked_claim(db, int(member.id), user_id):  # type: ignore[arg-type]
+        # (a rule-(a) proof, checked above, overrides an earlier owner_rejected / unlinked block: the account now
+        # proves the roster inbox itself)
         await note("claim_blocked", member.id, "account was rejected for this member", member.org_id)
     elif member.user_id is not None:
         if member.link_status != "provisional":
@@ -246,8 +254,8 @@ async def _claim_by_amc(
         )
     await db.commit()
 
-    if send_ownership_for is not None:  # after the commit: a mail problem never undoes the claim
-        await _send_ownership_email(db, request, send_ownership_for, user_id)
+    if send_ownership_for is not None:  # after the commit; sent AFTER the response so every outcome answers as fast
+        _schedule_ownership_email(db, request, send_ownership_for, user_id)
 
 
 def _same_email(a: Optional[str], b: Optional[str]) -> bool:
@@ -255,17 +263,30 @@ def _same_email(a: Optional[str], b: Optional[str]) -> bool:
     return bool(left) and left == right
 
 
-async def _send_ownership_email(db: AsyncSession, request: Optional[Request], member_id: int, user_id: int) -> None:
+_background: set = set()  # strong references: a task nobody holds can be garbage-collected mid-flight
+
+
+def _schedule_ownership_email(db: AsyncSession, request: Optional[Request], member_id: int, user_id: int) -> None:
+    """Send the ownership email in a background task with its OWN session, so the claim answers as fast as every other
+    outcome (no timing oracle for "the roster has a different email") and a mail problem never touches the claim."""
+    bind = db.bind
+    try:
+        task = asyncio.get_running_loop().create_task(_send_ownership_email(bind, request, member_id, user_id))
+    except RuntimeError:  # no running loop (cannot happen in the API): nothing to schedule
+        logger.warning("MKA ownership email not scheduled for member %s: no event loop", member_id)
+        return
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+async def _send_ownership_email(bind, request: Optional[Request], member_id: int, user_id: int) -> None:
     from src.services.mka import member_ownership  # lazy: it imports this module's neighbours
 
     try:
-        await member_ownership.send_ownership_email(db, request, member_id, user_id)
+        async with AsyncSession(bind=bind, expire_on_commit=False) as own_db:
+            await member_ownership.send_ownership_email(own_db, request, member_id, user_id)
     except Exception:  # noqa: BLE001 - the claim already succeeded; the Qaid can still confirm
         logger.exception("MKA ownership email failed for member %s (ignored)", member_id)
-        try:
-            await db.rollback()
-        except Exception:  # noqa: BLE001
-            logger.exception("MKA ownership email rollback failed")
 
 
 async def _link_confirmed_by_email(db: AsyncSession, member: MkaMember, user_id: int, source: str, amc_id: str) -> bool:
@@ -275,7 +296,10 @@ async def _link_confirmed_by_email(db: AsyncSession, member: MkaMember, user_id:
     staged = await db.begin_nested()
     approved = await db.execute(
         update(MkaMemberClaim)
-        .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
+        .where(
+            MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
+            MkaMemberClaim.status.in_(("pending", "rejected")),  # type: ignore[attr-defined]
+        )
         .values(status="approved", decided_at=utcnow(), decided_by=None, reason="email_confirmed")
     )
     if approved.rowcount:
@@ -309,7 +333,10 @@ async def _displace_provisional(db: AsyncSession, member: MkaMember, user_id: in
         return False
     await db.execute(
         update(MkaMemberClaim)
-        .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
+        .where(
+            MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
+            MkaMemberClaim.status.in_(("pending", "rejected")),  # type: ignore[attr-defined]
+        )
         .values(status="approved", decided_at=now, decided_by=None, reason="email_confirmed")
     )
     await audit(
@@ -470,8 +497,8 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
         if len(candidates) != 1 or email_share.get(email, 0) > 1:
             continue
         uid = candidates[0]
-        if uid == holder or uid in taken_users or uid in unverified or await blocked_claim(db, member_id, uid):
-            continue
+        if uid == holder or uid in taken_users or uid in unverified:
+            continue  # (a proof overrides an earlier block, so blocked_claim is not consulted; shared emails skipped above)
         stored = profile_amc.get(uid)
         if stored and stored != amc_id:
             continue

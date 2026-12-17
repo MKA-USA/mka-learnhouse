@@ -1,7 +1,7 @@
 """MKA fork: roster-email ownership proof and the security-review fixes (E1, E3, I1-I3). Synthetic data only."""
 
 from datetime import timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -21,13 +21,13 @@ from src.tests.services.mka.test_member_claim import (  # noqa: F401  (fixtures 
     request,
 )
 
-SEND = "src.services.mka.member_ownership.send_ownership_email"
+SEND = "src.services.mka.member_claim._schedule_ownership_email"
 SYNC = "src.services.mka.member_link.sync_member_groups_after_save"
 
 
 @pytest.fixture(autouse=True)
 def _no_side_effects():
-    with patch(SYNC, new=AsyncMock()) as sync, patch(SEND, new=AsyncMock()) as send:
+    with patch(SYNC, new=AsyncMock()) as sync, patch(SEND, new=MagicMock()) as send:
         sync.send = send
         yield sync
 
@@ -47,7 +47,7 @@ async def test_a_proven_email_equal_to_the_roster_email_links_confirmed(db, org,
     await claim_by_amc(db, request(), u, "1001", "profile_gate")
     m = await fresh(db, MkaMember, m.id)
     assert (m.user_id, m.link_status, m.claim_method, m.provisional_until) == (u.id, "confirmed", "signup_amc", None)
-    _no_side_effects.send.assert_not_awaited()  # no ownership email: the account IS the roster email
+    _no_side_effects.send.assert_not_called()  # no ownership email: the account IS the roster email
 
 
 async def test_a_displaces_a_provisional_holder(db, org, _no_side_effects):
@@ -76,8 +76,8 @@ async def test_b_different_roster_email_links_provisionally_and_sends_the_owners
     await claim_by_amc(db, request(), u, "1001", "profile_gate")
     m = await fresh(db, MkaMember, m.id)
     assert (m.user_id, m.link_status) == (u.id, "provisional")
-    _no_side_effects.send.assert_awaited_once()
-    assert _no_side_effects.send.await_args.args[2:] == (m.id, u.id)
+    _no_side_effects.send.assert_called_once()  # scheduled for AFTER the response (m-4), not sent inline
+    assert _no_side_effects.send.call_args.args[2:] == (m.id, u.id)
 
 
 async def test_c_an_unverified_account_gets_no_link(db, org, _no_side_effects):
@@ -112,7 +112,7 @@ async def test_d_no_roster_email_links_provisionally_without_an_email(db, org, _
     m = await mk_member(db, org.id, 1, "1001", last="Khan", email=None)
     await claim_by_amc(db, request(), u, "1001", "profile_gate")
     assert (await fresh(db, MkaMember, m.id)).link_status == "provisional"
-    _no_side_effects.send.assert_not_awaited()
+    _no_side_effects.send.assert_not_called()
 
 
 async def test_e_last_name_mismatch_stays_pending_without_a_link(db, org):
@@ -328,3 +328,101 @@ def test_digest_line_calls_out_disputes_and_flags():
         claims_flagged=1,
     )
     assert "Membership claims: 1 flagged as not theirs by the email owner" in only_flags.text
+
+
+# --- round 2 ---------------------------------------------------------------------------------------------------------
+
+
+async def test_a_shared_roster_email_is_not_proof_of_which_member(db, org, _no_side_effects):
+    u = await mk_user(db, org, 1, last="Khan", email="family@test.invalid")
+    m1 = await mk_member(db, org.id, 1, "1001", last="Khan", email="family@test.invalid")
+    m2 = await mk_member(db, org.id, 2, "1002", last="Khan", email="FAMILY@test.invalid ")
+    m1_id, m2_id, uid = m1.id, m2.id, u.id
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    m1 = await fresh(db, MkaMember, m1_id)
+    # not a confirmed link by email: the provisional path (last name) takes it, and nobody is displaced
+    assert (m1.user_id, m1.link_status) == (uid, "provisional")
+    assert (await fresh(db, MkaMember, m2_id)).user_id is None
+    _no_side_effects.send.assert_not_called()  # the account email equals the roster email: nothing to prove by mail
+
+
+async def test_a_shared_roster_email_never_displaces_a_provisional_holder(db, org):
+    holder = await mk_user(db, org, 1, last="Khan")
+    owner = await mk_user(db, org, 2, last="Khan", email="family@test.invalid")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    await mk_member(db, org.id, 2, "1002", last="Rana", email="family@test.invalid")
+    m_id, holder_id, owner_id = m.id, holder.id, owner.id
+    await claim_by_amc(db, request(), holder, "1001", "signup_amc")  # (d) provisional
+    m = await fresh(db, MkaMember, m_id)
+    m.sf_email = "family@test.invalid"  # now shared by two active members
+    db.add(m)
+    await db.commit()
+    await claim_by_amc(db, request(), owner, "1001", "profile_gate")
+    m = await fresh(db, MkaMember, m_id)
+    assert m.user_id == holder_id and m.link_status == "provisional"
+    assert (await claim_of(db, m_id, owner_id)).reason == "contested_provisional"
+
+
+async def test_automatch_skips_a_shared_roster_email(db, org):
+    await mk_user(db, org, 1, last="Khan", email="family@test.invalid")
+    m1 = await mk_member(db, org.id, 1, "1001", last="Khan", email="family@test.invalid")
+    await mk_member(db, org.id, 2, "1002", last="Khan", email="family@test.invalid")
+    m1_id = m1.id
+    await automatch(db, org.id)
+    assert (await fresh(db, MkaMember, m1_id)).user_id is None
+
+
+async def test_an_unverified_claim_filed_before_the_link_does_not_block_auto_confirm(db, org):
+    squatter = await mk_user(db, org, 9, last="Khan", verified=False)
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    mid, sid = m.id, squatter.id
+    await claim_by_amc(db, request(), squatter, "1001", "signup_amc")  # pending email_unverified
+    u = await mk_user(db, org, 2, last="Khan")
+    assert await link_member(db, mid, u.id, "signup_amc", None, provisional=True)
+    row = await claim_of(db, mid, sid)
+    assert (row.status, row.reason) == ("pending", "email_unverified")  # NOT turned into a contest
+    assert await queue.has_contest(db, mid) is False
+    m = await fresh(db, MkaMember, mid)
+    m.provisional_until = utcnow() - timedelta(days=1)
+    db.add(m)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, org.id) == 1
+    assert (await fresh(db, MkaMember, mid)).link_status == "confirmed"
+
+
+async def test_a_later_proof_overrides_an_earlier_owner_rejection_and_an_unlink_block(db, org):
+    for n, reason in ((1, "owner_rejected"), (2, "unlinked")):
+        u = await mk_user(db, org, n, last="Khan", email=f"own{n}@test.invalid")
+        m = await mk_member(db, org.id, n, f"10{n:02d}", last="Khan", email=f"own{n}@test.invalid")
+        mid, uid, oid = m.id, u.id, org.id
+        db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=uid, source="signup_amc", status="rejected", reason=reason))
+        await db.commit()
+        await claim_by_amc(db, request(), u, f"10{n:02d}", "profile_gate")
+        m = await fresh(db, MkaMember, mid)
+        assert (m.user_id, m.link_status) == (uid, "confirmed"), reason
+        assert (await claim_of(db, mid, uid)).status == "approved"
+
+
+async def test_a_shared_email_proof_does_not_override_a_block(db, org):
+    u = await mk_user(db, org, 1, last="Khan", email="family@test.invalid")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan", email="family@test.invalid")
+    await mk_member(db, org.id, 2, "1002", last="Khan", email="family@test.invalid")
+    mid, uid, oid = m.id, u.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=uid, source="signup_amc", status="rejected", reason="owner_rejected"))
+    await db.commit()
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    assert (await fresh(db, MkaMember, mid)).user_id is None
+
+
+async def test_auto_confirm_leaves_an_account_outside_the_org_provisional_and_audits_it(db, org):
+    from sqlalchemy import text
+
+    m, u = await stale_provisional(db, org)
+    mid, uid, oid = m.id, u.id, org.id
+    await db.execute(text("DELETE FROM userorganization WHERE user_id = :u"), {"u": uid})
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, oid) == 0
+    assert await queue.confirm_stale_provisional(db, oid) == 0  # twice: still one audit row
+    assert (await fresh(db, MkaMember, mid)).link_status == "provisional"
+    skipped = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "auto_confirm_skipped"))).scalars().all()
+    assert len(skipped) == 1

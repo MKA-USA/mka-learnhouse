@@ -51,6 +51,10 @@ EMAIL_INTERVAL = timedelta(hours=24)  # one ownership email per member per this 
 IP_LIMIT_PER_HOUR = 60
 IP_WINDOW_SECONDS = 60 * 60
 PAGE_PATH = "/mka/ownership"
+# "Yes, this is me" only makes sense while the link is provisional; "This wasn't me" keeps working for the token's whole
+# life, even after a Qaid confirm or the auto-confirm (the tokens exist only for links made with a roster email that
+# differs from the account's, and are bound to the member, the account and ``claim_epoch``).
+_STATUSES = {"confirm": ("provisional",), "reject": ("provisional", "confirmed")}
 
 
 def _sign(secret: bytes, action: str, jti: str, member_id: int, user_id: int, epoch: int, exp: int) -> bytes:
@@ -184,6 +188,14 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
     reject_token, reject_row = _mint(secret, member, user_id, "reject", now)
     org_id, org_name, first_name = int(member.org_id), org.name, member.first_name  # type: ignore[arg-type]
     db.add_all([confirm_row, reject_row])
+    if member.provisional_until is not None and member.provisional_until < confirm_row.expires_at:
+        # The clock must not harden the link before the owner's links expire (token and link both last 30 days; the
+        # tokens are minted a moment later).
+        await db.execute(
+            update(MkaMember)
+            .where(MkaMember.id == member_id, MkaMember.user_id == user_id, MkaMember.link_status == "provisional")  # type: ignore[arg-type]
+            .values(provisional_until=confirm_row.expires_at)
+        )
     await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_email_sent")
     await db.commit()  # the tokens exist (and the rate limit holds) before the mail leaves
 
@@ -234,10 +246,9 @@ async def _live_row(db: AsyncSession, token: str, action: str):
     member = (
         await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
     ).scalars().first()
-    if (
-        member is None or not member.active or member.claim_epoch != epoch or member.user_id != user_id
-        or member.link_status != "provisional"
-    ):
+    if member is None or not member.active or member.claim_epoch != epoch or member.user_id != user_id:
+        return None
+    if member.link_status not in _STATUSES[action]:
         return None
     return parsed, row, member
 
@@ -280,7 +291,7 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
     member = (
         await db.execute(select(MkaMember).where(MkaMember.id == member_id).with_for_update().execution_options(populate_existing=True))
     ).scalars().one()
-    if member.user_id != user_id or member.link_status != "provisional" or member.claim_epoch != epoch:
+    if member.user_id != user_id or member.link_status not in _STATUSES[action] or member.claim_epoch != epoch:
         await db.rollback()
         return None
     org_id, now = int(member.org_id), utcnow()
@@ -302,12 +313,30 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
             .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
             .values(status="approved", reason="email_confirmed", decided_by=None, decided_at=now)
         )
-        # The inbox owner vouched for this account: rival claims on the member are closed.
-        await db.execute(
-            update(MkaMemberClaim)
-            .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id != user_id, MkaMemberClaim.status == "pending")  # type: ignore[arg-type]
-            .values(status="superseded", decided_by=None, decided_at=now)
-        )
+        # The inbox owner vouched for this account: rival claims on the member are closed, each one audited, and a
+        # closed dispute is flagged for the majlis digest.
+        rivals = (
+            await db.execute(
+                select(MkaMemberClaim).where(
+                    MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id != user_id,  # type: ignore[arg-type]
+                    MkaMemberClaim.status == "pending",
+                )
+            )
+        ).scalars().all()
+        had_contest = False
+        for rival in rivals:
+            had_contest = had_contest or rival.reason == "contested_provisional"
+            rival.status, rival.decided_by, rival.decided_at = "superseded", None, now
+            db.add(rival)
+            await audit(
+                db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=rival.user_id,
+                action="claim_superseded", reason="roster email owner confirmed another account",
+            )
+        if had_contest:
+            await audit(
+                db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
+                action="dispute_closed_by_owner",
+            )
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_confirmed")
         await db.commit()
         return "confirmed"

@@ -27,11 +27,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberOwnershipToken, utcnow
+from src.db.user_organizations import UserOrganization
 from src.db.users import User
 from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.member_claim_token import scope_manages_member
 from src.services.mka.member_identity import full_account_view, tier_identity
+from src.services.users.users import inbox_proven
 from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, audit, last_name_matches
 
 logger = logging.getLogger(__name__)
@@ -64,17 +66,46 @@ def _member_still_provisional():
     return exists().where(MkaMember.id == MkaMemberClaim.member_id, MkaMember.link_status == "provisional")
 
 
+def _blocking_claim():
+    """SQL (on ``mka_member_claim``): a claim that can hold a decision back: a contest, or a pending claim from an
+    inbox-proven account. An unproven account's claim (``email_unverified``) never blocks anything."""
+    proven = exists().where(
+        User.id == MkaMemberClaim.user_id,
+        User.email_verified.is_(True),  # type: ignore[attr-defined]
+        or_(User.email_verified_at.is_(None), User.email_verified_at != ""),  # type: ignore[union-attr]
+    )
+    return or_(MkaMemberClaim.reason == CONTESTED, proven)
+
+
+def _owner_can_still_reject(now):
+    """SQL (correlated to ``mka_member``): an unused, unexpired ownership token exists for the member's current holder
+    and epoch, so the roster email's owner can still say "this wasn't me"."""
+    return exists().where(
+        MkaMemberOwnershipToken.member_id == MkaMember.id,
+        MkaMemberOwnershipToken.user_id == MkaMember.user_id,
+        MkaMemberOwnershipToken.claim_epoch == MkaMember.claim_epoch,
+        MkaMemberOwnershipToken.used_at.is_(None),
+        MkaMemberOwnershipToken.expires_at > now,
+    )
+
+
 def _other_pending_claim():
-    """SQL (correlated to ``mka_member``): another account than the member's holder has a pending claim on it."""
+    """SQL (correlated to ``mka_member``): another account than the member's holder has a blocking pending claim."""
     return exists().where(
         MkaMemberClaim.member_id == MkaMember.id,
         MkaMemberClaim.status == "pending",
         MkaMemberClaim.user_id != MkaMember.user_id,  # type: ignore[arg-type]
+        _blocking_claim(),
     )
 
 
+def _awaiting_decision():
+    """SQL: the member a pending claim is about is open to it: unlinked, or only provisionally linked."""
+    return or_(MkaMember.user_id.is_(None), MkaMember.link_status == "provisional")  # type: ignore[union-attr]
+
+
 async def has_contest(db: AsyncSession, member_id: int) -> bool:
-    """A pending claim from an account other than the member's current holder (a dispute: the Qaid decides it)."""
+    """A blocking pending claim from an account other than the member's current holder (a dispute: the Qaid decides it)."""
     return (
         await db.execute(
             select(MkaMemberClaim.id)
@@ -84,15 +115,11 @@ async def has_contest(db: AsyncSession, member_id: int) -> bool:
                 MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
                 MkaMemberClaim.status == "pending",
                 MkaMemberClaim.user_id != MkaMember.user_id,  # type: ignore[arg-type]
+                _blocking_claim(),
             )
             .limit(1)
         )
     ).first() is not None
-
-
-def _awaiting_decision():
-    """SQL: the member a pending claim is about is open to it: unlinked, or only provisionally linked."""
-    return or_(MkaMember.user_id.is_(None), MkaMember.link_status == "provisional")  # type: ignore[union-attr]
 
 
 async def decide_claim(db: AsyncSession, claim_id: int, status: str, actor: Optional[int]) -> bool:
@@ -140,6 +167,28 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
     ``auto_confirmed``) and one ``auto_confirmed`` audit row is written. A member with a pending claim from another
     account is skipped (and its contests are never superseded here). Returns the number of links confirmed."""
     now = utcnow()
+    in_org = exists().where(UserOrganization.user_id == MkaMember.user_id, UserOrganization.org_id == MkaMember.org_id)
+    # Security review M7: an account outside the member's org is never hardened by the clock. It stays provisional;
+    # the skip is audited once per member.
+    outside = (
+        await db.execute(
+            select(MkaMember.id, MkaMember.user_id).where(
+                MkaMember.org_id == org_id, MkaMember.link_status == "provisional",
+                MkaMember.user_id.is_not(None), MkaMember.provisional_until < now, ~in_org,  # type: ignore[union-attr,operator]
+            )
+        )
+    ).all()
+    for member_id, user_id in outside:
+        already = (
+            await db.execute(
+                select(MkaMemberAudit.id).where(MkaMemberAudit.member_id == member_id, MkaMemberAudit.action == "auto_confirm_skipped")
+            )
+        ).first()
+        if already is None:
+            await audit(
+                db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
+                action="auto_confirm_skipped", reason="account is not a member of the org",
+            )
     flipped = (
         await db.execute(
             update(MkaMember)
@@ -148,6 +197,8 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
                 MkaMember.link_status == "provisional",
                 MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
                 MkaMember.provisional_until < now,  # type: ignore[operator]
+                in_org,
+                ~_owner_can_still_reject(now),  # a case-(b) link waits until the roster email owner's links expire
                 ~_other_pending_claim(),  # a dispute (or any rival claim) is the Qaid's to decide, never the clock's
             )
             .values(link_status="confirmed", provisional_until=None, updated_at=now)
@@ -280,7 +331,10 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
             ).all()
         )
     # the holder's own provisional claim and every rival claim on the same member (read before anything can expire rows)
-    disputed = {m.id for m, c, _u in pending_pairs if m.user_id is not None and c.user_id != m.user_id}
+    disputed = {
+        m.id for m, c, u in pending_pairs
+        if m.user_id is not None and c.user_id != m.user_id and (c.reason == CONTESTED or inbox_proven(u))
+    }
     allowed_pending = set()
     if pending_pairs:
         scoped = await _in_scope(db, scope, [m for m, _, _ in pending_pairs])
@@ -385,6 +439,24 @@ async def flagged_members(db: AsyncSession, org_id: int) -> list[MkaMember]:
                 )
             )
         ).scalars().all()
+    )
+
+
+async def closed_dispute_members(db: AsyncSession, org_id: int) -> list[MkaMember]:
+    """Members whose dispute the roster-email owner closed by confirming an account in the last 30 days (audit
+    ``dispute_closed_by_owner``): the digest says so, so the losing claimant's Qaid is not left guessing."""
+    return list(
+        (
+            await db.execute(
+                select(MkaMember)
+                .join(MkaMemberAudit, MkaMemberAudit.member_id == MkaMember.id)
+                .where(
+                    MkaMember.org_id == org_id,
+                    MkaMemberAudit.action == "dispute_closed_by_owner",
+                    MkaMemberAudit.created_at >= utcnow() - timedelta(days=30),  # type: ignore[operator]
+                )
+            )
+        ).scalars().unique().all()
     )
 
 

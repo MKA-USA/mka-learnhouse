@@ -1,14 +1,15 @@
 """MKA fork: the PUBLIC roster-email ownership endpoints (mounted at /mka/members/ownership, no auth dependency).
 
-``GET /{confirm|reject}?token=`` only checks that the emailed link is still good (a mail scanner opening it changes
-nothing). ``POST /{confirm|reject}`` (token in the JSON body or ``?token=``) does it. The token proves the inbox, so
+``POST /{confirm|reject}/check`` only checks that the emailed link is still good; ``POST /{confirm|reject}`` does it.
+The token is always in the JSON body (never in a query string, so it stays out of access logs). A GET changes nothing
+and answers 405 (a mail scanner opening the email link only loads the web page). The token proves the inbox, so
 no login is needed; API-token callers still get 403. An invalid, used, expired or stale token always answers 400.
 See ``services/mka/member_ownership.py``.
 """
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -38,18 +39,18 @@ def _ownership_guard(action: str, request: Request, response: Response, current_
         raise HTTPException(status_code=429, detail="Too many attempts; try again later")
 
 
-@router.get("/{action}")
+@router.post("/{action}/check")
 async def api_ownership_check(
     action: str,
     request: Request,
     response: Response,
-    token: str = Query("", max_length=2048),
+    body: Optional[OwnershipIn] = None,
     current_user=Depends(get_current_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    """Is this link still good? Reads only, so a link scanner opening the email changes nothing."""
+    """Is this link still good? Reads only."""
     _ownership_guard(action, request, response, current_user)
-    if not await ownership.check(db_session, token, action):
+    if not await ownership.check(db_session, (body.token if body and body.token else ""), action):
         raise HTTPException(status_code=400, detail="This link is no longer valid")
     return {"status": "ready", "action": action}
 
@@ -60,12 +61,11 @@ async def api_ownership_decide(
     request: Request,
     response: Response,
     body: Optional[OwnershipIn] = None,
-    token: str = Query("", max_length=2048),
     current_user=Depends(get_current_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     _ownership_guard(action, request, response, current_user)
-    supplied = (body.token if body and body.token else None) or token
+    supplied = body.token if body and body.token else ""
     try:
         outcome = await ownership.redeem(db_session, supplied, action)
     except DBAPIError as exc:
