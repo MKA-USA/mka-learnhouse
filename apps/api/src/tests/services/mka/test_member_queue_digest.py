@@ -41,7 +41,7 @@ def scopes_for(org, by_uid):
     return fake
 
 
-async def test_digest_includes_pending_count(db, org, world, transport, on, test_mode):
+async def test_digest_includes_pending_count(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
     qaid_uid, head_uid, claimant = 90, 91, 92  # the recipients need accounts (the world has none for them)
     await add_user(db, org.id, qaid_uid, "rq.ne@example.invalid")
     await add_user(db, org.id, head_uid, "head.tabligh@example.invalid")
@@ -64,7 +64,7 @@ async def test_digest_includes_pending_count(db, org, world, transport, on, test
     assert "membership claims" not in head_mail["body"]  # a department Mohtamim manages no members
 
 
-async def test_digest_has_no_line_without_claims(db, org, world, transport, on, test_mode):
+async def test_digest_has_no_line_without_claims(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
     await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
     assert transport.calls and all("membership claim" not in c["body"] for c in transport.calls)
 
@@ -80,7 +80,7 @@ def test_render_digest_line_only_when_positive():
     assert "1 membership claim waiting for you" in one.text and "1 membership claims" not in one.text
 
 
-async def test_digest_line_with_the_real_scope_resolver(db, org, world, transport, on, test_mode):
+async def test_digest_line_with_the_real_scope_resolver(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
     """resolve_scope unpatched: a regional Qaid with a proven address and the Northeast attributes."""
     qaid_uid, claimant = 95, 96
     await add_user(db, org.id, qaid_uid, "rq.ne@example.invalid")
@@ -117,7 +117,7 @@ def majlis_scope(org, uid):
     return Scope("filtered", org.id, "attribute_filter", uid, filter_field="majlis", filter_value="Albany")
 
 
-async def test_majlis_qaid_gets_only_the_claims_line_when_claims_wait(db, org, world, transport, on, test_mode):
+async def test_majlis_qaid_gets_only_the_claims_line_when_claims_wait(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
     uid, claimant = await add_majlis_qaid(db, org), 94
     await add_user(db, org.id, claimant, "claimant2@example.invalid")
     m1, m2 = await member(db, org, 1, "Northeast"), await member(db, org, 2, "Northeast")
@@ -138,7 +138,7 @@ async def test_majlis_qaid_gets_only_the_claims_line_when_claims_wait(db, org, w
     assert "compliance update" not in mail["subject"].lower()
 
 
-async def test_majlis_qaid_with_no_claims_gets_nothing(db, org, world, transport, on, test_mode):
+async def test_majlis_qaid_with_no_claims_gets_nothing(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
     uid = await add_majlis_qaid(db, org)
     with patch(SCOPE_PATCH, side_effect=scopes_for(org, {uid: majlis_scope(org, uid)})):
         rep = await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
@@ -146,7 +146,7 @@ async def test_majlis_qaid_with_no_claims_gets_nothing(db, org, world, transport
     assert not any(MAJLIS_QAID in c["subject"] for c in transport.calls)
 
 
-async def test_majlis_qaid_digest_is_once_per_week(db, org, world, transport, on, test_mode):
+async def test_majlis_qaid_digest_is_once_per_week(db, org, world, transport, on, test_mode):  # noqa: F811  (pytest fixture imported from another test module)
     uid, claimant = await add_majlis_qaid(db, org), 94
     await add_user(db, org.id, claimant, "claimant2@example.invalid")
     m = await member(db, org, 1, "Northeast")

@@ -228,7 +228,7 @@ async def test_an_unproven_mailbox_stops_the_link_but_does_not_burn_it(db, world
 
 async def test_a_linked_or_inactive_row_cannot_be_minted(db, world):
     holder = await mk_user(db, world.org.id, 560)
-    before = await state_snapshot(db)
+    await state_snapshot(db)
     assert (await members(db, world.admin.id, "post", f"/{world.mid('dallas')}/link",
                           json={"user_id": holder.id})).status_code == 200
     assert (await members(db, world.uid("qaid_dallas"), "post",

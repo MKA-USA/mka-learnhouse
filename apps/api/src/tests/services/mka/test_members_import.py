@@ -202,7 +202,7 @@ async def test_import_messy_csv(db, org):
         f" {cid(1)} , 0101 ,\"Smith, Jr.\", Lee ,A@Example.INVALID, CHICAGO ,khadim, active ,12/01/2026,",
         "   ,,,,,,,,,",
         f"{cid(2)},abc12,Bad,Amc,b@example.invalid,Chicago,Khadim,Active,2026-12-01,",  # bad AMC
-        f",103,No,Contact,c@example.invalid,Chicago,Khadim,Active,2026-12-01,",  # no contact id
+        ",103,No,Contact,c@example.invalid,Chicago,Khadim,Active,2026-12-01,",  # no contact id
         f"{cid(3)},104,Short,Row,d@example.invalid,Dallas",  # short row: tanzeem/status missing
         f"{cid(4)},105,Extra,Cols,e@example.invalid,Dallas,Khadim,Active,2026-12-01,,surplus",  # too many fields
         f"{cid(5)},106,Ok,Row,,Dallas,Khadim,Active,not-a-date,",

@@ -19,7 +19,6 @@ is therefore allowed to take 104. ``...0004`` is then rejected for 101 and keeps
 ``uq_mka_member_org_amc`` index refuses it.
 """
 
-import pytest
 
 from src.services.mka.members_import import parse_salesforce_csv, run_import
 from src.tests.robustness_mka.helpers import (

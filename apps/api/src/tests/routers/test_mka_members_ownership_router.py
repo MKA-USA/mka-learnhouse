@@ -194,7 +194,7 @@ async def test_reject_unlinks_blocks_and_flags(db, org):
 async def test_a_token_for_an_old_epoch_is_dead(db, org):
     u, m, box = await provisional_with_email(db, org)
     old = box.tokens()["confirm"]
-    mid, uid = m.id, u.id
+    mid = m.id
     m.claim_epoch = 5  # e.g. an unlink and relink since
     db.add(m)
     await db.commit()

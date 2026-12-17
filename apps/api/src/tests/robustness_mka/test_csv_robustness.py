@@ -229,8 +229,8 @@ async def test_blank_lines_short_rows_and_missing_contact_ids_are_per_row_reject
         ",,,,,,,,,",
         f"{cid(1)},101,First1,Last1,m1@roster.invalid,Chicago,Khadim,Active,2026-12-01,H-1",
         f"{cid(2)},102,Short",
-        f",103,NoContact,c@roster.invalid,Chicago,Khadim,Active,2026-12-01,",
-        f"   ,104,Blank,Contact,b@roster.invalid,Chicago,Khadim,Active,2026-12-01,",
+        ",103,NoContact,c@roster.invalid,Chicago,Khadim,Active,2026-12-01,",
+        "   ,104,Blank,Contact,b@roster.invalid,Chicago,Khadim,Active,2026-12-01,",
     ]
     parsed = parse_salesforce_csv(raw_bytes("\n".join(lines) + "\n"))
     # blank and all-comma lines are dropped; a SHORT row still parses (its missing cells read as "")

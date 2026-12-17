@@ -158,7 +158,7 @@ async def test_reimport_after_scrub_keeps_member_unlinked_and_active(db, org, us
     await _gdpr.scrub_user_records(db, 410)
     await db.commit()
 
-    report = await run_import(
+    await run_import(
         db, org.id, parse_salesforce_csv(make_csv([import_row(1, amc=amc)])), apply=True, partial=True, actor_user_id=1
     )
     db.expire_all()

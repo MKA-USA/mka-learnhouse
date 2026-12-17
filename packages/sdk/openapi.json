@@ -1392,7 +1392,7 @@
           "mka-profile"
         ],
         "summary": "Api Put Me",
-        "description": "Full replace of the caller's profile: majlis is required; omitted or\nnull optional fields (mobile, tanzeem) clear the stored values. AMC ID: may be\nset once; when one is already stored it is kept (admin-managed), whatever is\nsubmitted.",
+        "description": "Full replace of the caller's profile: majlis is required; omitted or\nnull optional fields (mobile, tanzeem) clear the stored values. AMC ID: may be\nset once; when one is already stored it is kept (admin-managed), whatever is\nsubmitted. A submitted AMC ID is a claim request: the answer is the same neutral ``\"claim\": \"submitted\"`` for\nevery outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited).",
         "operationId": "api_put_me_api_v1_mka_profile_me_put",
         "requestBody": {
           "content": {
@@ -4723,6 +4723,823 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Api Preview Api V1 Mka Courses  Course Uuid  Audience Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/import": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Import Members",
+        "operationId": "api_import_members_api_v1_mka_members_import_post",
+        "parameters": [
+          {
+            "name": "apply",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "false (default) = dry-run: report only, no member rows written",
+              "default": false,
+              "title": "Apply"
+            },
+            "description": "false (default) = dry-run: report only, no member rows written"
+          },
+          {
+            "name": "partial",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "true = delta file: members absent from it stay active",
+              "default": false,
+              "title": "Partial"
+            },
+            "description": "true = delta file: members absent from it stay active"
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Session admins: the org",
+              "title": "Org Id"
+            },
+            "description": "Session admins: the org"
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Org slug (required for API tokens)",
+              "title": "Org Slug"
+            },
+            "description": "Org slug (required for API tokens)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_api_import_members_api_v1_mka_members_import_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Import Members Api V1 Mka Members Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/{member_id}/claim-link": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Mint Claim Link",
+        "description": "The link is built on the org's own public base URL (``get_org_signup_base_url``: verified custom domain,\nelse ``{slug}.{domain}``, else the request host), the same helper invitation and verification emails use.",
+        "operationId": "api_mint_claim_link_api_v1_mka_members__member_id__claim_link_post",
+        "parameters": [
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Member Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Mint Claim Link Api V1 Mka Members  Member Id  Claim Link Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/claim/redeem": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Redeem Claim Link",
+        "operationId": "api_redeem_claim_link_api_v1_mka_members_claim_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeemIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api Redeem Claim Link Api V1 Mka Members Claim Redeem Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members": {
+      "get": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api List Members",
+        "operationId": "api_list_members_api_v1_mka_members_get",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "unclaimed | pending | linked | all",
+              "default": "unclaimed",
+              "title": "State"
+            },
+            "description": "unclaimed | pending | linked | all"
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With state=linked: only the member linked to this account",
+              "title": "User Id"
+            },
+            "description": "With state=linked: only the member linked to this account"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api List Members Api V1 Mka Members Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/claims/{claim_id}/approve": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Approve Claim",
+        "operationId": "api_approve_claim_api_v1_mka_members_claims__claim_id__approve_post",
+        "parameters": [
+          {
+            "name": "claim_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Claim Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Approve Claim Api V1 Mka Members Claims  Claim Id  Approve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/claims/{claim_id}/reject": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Reject Claim",
+        "operationId": "api_reject_claim_api_v1_mka_members_claims__claim_id__reject_post",
+        "parameters": [
+          {
+            "name": "claim_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Claim Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RejectIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Reject Claim Api V1 Mka Members Claims  Claim Id  Reject Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/{member_id}/link": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Admin Link",
+        "operationId": "api_admin_link_api_v1_mka_members__member_id__link_post",
+        "parameters": [
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Member Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Admin Link Api V1 Mka Members  Member Id  Link Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/{member_id}/unlink": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Admin Unlink",
+        "operationId": "api_admin_unlink_api_v1_mka_members__member_id__unlink_post",
+        "parameters": [
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Member Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Admin Unlink Api V1 Mka Members  Member Id  Unlink Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/report": {
+      "get": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Member Report",
+        "operationId": "api_member_report_api_v1_mka_members_report_get",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          },
+          {
+            "name": "course_uuid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "A member-wide course",
+              "title": "Course Uuid"
+            },
+            "description": "A member-wide course"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Member Report Api V1 Mka Members Report Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/report/courses": {
+      "get": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Report Courses",
+        "description": "The member-wide courses the viewer can open a report for (same scope rules as ``/report``).",
+        "operationId": "api_report_courses_api_v1_mka_members_report_courses_get",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api Report Courses Api V1 Mka Members Report Courses Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/courses": {
+      "get": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api List Member Courses",
+        "operationId": "api_list_member_courses_api_v1_mka_members_courses_get",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api List Member Courses Api V1 Mka Members Courses Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Set Member Courses",
+        "description": "Replace the whole list. Every course must belong to the org (404 otherwise, nothing is written).",
+        "operationId": "api_set_member_courses_api_v1_mka_members_courses_put",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MemberCourseIn"
+                },
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api Set Member Courses Api V1 Mka Members Courses Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/ownership/{action}/check": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Ownership Check",
+        "description": "Is this link still good? Reads only.",
+        "operationId": "api_ownership_check_api_v1_mka_members_ownership__action__check_post",
+        "parameters": [
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Action"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/OwnershipIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Ownership Check Api V1 Mka Members Ownership  Action  Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/members/ownership/{action}": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Ownership Decide",
+        "operationId": "api_ownership_decide_api_v1_mka_members_ownership__action__post",
+        "parameters": [
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Action"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/OwnershipIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Ownership Decide Api V1 Mka Members Ownership  Action  Post"
                 }
               }
             }
@@ -59284,6 +60101,22 @@
         ],
         "title": "Body_api_create_video_file_block_api_v1_blocks_video_post"
       },
+      "Body_api_import_members_api_v1_mka_members_import_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "Salesforce report export (CSV)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_api_import_members_api_v1_mka_members_import_post"
+      },
       "Body_api_put_assignment_solution_file_api_v1_assignments__assignment_uuid__solution_file_post": {
         "properties": {
           "solution_file": {
@@ -71522,6 +72355,19 @@
         ],
         "title": "LibrarySortSettings"
       },
+      "LinkIn": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "title": "LinkIn"
+      },
       "ListAssignmentsParams": {
         "properties": {
           "limit": {
@@ -73266,6 +74112,32 @@
         },
         "type": "object",
         "title": "MediaUpdate"
+      },
+      "MemberCourseIn": {
+        "properties": {
+          "course_uuid": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Course Uuid"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          }
+        },
+        "type": "object",
+        "required": [
+          "course_uuid"
+        ],
+        "title": "MemberCourseIn"
       },
       "MemberEnrollmentResult": {
         "properties": {
@@ -75971,6 +76843,24 @@
         "additionalProperties": false,
         "type": "object",
         "title": "OwnPermissionPatch"
+      },
+      "OwnershipIn": {
+        "properties": {
+          "token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "title": "OwnershipIn"
       },
       "PackCatalogItem": {
         "properties": {
@@ -78758,6 +79648,38 @@
         "additionalProperties": false,
         "type": "object",
         "title": "RecomputeIn"
+      },
+      "RedeemIn": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "title": "RedeemIn"
+      },
+      "RejectIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "RejectIn"
       },
       "ReminderCreate": {
         "properties": {

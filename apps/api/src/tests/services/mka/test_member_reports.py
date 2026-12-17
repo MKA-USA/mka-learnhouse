@@ -97,7 +97,7 @@ async def test_lessons_breakdown_counts_and_rate_against_full_roster(db, org):
     report = await member_report(db, ALL(org), course)
     first, second, third = report["lessons"]
     # 101: users 12, 13, 14 completed it; 102: 13, 14; 103: 13. The unclaimed members count in the denominator only.
-    assert [(l["completed"], l["completion_rate"]) for l in (first, second, third)] == [(3, 0.5), (2, 0.3333), (1, 0.1667)]
+    assert [(x["completed"], x["completion_rate"]) for x in (first, second, third)] == [(3, 0.5), (2, 0.3333), (1, 0.1667)]
     assert first["by_region"] == {"Gulf": 2, "Northeast": 1}
     assert first["by_majlis"] == {"Dallas": 2, "Houston": 0, "Boston": 1}
     assert set(first) == {"activity_uuid", "name", "chapter", "completed", "completion_rate", "by_region", "by_majlis"}
@@ -110,8 +110,8 @@ async def test_lessons_in_course_order_published_only(db, org):
     await add_members(db, [member_values(org.id, 1, user_id=11)])
     await progress(db, org.id, 11, 1, [102, 103], "2026-12-01")  # one published and one unpublished lesson completed
     lessons = (await member_report(db, ALL(org), course))["lessons"]
-    assert [l["name"] for l in lessons] == ["act101", "act102"]
-    assert [l["completed"] for l in lessons] == [0, 1]
+    assert [x["name"] for x in lessons] == ["act101", "act102"]
+    assert [x["completed"] for x in lessons] == [0, 1]
     assert [a["order"] for a in await course_activities(db, 1, org.id)] == [0, 1]
     assert await completed_by_activity(db, 1, [11, 99], org.id) == {102: {11}}  # the unpublished lesson is not counted
     assert await completed_by_activity(db, 1, []) == {}

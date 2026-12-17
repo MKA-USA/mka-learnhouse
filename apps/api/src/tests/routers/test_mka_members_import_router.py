@@ -15,7 +15,7 @@ from src.db.users import PublicUser
 from src.security.api_token_utils import require_authenticated_user_or_api_token
 from src.security.auth import get_authenticated_user, get_current_user
 from src.services.api_tokens.api_tokens import generate_api_token
-from src.tests.services.mka.test_members_import import cid, make_csv, row
+from src.tests.services.mka.test_members_import import make_csv, row
 
 URL = "/api/v1/mka/members/import"
 RESOURCES = ("courses", "activities", "assignments", "coursechapters", "usergroups", "certifications")

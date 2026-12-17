@@ -16,7 +16,6 @@ control plus a red invariant is the finding, not a broken fixture.
 
 from datetime import timedelta
 
-import pytest
 
 from src.db.mka_member import utcnow
 from src.services.mka import member_queue

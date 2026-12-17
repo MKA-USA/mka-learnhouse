@@ -449,7 +449,7 @@ async def test_an_admin_unlink_overwrites_an_owner_rejected_row_but_an_actorless
 async def test_a_case_b_link_never_auto_confirms_without_an_ownership_email_sent_audit(db, org):
     u = await mk_user(db, org, 1, last="Khan", email="me@test.invalid")
     m = await mk_member(db, org.id, 1, "1001", last="Khan", email="parent@test.invalid")
-    mid, uid, oid = m.id, u.id, org.id
+    mid, oid = m.id, org.id
     await claim_by_amc(db, request(), u, "1001", "profile_gate")  # provisional; the send is mocked: nothing was sent
     m = await fresh(db, MkaMember, mid)
     m.provisional_until = utcnow() - timedelta(days=1)

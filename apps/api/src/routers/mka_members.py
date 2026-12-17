@@ -37,7 +37,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.core.events.database import get_db_session
 from src.db import mka_member as _mka_member  # noqa: F401  (registers the roster tables with SQLModel metadata at startup)
 from src.db.courses.courses import Course
-from src.db.mka_member import MkaMember, MkaMemberClaim, MkaMemberCourse, utcnow
+from src.db.mka_member import MkaMember, MkaMemberClaim, MkaMemberCourse
 from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
 from src.db.users import User

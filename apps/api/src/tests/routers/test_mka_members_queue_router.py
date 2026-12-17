@@ -384,7 +384,7 @@ async def test_approve_racing_a_reject_does_not_link(db, org, admin_user):
 
     m = await mk_member(db, org.id, 1)
     c = await pending(db, org, m, await mk_user(db, org.id, 111))
-    mid, cid, admin_id = m.id, c.id, admin_user.id
+    cid, admin_id = c.id, admin_user.id
     real = router_mod._require_open
 
     async def open_then_reject(db_session, claim):

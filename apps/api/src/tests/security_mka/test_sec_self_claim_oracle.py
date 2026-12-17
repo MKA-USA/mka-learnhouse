@@ -10,7 +10,6 @@ Rate limits run against a REAL ``check_rate_limit`` over fakeredis (see ``confte
 day and 200 per IP per hour, failing CLOSED when the limiter errors.
 """
 
-import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 

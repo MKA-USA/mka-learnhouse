@@ -529,7 +529,8 @@ export interface paths {
          * @description Full replace of the caller's profile: majlis is required; omitted or
          *     null optional fields (mobile, tanzeem) clear the stored values. AMC ID: may be
          *     set once; when one is already stored it is kept (admin-managed), whatever is
-         *     submitted.
+         *     submitted. A submitted AMC ID is a claim request: the answer is the same neutral ``"claim": "submitted"`` for
+         *     every outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited).
          */
         put: operations["api_put_me_api_v1_mka_profile_me_put"];
         post?: never;
@@ -1226,6 +1227,241 @@ export interface paths {
         put?: never;
         /** Api Preview */
         post: operations["api_preview_api_v1_mka_courses__course_uuid__audience_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Import Members */
+        post: operations["api_import_members_api_v1_mka_members_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/{member_id}/claim-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Mint Claim Link
+         * @description The link is built on the org's own public base URL (``get_org_signup_base_url``: verified custom domain,
+         *     else ``{slug}.{domain}``, else the request host), the same helper invitation and verification emails use.
+         */
+        post: operations["api_mint_claim_link_api_v1_mka_members__member_id__claim_link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/claim/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Redeem Claim Link */
+        post: operations["api_redeem_claim_link_api_v1_mka_members_claim_redeem_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api List Members */
+        get: operations["api_list_members_api_v1_mka_members_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/claims/{claim_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Approve Claim */
+        post: operations["api_approve_claim_api_v1_mka_members_claims__claim_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/claims/{claim_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Reject Claim */
+        post: operations["api_reject_claim_api_v1_mka_members_claims__claim_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/{member_id}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Admin Link */
+        post: operations["api_admin_link_api_v1_mka_members__member_id__link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/{member_id}/unlink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Admin Unlink */
+        post: operations["api_admin_unlink_api_v1_mka_members__member_id__unlink_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Member Report */
+        get: operations["api_member_report_api_v1_mka_members_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/report/courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Report Courses
+         * @description The member-wide courses the viewer can open a report for (same scope rules as ``/report``).
+         */
+        get: operations["api_report_courses_api_v1_mka_members_report_courses_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api List Member Courses */
+        get: operations["api_list_member_courses_api_v1_mka_members_courses_get"];
+        /**
+         * Api Set Member Courses
+         * @description Replace the whole list. Every course must belong to the org (404 otherwise, nothing is written).
+         */
+        put: operations["api_set_member_courses_api_v1_mka_members_courses_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/ownership/{action}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Ownership Check
+         * @description Is this link still good? Reads only.
+         */
+        post: operations["api_ownership_check_api_v1_mka_members_ownership__action__check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/members/ownership/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Ownership Decide */
+        post: operations["api_ownership_decide_api_v1_mka_members_ownership__action__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -18251,6 +18487,15 @@ export interface components {
             /** Activity Uuid */
             activity_uuid: string;
         };
+        /** Body_api_import_members_api_v1_mka_members_import_post */
+        Body_api_import_members_api_v1_mka_members_import_post: {
+            /**
+             * File
+             * Format: binary
+             * @description Salesforce report export (CSV)
+             */
+            file: string;
+        };
         /** Body_api_put_assignment_solution_file_api_v1_assignments__assignment_uuid__solution_file_post */
         Body_api_put_assignment_solution_file_api_v1_assignments__assignment_uuid__solution_file_post: {
             /** Solution File */
@@ -23185,6 +23430,11 @@ export interface components {
              */
             sort_mode: "name_asc" | "name_desc" | "newest" | "oldest" | "manual";
         };
+        /** LinkIn */
+        LinkIn: {
+            /** User Id */
+            user_id: number;
+        };
         /** ListAssignmentsParams */
         ListAssignmentsParams: {
             /**
@@ -23968,6 +24218,13 @@ export interface components {
             thumbnail_image?: string | null;
             /** Public */
             public?: boolean | null;
+        };
+        /** MemberCourseIn */
+        MemberCourseIn: {
+            /** Course Uuid */
+            course_uuid: string;
+            /** Department */
+            department?: string | null;
         };
         /** MemberEnrollmentResult */
         MemberEnrollmentResult: {
@@ -25120,6 +25377,11 @@ export interface components {
              */
             action_delete_own?: boolean | null;
         };
+        /** OwnershipIn */
+        OwnershipIn: {
+            /** Token */
+            token?: string | null;
+        };
         /** PackCatalogItem */
         PackCatalogItem: {
             /** Pack Id */
@@ -26206,6 +26468,16 @@ export interface components {
              * @default false
              */
             dry_run?: boolean;
+        };
+        /** RedeemIn */
+        RedeemIn: {
+            /** Token */
+            token: string;
+        };
+        /** RejectIn */
+        RejectIn: {
+            /** Reason */
+            reason?: string | null;
         };
         /** ReminderCreate */
         ReminderCreate: {
@@ -32470,6 +32742,512 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AudienceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_import_members_api_v1_mka_members_import_post: {
+        parameters: {
+            query?: {
+                /** @description false (default) = dry-run: report only, no member rows written */
+                apply?: boolean;
+                /** @description true = delta file: members absent from it stay active */
+                partial?: boolean;
+                /** @description Session admins: the org */
+                org_id?: number | null;
+                /** @description Org slug (required for API tokens) */
+                org_slug?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_api_import_members_api_v1_mka_members_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_mint_claim_link_api_v1_mka_members__member_id__claim_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                member_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_redeem_claim_link_api_v1_mka_members_claim_redeem_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedeemIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_list_members_api_v1_mka_members_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+                /** @description unclaimed | pending | linked | all */
+                state?: string;
+                /** @description With state=linked: only the member linked to this account */
+                user_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_approve_claim_api_v1_mka_members_claims__claim_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                claim_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_reject_claim_api_v1_mka_members_claims__claim_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                claim_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RejectIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_link_api_v1_mka_members__member_id__link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                member_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_unlink_api_v1_mka_members__member_id__unlink_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                member_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_member_report_api_v1_mka_members_report_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+                /** @description A member-wide course */
+                course_uuid: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_report_courses_api_v1_mka_members_report_courses_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_list_member_courses_api_v1_mka_members_courses_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_set_member_courses_api_v1_mka_members_courses_put: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberCourseIn"][];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_ownership_check_api_v1_mka_members_ownership__action__check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OwnershipIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_ownership_decide_api_v1_mka_members_ownership__action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OwnershipIn"] | null;
             };
         };
         responses: {
