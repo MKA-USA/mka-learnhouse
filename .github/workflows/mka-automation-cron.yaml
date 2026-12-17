@@ -1,9 +1,10 @@
 name: MKA Automation Cron
 
 # Daily trigger for the compliance automation (spec 2026-10-05, seam C). There is no scheduler inside LearnHouse in our
-# mode, so GitHub calls two protected endpoints on the dev deployment:
+# mode, so GitHub calls three protected endpoints on the dev deployment:
 #   1. POST /api/v1/mka/automation/receipts/sweep   (seam B; any non-2xx answer, a 404 included, fails the job)
-#   2. POST /api/v1/mka/automation/reminders/run   (the endpoint decides whether today is in a reminder window / Monday)
+#   2. POST /api/v1/mka/automation/member-retention/run   (roster audit rows past 3 years; counts only)
+#   3. POST /api/v1/mka/automation/reminders/run   (the endpoint decides whether today is in a reminder window / Monday)
 #
 # Safety: every run is a DRY RUN unless the operator turns it off.
 #   * workflow_dispatch: input `dry_run` defaults to true.
@@ -103,6 +104,40 @@ jobs:
           fi
           echo "receipts/sweep: HTTP $status $(jq -c '{dry_run, candidates, results}' sweep-response.json)"
           rm -f sweep-response.json
+
+      - name: Purge expired roster audit rows (3-year retention)
+        if: ${{ !cancelled() }}
+        env:
+          MKA_AUTOMATION_CRON_SECRET: ${{ secrets.MKA_AUTOMATION_CRON_SECRET }}
+          DRY_RUN: ${{ steps.params.outputs.dry_run }}
+        run: |
+          set -u
+          if [ -z "$MKA_AUTOMATION_CRON_SECRET" ]; then
+            echo "::notice::MKA_AUTOMATION_CRON_SECRET is not set. Skipping: nothing was called."
+            exit 0
+          fi
+          echo "::add-mask::$MKA_AUTOMATION_CRON_SECRET"
+          rc=0
+          status=$(printf 'header = "X-MKA-Cron-Secret: %s"\n' "$MKA_AUTOMATION_CRON_SECRET" | curl --config - \
+            --silent --show-error --max-time 150 -X POST \
+            --output retention-response.json --write-out '%{http_code}' \
+            "$BASE_URL/member-retention/run?dry_run=$DRY_RUN") || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            rm -f retention-response.json
+            echo "::error::member-retention/run failed before an HTTP answer (curl exit $rc)"
+            exit 1
+          fi
+          case "$status" in
+            2??) ;;
+            *) rm -f retention-response.json; echo "::error::member-retention/run returned HTTP $status"; exit 1 ;;
+          esac
+          if ! jq -e 'type == "object"' retention-response.json >/dev/null 2>&1; then
+            rm -f retention-response.json
+            echo "::error::member-retention/run returned HTTP $status but the answer is not the expected JSON"
+            exit 1
+          fi
+          echo "member-retention/run: HTTP $status $(jq -c '{dry_run, retention_days, audit, imports, view_audit}' retention-response.json)"
+          rm -f retention-response.json
 
       - name: Run reminders and digests
         if: ${{ !cancelled() }}

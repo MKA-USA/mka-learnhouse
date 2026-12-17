@@ -1146,6 +1146,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mka/automation/member-retention/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Run Member Retention */
+        post: operations["api_run_member_retention_api_v1_mka_automation_member_retention_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mka/identity/sync": {
         parameters: {
             query?: never;
@@ -32722,6 +32739,42 @@ export interface operations {
                 /** @description Preview only (default). A real send needs dry_run=false. */
                 dry_run?: boolean;
                 kind?: "reminder" | "digest" | "all";
+            };
+            header?: {
+                "X-MKA-Cron-Secret"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_run_member_retention_api_v1_mka_automation_member_retention_run_post: {
+        parameters: {
+            query?: {
+                /** @description Count only (default). Deleting needs dry_run=false. */
+                dry_run?: boolean;
             };
             header?: {
                 "X-MKA-Cron-Secret"?: string | null;

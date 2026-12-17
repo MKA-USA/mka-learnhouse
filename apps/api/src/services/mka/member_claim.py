@@ -54,6 +54,7 @@ from src.services.mka.member_link import (
     email_is_shared,
     last_name_matches,
     link_member,
+    mask_amc,
     resync_groups,
     unlink_in_transaction,
 )
@@ -123,7 +124,7 @@ async def _add_pending(
             if reason == "contested_provisional" and was != reason:  # e.g. an unverified claim retried once verified
                 await audit(
                     db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
-                    action="claim_contested", reason=f"was {was} amc={amc_id}",
+                    action="claim_contested", reason=f"was {was} amc={mask_amc(amc_id)}",
                 )
             return True
         if existing.status not in revive:
@@ -133,7 +134,7 @@ async def _add_pending(
         db.add(existing)
         await audit(
             db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
-            action="claim_pending", reason=f"{source}: {reason} amc={amc_id} (revived)",
+            action="claim_pending", reason=f"{source}: {reason} amc={mask_amc(amc_id)} (revived)",
         )
         return True
     try:
@@ -147,7 +148,7 @@ async def _add_pending(
         return False
     await audit(
         db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
-        action="claim_pending", reason=f"{source}: {reason} amc={amc_id}",
+        action="claim_pending", reason=f"{source}: {reason} amc={mask_amc(amc_id)}",
     )
     return True
 
@@ -180,7 +181,7 @@ async def _claim_by_amc(
             logger.info("MKA claim %s for user %s has no org to audit under", action, user_id)
             return
         await audit(db, org_id=target_org, actor_user_id=user_id, member_id=member_id, user_id=user_id,
-                    action=action, reason=f"{reason} amc={amc_id}" if reason else f"amc={amc_id}")
+                    action=action, reason=f"{reason} amc={mask_amc(amc_id)}" if reason else f"amc={mask_amc(amc_id)}")
 
     state = _rate_state(user_id, request)
     if state != "ok":

@@ -4354,6 +4354,69 @@
         }
       }
     },
+    "/api/v1/mka/automation/member-retention/run": {
+      "post": {
+        "tags": [
+          "mka-automation"
+        ],
+        "summary": "Api Run Member Retention",
+        "operationId": "api_run_member_retention_api_v1_mka_automation_member_retention_run_post",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Count only (default). Deleting needs dry_run=false.",
+              "default": true,
+              "title": "Dry Run"
+            },
+            "description": "Count only (default). Deleting needs dry_run=false."
+          },
+          {
+            "name": "X-MKA-Cron-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Mka-Cron-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Run Member Retention Api V1 Mka Automation Member Retention Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/identity/sync": {
       "post": {
         "tags": [
