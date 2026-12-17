@@ -230,6 +230,11 @@ async def _scrub_member(db: AsyncSession, user_id: int) -> tuple[int, int]:
     claims = (await db.execute(delete(MkaMemberClaim).where(MkaMemberClaim.user_id == user_id))).rowcount or 0
     await db.execute(update(MkaMemberAudit).where(MkaMemberAudit.user_id == user_id).values(user_id=None))
     await db.execute(update(MkaMemberAudit).where(MkaMemberAudit.actor_user_id == user_id).values(actor_user_id=None))
+    # Plain-int references elsewhere: links this user used or issued (an issued link with no issuer can never be
+    # redeemed) and claims this user decided as a Qaid/admin.
+    await db.execute(update(MkaMemberClaimToken).where(MkaMemberClaimToken.used_by == user_id).values(used_by=None))
+    await db.execute(update(MkaMemberClaimToken).where(MkaMemberClaimToken.issued_by == user_id).values(issued_by=None))
+    await db.execute(update(MkaMemberClaim).where(MkaMemberClaim.decided_by == user_id).values(decided_by=None))
     return len(member_ids), claims
 
 

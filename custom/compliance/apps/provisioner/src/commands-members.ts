@@ -34,7 +34,7 @@ export function formatReport(r: MemberImportReport): string {
     ["mode", `${r.dry_run ? "DRY RUN (nothing written)" : "APPLIED"}${r.partial ? ", partial file" : ""}`],
     ["rows in file", n(r.total_rows)], ["created", n(r.created)], ["updated", n(r.updated)], ["unchanged", n(r.unchanged)],
     ["deactivated", n(r.deactivated)], ["purged (inactive > 2y)", n(r.purged)],
-    ["skipped non-Khadim", n(r.skipped_non_khadim)], ["skipped suppressed (erased)", n(r.skipped_suppressed)],
+    ["skipped non-Khadim", n(r.skipped_non_khadim)], ["skipped suppressed", n(r.skipped_suppressed)],
     ["profile updates", `${n(r.profile_updates)} (failures ${n(r.profile_update_failures)})`],
     ["rejects", (r.rejects ?? []).length],
   ];

@@ -23,7 +23,7 @@ Audience: the person running the provisioner. Design: `docs/superpowers/specs/20
 8. **Delete the CSV** from the machine once the import is confirmed. Nothing in the repo or in `out/` holds member data.
 
 ## Account deletion
-Roster rows are not erased. Members are members for life; a deleted account only unlinks.
+Roster rows are not erased. Members are members for life; a deleted account only unlinks. (Account anonymize runs the full unlink; a superadmin hard delete only drops the link via the foreign key.)
 
 ## Troubleshooting
 - HTTP 403: the token lacks Full Access, or you are not an org admin.

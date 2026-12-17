@@ -1,5 +1,6 @@
 """MKA fork: GDPR anonymize/export cover the Majlis profile."""
 
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -175,3 +176,19 @@ async def test_export_includes_member_row(db, org, user_role):
     assert sorted(c["status"] for c in out["member_claims"]) == ["approved", "pending"]
     flat = repr(out)
     assert theirs.sf_contact_id not in flat and "Person2" not in flat  # no other member's data
+
+
+@pytest.mark.asyncio
+async def test_scrub_nulls_token_and_decision_references(db, org):
+    from src.services.mka.automation_gdpr import _scrub_member
+
+    m = _member(org.id, 77)
+    db.add(m)
+    await db.flush()
+    db.add(MkaMemberClaimToken(jti="j-ref", member_id=m.id, claim_epoch=0, issued_by=901, used_by=901, expires_at=datetime(2030, 1, 1)))
+    db.add(MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=902, status="rejected", source="signup_amc", decided_by=901))
+    await db.flush()
+    await _scrub_member(db, 901)
+    tok = (await db.execute(select(MkaMemberClaimToken).where(MkaMemberClaimToken.jti == "j-ref"))).scalar_one()
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.user_id == 902))).scalar_one()
+    assert tok.issued_by is None and tok.used_by is None and claim.decided_by is None

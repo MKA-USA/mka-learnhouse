@@ -8,7 +8,7 @@
 
 Rules (spec "Import"):
 * the import never guesses a majlis: an unknown one rejects the row (``canonical_majlis`` + aliases only);
-* non-Khadim rows and suppressed (erased) contacts are skipped and counted, never stored;
+* non-Khadim rows and suppressed contacts (legacy table; nothing writes it now) are skipped and counted, never stored;
 * an AMC ID given to two contacts in one file rejects both rows;
 * a full export deactivates members absent from it (never deletes); a partial file deactivates nobody
   except contacts the file itself shows as moved out / inactive;
