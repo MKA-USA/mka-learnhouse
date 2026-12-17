@@ -13,6 +13,7 @@ row for an outcome is added right before one commit at the end of ``claim_by_amc
 """
 
 import logging
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from fastapi import Request
@@ -204,17 +205,19 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
 
     users = (
         await db.execute(
-            select(User.id, User.email, User.last_name, User.email_verified)
+            select(User.id, User.email, User.last_name, User.email_verified, User.email_verified_at)
             .join(UserOrganization, UserOrganization.user_id == User.id)  # type: ignore[arg-type]
             .where(UserOrganization.org_id == org_id)
         )
     ).all()
-    last_by_user: dict[int, str] = {uid: (last or "") for uid, _email, last, _v in users}
+    from src.services.users.users import inbox_proven  # lazy: the codebase's own rule for a proven inbox
+
+    last_by_user: dict[int, str] = {uid: (last or "") for uid, _email, last, _v, _at in users}
     users_by_email: dict[str, list[int]] = {}
     unverified: set[int] = set()
-    for uid, email, _last, verified in users:
+    for uid, email, _last, verified, verified_at in users:
         users_by_email.setdefault((email or "").strip().lower(), []).append(uid)
-        if not verified:
+        if not inbox_proven(SimpleNamespace(email_verified=verified, email_verified_at=verified_at)):
             unverified.add(uid)
 
     profile_amc: dict[int, Optional[str]] = {

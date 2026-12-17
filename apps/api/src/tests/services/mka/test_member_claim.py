@@ -310,6 +310,19 @@ async def test_automatch_unverified_email_goes_pending(db, org):
     assert (c.member_id, c.user_id, c.source, c.reason) == (m.id, u.id, "import_match", "email_unverified")
 
 
+async def test_automatch_verified_but_inbox_unproven_goes_pending(db, org):
+    u = await mk_user(db, org, 1, email="p@example.invalid", verified=True)
+    u.email_verified_at = ""  # self-hosted signup marked verified, inbox never proven
+    db.add(u)
+    await db.commit()
+    m = await mk_member(db, org.id, 1, "1001", email="p@example.invalid")
+    counts = await automatch(db, org.id)
+    assert counts["linked_by_email"] == 0 and counts["pending"] == 1
+    assert (await fresh(db, MkaMember, m.id)).user_id is None
+    (c,) = await claims(db)
+    assert (c.user_id, c.reason) == (u.id, "email_unverified")
+
+
 async def test_automatch_by_amc_ignores_email_verification(db, org):
     u = await mk_user(db, org, 1, last="Khan", verified=False)
     await set_profile_amc(db, u, "1001")
