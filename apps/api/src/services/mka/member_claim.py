@@ -4,10 +4,9 @@
 returns ``None`` and never raises for claim outcomes (match, mismatch, unknown, already claimed, rate limited), so
 the HTTP layer can show one neutral message. Every outcome runs the same lookups.
 
-Org: a claim only matches roster rows of the org(s) the account belongs to. At email/password sign-up the org link is
-created AFTER the profile save (``save_signup_profile`` runs first, in upstream code we do not edit), so an account
-with no membership yet falls back to the single org that has a roster; with zero or several such orgs the claim
-is recorded as ``no_org`` and nothing is linked.
+Org: a claim only matches roster rows of ONE explicit org (sign-up passes the org it is joining) or, without one,
+the org(s) the account already belongs to. No org at all -> ``claim_no_org`` (audited), nothing linked.
+Rate limiting fails CLOSED: if the limiter errors there is no lookup and no link (``rate_limit_unavailable``).
 
 Transactions: ``link_member`` commits on success and leaves the session untouched on ``False``, so every audit/claim
 row for an outcome is added right before one commit at the end of ``claim_by_amc`` (never half-written state).
@@ -38,15 +37,15 @@ IP_LIMIT_PER_HOUR = 20
 IP_WINDOW_SECONDS = 60 * 60
 
 
-def _rate_limited(user_id: int, request: Optional[Request]) -> bool:
-    """True when this attempt exceeds 5/account/day or 20/IP/hour. Fails OPEN without Redis. With no request
-    (sign-up hook) only the account limit applies; the sign-up guard already limits that route per IP."""
+def _rate_state(user_id: int, request: Optional[Request]) -> str:
+    """``ok`` | ``limited`` | ``unavailable``: 5/account/day and 20/IP/hour. Fails CLOSED: a limiter error is
+    ``unavailable`` (no lookup, no link). An unknown IP still gets the per-account limit."""
     try:
         allowed, _count, _retry = check_rate_limit(
             key=f"mka_claim:user:{user_id}", max_attempts=USER_LIMIT_PER_DAY, window_seconds=USER_WINDOW_SECONDS
         )
         if not allowed:
-            return True
+            return "limited"
         if request is not None:
             ip = mka_client_ip(request)
             if ip != "unknown":
@@ -56,24 +55,22 @@ def _rate_limited(user_id: int, request: Optional[Request]) -> bool:
                     window_seconds=IP_WINDOW_SECONDS,
                 )
                 if not allowed:
-                    return True
+                    return "limited"
     except Exception:  # noqa: BLE001
-        logger.warning("MKA claim rate limit unavailable (failing open)", exc_info=True)
-    return False
+        logger.warning("MKA claim rate limit unavailable (failing closed)", exc_info=True)
+        return "unavailable"
+    return "ok"
 
 
-async def _claim_orgs(db: AsyncSession, user_id: int) -> list[int]:
-    orgs = list(
-        (await db.execute(select(UserOrganization.org_id).where(UserOrganization.user_id == user_id))).scalars().all()
-    )
-    if orgs:
-        return sorted(set(orgs))
-    roster_orgs = list((await db.execute(select(MkaMember.org_id).distinct())).scalars().all())
-    return roster_orgs if len(roster_orgs) == 1 else []
+async def _claim_orgs(db: AsyncSession, user_id: int, org_id: Optional[int]) -> list[int]:
+    if org_id is not None:
+        return [org_id]
+    orgs = (await db.execute(select(UserOrganization.org_id).where(UserOrganization.user_id == user_id))).scalars().all()
+    return sorted(set(orgs))
 
 
 async def _add_pending(
-    db: AsyncSession, *, org_id: int, member_id: int, user_id: int, source: str, reason: str
+    db: AsyncSession, *, org_id: int, member_id: int, user_id: int, source: str, reason: str, amc_id: Optional[str] = None
 ) -> bool:
     """Add a pending claim unless ANY claim row already exists for (member, user). No commit. True if added."""
     existing = (
@@ -94,16 +91,19 @@ async def _add_pending(
         return False
     await audit(
         db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
-        action="claim_pending", reason=f"{source}: {reason}",
+        action="claim_pending", reason=f"{source}: {reason} amc={amc_id}",
     )
     return True
 
 
-async def claim_by_amc(db: AsyncSession, request: Optional[Request], user: Any, amc_id: str, source: str) -> None:
-    """Claim the roster row holding ``amc_id`` for ``user`` (anything with ``.id``). Never raises for outcomes."""
+async def claim_by_amc(
+    db: AsyncSession, request: Optional[Request], user: Any, amc_id: str, source: str, org_id: Optional[int] = None
+) -> None:
+    """Claim the roster row holding ``amc_id`` for ``user`` (anything with ``.id``) within ``org_id`` (default: the
+    user's own org memberships). Never raises for outcomes."""
     user_id = int(user.id)
     try:
-        await _claim_by_amc(db, request, user_id, amc_id, source)
+        await _claim_by_amc(db, request, user_id, amc_id, source, org_id)
     except Exception:  # noqa: BLE001 - the member sees the same neutral result whatever happens here
         logger.exception("MKA claim_by_amc failed for user %s (ignored)", user_id)
         try:
@@ -112,20 +112,23 @@ async def claim_by_amc(db: AsyncSession, request: Optional[Request], user: Any, 
             logger.exception("MKA claim_by_amc rollback failed")
 
 
-async def _claim_by_amc(db: AsyncSession, request: Optional[Request], user_id: int, amc_id: str, source: str) -> None:
-    orgs = await _claim_orgs(db, user_id)
+async def _claim_by_amc(
+    db: AsyncSession, request: Optional[Request], user_id: int, amc_id: str, source: str, org_id: Optional[int]
+) -> None:
+    orgs = await _claim_orgs(db, user_id, org_id)
     audit_org = orgs[0] if orgs else None
 
     async def note(action: str, member_id: Optional[int] = None, reason: Optional[str] = None, org: Optional[int] = None):
-        org_id = org if org is not None else audit_org
-        if org_id is None:
+        target_org = org if org is not None else audit_org
+        if target_org is None:
             logger.info("MKA claim %s for user %s has no org to audit under", action, user_id)
             return
-        await audit(db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
-                    action=action, reason=reason)
+        await audit(db, org_id=target_org, actor_user_id=user_id, member_id=member_id, user_id=user_id,
+                    action=action, reason=f"{reason} amc={amc_id}" if reason else f"amc={amc_id}")
 
-    if _rate_limited(user_id, request):
-        await note("rate_limited")
+    state = _rate_state(user_id, request)
+    if state != "ok":
+        await note("rate_limited" if state == "limited" else "rate_limit_unavailable")
         await db.commit()
         return
 
@@ -154,7 +157,8 @@ async def _claim_by_amc(db: AsyncSession, request: Optional[Request], user_id: i
             await note("already_linked", member_id, "lost race", member_org)
         else:
             await _add_pending(
-                db, org_id=member_org, member_id=member_id, user_id=user_id, source=source, reason="last_name_mismatch"
+                db, org_id=member_org, member_id=member_id, user_id=user_id, source=source, reason="last_name_mismatch",
+                amc_id=amc_id,
             )
     await db.commit()
 
@@ -200,15 +204,18 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
 
     users = (
         await db.execute(
-            select(User.id, User.email, User.last_name)
+            select(User.id, User.email, User.last_name, User.email_verified)
             .join(UserOrganization, UserOrganization.user_id == User.id)  # type: ignore[arg-type]
             .where(UserOrganization.org_id == org_id)
         )
     ).all()
-    last_by_user: dict[int, str] = {uid: (last or "") for uid, _email, last in users}
+    last_by_user: dict[int, str] = {uid: (last or "") for uid, _email, last, _v in users}
     users_by_email: dict[str, list[int]] = {}
-    for uid, email, _last in users:
+    unverified: set[int] = set()
+    for uid, email, _last, verified in users:
         users_by_email.setdefault((email or "").strip().lower(), []).append(uid)
+        if not verified:
+            unverified.add(uid)
 
     profile_amc: dict[int, Optional[str]] = {
         uid: amc
@@ -230,7 +237,8 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
                     counts["linked_by_amc"] += 1
                     taken_users.add(holder)
             elif await _add_pending(
-                db, org_id=org_id, member_id=member_id, user_id=holder, source="import_match", reason="last_name_mismatch"
+                db, org_id=org_id, member_id=member_id, user_id=holder, source="import_match",
+                reason="last_name_mismatch", amc_id=amc_id,
             ):
                 counts["pending"] += 1
             continue
@@ -244,11 +252,19 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
         uid = candidates[0]
         if uid in taken_users:
             continue
+        if uid in unverified:
+            # An unproven inbox is not proof of identity: a Qaid decides.
+            if await _add_pending(
+                db, org_id=org_id, member_id=member_id, user_id=uid, source="import_match",
+                reason="email_unverified", amc_id=amc_id,
+            ):
+                counts["pending"] += 1
+            continue
         stored = profile_amc.get(uid)
         if stored and stored != amc_id:
             # The account already declared a different AMC ID: the email alone is not enough proof.
             if await _add_pending(
-                db, org_id=org_id, member_id=member_id, user_id=uid, source="import_match", reason="amc_conflict"
+                db, org_id=org_id, member_id=member_id, user_id=uid, source="import_match", reason="amc_conflict", amc_id=amc_id
             ):
                 counts["pending"] += 1
             continue

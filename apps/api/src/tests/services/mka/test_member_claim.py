@@ -38,10 +38,10 @@ def request(host="8.8.8.8") -> Request:
     return Request({"type": "http", "method": "PUT", "path": "/", "headers": [], "query_string": b"", "client": (host, 1)})
 
 
-async def mk_user(db, org, n: int, last="Khan", email=None) -> User:
+async def mk_user(db, org, n: int, last="Khan", email=None, verified=True) -> User:
     u = User(
         username=f"mc{n}", first_name="U", last_name=last, email=email or f"mc{n}@test.invalid",
-        password="x", user_uuid=f"user_mc{n}", creation_date=str(datetime.now()), update_date=str(datetime.now()),
+        password="x", user_uuid=f"user_mc{n}", email_verified=verified, creation_date=str(datetime.now()), update_date=str(datetime.now()),
     )
     db.add(u)
     await db.commit()
@@ -157,14 +157,36 @@ async def put_me(db, user, amc):
     )
 
 
-async def test_profile_put_returns_neutral_claim(db, org):
-    match, mismatch, unknown = (await mk_user(db, org, 1), await mk_user(db, org, 2, last="Rana"), await mk_user(db, org, 3))
-    await mk_member(db, org.id, 1, "1001")
-    await mk_member(db, org.id, 2, "1002")
-    outs = [await put_me(db, match, "1001"), await put_me(db, mismatch, "1002"), await put_me(db, unknown, "7777")]
-    assert all(o["claim"] == "submitted" and o["complete"] is True for o in outs)
-    assert len({tuple(sorted(o)) for o in outs}) == 1
-    assert {o["majlis"] for o in outs} == {"Dallas"}
+async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
+    await mk_member(db, org.id, 1, "1001")                      # match target
+    await mk_member(db, org.id, 2, "1002")                      # mismatch target
+    await mk_member(db, org.id, 3, "1003", active=False)        # inactive
+    taken = await mk_member(db, org.id, 4, "1004")              # already claimed
+    owner = await mk_user(db, org, 90)
+    taken.user_id = owner.id
+    db.add(taken)
+    await db.commit()
+    match = await mk_user(db, org, 1)
+    mismatch = await mk_user(db, org, 2, last="Rana")
+    unknown = await mk_user(db, org, 3)
+    inactive = await mk_user(db, org, 4)
+    claimed = await mk_user(db, org, 5)
+    limited = await mk_user(db, org, 6)
+    non_linking = {
+        "mismatch": await put_me(db, mismatch, "1002"),
+        "unknown": await put_me(db, unknown, "7777"),
+        "inactive": await put_me(db, inactive, "1003"),
+        "claimed": await put_me(db, claimed, "1004"),
+    }
+    fake_rate_limit.side_effect = lambda *a, **k: (False, 99, 60)
+    non_linking["limited"] = await put_me(db, limited, "1001")
+    fake_rate_limit.side_effect = None
+    expected = {"complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None, "amc_id": None,
+                "tanzeem": None, "claim": "submitted"}
+    for name, out in non_linking.items():
+        assert out == expected, name
+    linked = await put_me(db, match, "1001")  # the linked profile shows the roster AMC, nothing else differs
+    assert {k: v for k, v in linked.items() if k != "amc_id"} == {k: v for k, v in expected.items() if k != "amc_id"}
     assert "claim" not in await r.api_put_me(
         body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db
     )
@@ -179,17 +201,69 @@ async def test_google_signup_claims_via_profile_put(db, org):
     assert (await fresh(db, MkaMember, m.id)).user_id == u.id
 
 
-async def test_signup_hook_claims_before_org_link(db, org):
-    from src.services.users.mka_profile import save_signup_profile
-
+async def _signup_user(db) -> User:
     u = User(username="su", first_name="S", last_name="Khan", email="su@test.invalid", password="x",
              user_uuid="user_su", creation_date=str(datetime.now()), update_date=str(datetime.now()))
     db.add(u)
     await db.commit()
     await db.refresh(u)
-    m = await mk_member(db, org.id, 1, "1001")  # the user has no org membership yet (single roster org)
-    await save_signup_profile(db, u, MkaProfileIn(majlis="Dallas", amc_id="1001"))
+    return u
+
+
+async def test_signup_hook_with_explicit_org_links(db, org, other_org):
+    from src.services.users.mka_profile import save_signup_profile
+
+    u = await _signup_user(db)  # no org membership yet; roster rows exist in two orgs
+    m = await mk_member(db, org.id, 1, "1001")
+    other = await mk_member(db, other_org.id, 2, "1001")
+    await save_signup_profile(db, u, MkaProfileIn(majlis="Dallas", amc_id="1001"), org_id=org.id, request=request())
     assert (await fresh(db, MkaMember, m.id)).user_id == u.id
+    assert (await fresh(db, MkaMember, other.id)).user_id is None
+
+
+async def test_signup_hook_without_org_never_claims(db, org):
+    from src.services.users.mka_profile import save_signup_profile
+
+    u = await _signup_user(db)
+    m = await mk_member(db, org.id, 1, "1001")
+    await save_signup_profile(db, u, MkaProfileIn(majlis="Dallas", amc_id="1001"))  # create_user_without_org
+    assert (await fresh(db, MkaMember, m.id)).user_id is None and await claims(db) == []
+
+
+async def test_no_membership_and_multiple_roster_orgs_is_claim_no_org(db, org, other_org):
+    u = await _signup_user(db)
+    a = await mk_member(db, org.id, 1, "1001")
+    b = await mk_member(db, other_org.id, 2, "1001")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")  # no org passed, no membership
+    assert (await fresh(db, MkaMember, a.id)).user_id is None and (await fresh(db, MkaMember, b.id)).user_id is None
+    assert await claims(db) == []
+    assert await audit_actions(db) == []  # no org to audit under
+
+
+async def test_no_membership_single_roster_org_is_still_claim_no_org(db, org):
+    u = await _signup_user(db)
+    m = await mk_member(db, org.id, 1, "1001")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    assert (await fresh(db, MkaMember, m.id)).user_id is None
+
+
+async def test_claim_audits_record_submitted_amc(db, org):
+    u = await mk_user(db, org, 1, last="Rana")
+    await mk_member(db, org.id, 1, "1001", last="Khan")
+    await claim_by_amc(db, request(), u, "9999", "profile_gate")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    reasons = [a.reason for a in (await db.execute(select(MkaMemberAudit))).scalars().all()]
+    assert any("amc=9999" in (x or "") for x in reasons) and any("amc=1001" in (x or "") for x in reasons)
+
+
+async def test_limiter_unavailable_fails_closed(db, org, fake_rate_limit):
+    u = await mk_user(db, org, 1)
+    m = await mk_member(db, org.id, 1, "1001")
+    fake_rate_limit.side_effect = RuntimeError("redis down")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    assert (await fresh(db, MkaMember, m.id)).user_id is None and await claims(db) == []
+    (a,) = (await db.execute(select(MkaMemberAudit))).scalars().all()
+    assert a.action == "rate_limit_unavailable" and "amc=1001" in a.reason
 
 
 # --- automatch -----------------------------------------------------------------------------------------------
@@ -223,6 +297,24 @@ async def test_automatch_by_unique_email(db, org):
     m = await mk_member(db, org.id, 1, "1001", last="Khan", email="person@example.invalid")
     counts = await automatch(db, org.id)
     assert counts["linked_by_email"] == 1
+    assert (await fresh(db, MkaMember, m.id)).user_id == u.id
+
+
+async def test_automatch_unverified_email_goes_pending(db, org):
+    u = await mk_user(db, org, 1, email="p@example.invalid", verified=False)
+    m = await mk_member(db, org.id, 1, "1001", email="p@example.invalid")
+    counts = await automatch(db, org.id)
+    assert counts["linked_by_email"] == 0 and counts["pending"] == 1
+    assert (await fresh(db, MkaMember, m.id)).user_id is None
+    (c,) = await claims(db)
+    assert (c.member_id, c.user_id, c.source, c.reason) == (m.id, u.id, "import_match", "email_unverified")
+
+
+async def test_automatch_by_amc_ignores_email_verification(db, org):
+    u = await mk_user(db, org, 1, last="Khan", verified=False)
+    await set_profile_amc(db, u, "1001")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    assert (await automatch(db, org.id))["linked_by_amc"] == 1
     assert (await fresh(db, MkaMember, m.id)).user_id == u.id
 
 
@@ -268,3 +360,12 @@ async def test_run_import_apply_fills_automatch(db, org):
     assert m.user_id == u.id
     dry = await do_import(db, org, [row(1)], apply=False)
     assert dry.automatch is None
+
+
+async def test_run_import_automatch_failure_does_not_fail_import(db, org):
+    from src.tests.services.mka.test_members_import import do_import, row
+
+    with patch("src.services.mka.member_claim.automatch", side_effect=RuntimeError("boom")):
+        report = await do_import(db, org, [row(1)], apply=True)
+    assert report.automatch == {"error": "RuntimeError"} and report.created == 1
+    assert len((await db.execute(select(MkaMember))).scalars().all()) == 1

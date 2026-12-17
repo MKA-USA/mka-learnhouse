@@ -939,7 +939,7 @@ index a818aed1..0847d2cd 100644
 ```
 
 2. `apps/api/src/services/users/users.py`
-   - **Why / no extension point**: 1 import, plus in each of `create_user()` and `create_user_without_org()`: `validate_signup_profile` directly AFTER the `rbac_check(...)` line (moved there in the fix wave so a forbidden signup answers 403, never a 409 AMC-ID oracle; still BEFORE the user row exists) and `save_signup_profile` right after the user commit/refresh. `create_user_with_invite` calls `create_user`, so it needs no hook. No extension point: the create functions have no hook registry. The import sits next to the Google-only import from the 2026-10-03 entry.
+   - **Why / no extension point**: 1 import, plus in each of `create_user()` and `create_user_without_org()`: `validate_signup_profile` directly AFTER the `rbac_check(...)` line (moved there in the fix wave so a forbidden signup answers 403, never a 409 AMC-ID oracle; still BEFORE the user row exists) and `save_signup_profile` right after the user commit/refresh. In `create_user()` the hook line passes `org_id=org_id, request=request` (AMC claim at sign-up needs the org being joined and the client IP); `create_user_without_org()` keeps the 3-argument call and never claims. `create_user_with_invite` calls `create_user`, so it needs no hook. No extension point: the create functions have no hook registry. The import sits next to the Google-only import from the 2026-10-03 entry.
 
 ```diff
 diff --git a/apps/api/src/services/users/users.py b/apps/api/src/services/users/users.py
@@ -966,7 +966,7 @@ index 24b06f32..268462a6 100644
      db_session.add(user)
      await db_session.commit()
      await db_session.refresh(user)
-+    await save_signup_profile(db_session, user, mka_profile)  # MKA fork
++    await save_signup_profile(db_session, user, mka_profile, org_id=org_id, request=request)  # MKA fork
  
      # Link user and organization
      user_organization = UserOrganization(

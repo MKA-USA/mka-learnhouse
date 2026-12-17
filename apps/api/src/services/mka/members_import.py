@@ -449,5 +449,10 @@ async def run_import(
     if apply:
         from src.services.mka.member_claim import automatch  # lazy: member_claim imports the linking stack
 
-        report.automatch = await automatch(db, org_id)
+        try:
+            report.automatch = await automatch(db, org_id)
+        except Exception as exc:  # noqa: BLE001 - the import is already committed; never 500 it
+            logger.exception("MKA automatch failed after import %s", report.import_id)
+            await db.rollback()
+            report.automatch = {"error": type(exc).__name__}
     return report

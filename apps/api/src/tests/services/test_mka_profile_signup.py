@@ -148,7 +148,7 @@ async def test_amc_race_after_user_commit_does_not_fail_signup(mock_request, db,
     """Profile write 409s after the user row is committed: account stays, no error escapes."""
     real = HTTPException(status_code=409, detail="That AMC ID is already registered")
     with _signup_patches(), patch(
-        "src.services.users.mka_profile.upsert_profile", new=AsyncMock(side_effect=real)
+        "src.services.users.mka_profile.upsert_profile_with_claim", new=AsyncMock(side_effect=real)
     ):
         created = await create_user(
             mock_request, db, admin_user,
@@ -234,7 +234,7 @@ async def test_signup_with_held_amc_without_org_saves_profile_without_amc(mock_r
 @pytest.mark.asyncio
 async def test_non_409_error_saving_profile_still_propagates(mock_request, db, admin_user, org):
     with _signup_patches(), patch(
-        "src.services.users.mka_profile.upsert_profile",
+        "src.services.users.mka_profile.upsert_profile_with_claim",
         new=AsyncMock(side_effect=HTTPException(status_code=500, detail="boom")),
     ), pytest.raises(HTTPException) as e:
         await create_user(

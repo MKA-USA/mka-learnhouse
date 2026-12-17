@@ -392,7 +392,7 @@ async def validate_signup_profile(
 
 
 async def save_signup_profile(
-    db_session: AsyncSession, user, data: Optional[MkaProfileIn]
+    db_session: AsyncSession, user, data: Optional[MkaProfileIn], org_id: Optional[int] = None, request=None
 ) -> None:
     """Run right after the user commit.
 
@@ -416,11 +416,12 @@ async def save_signup_profile(
             user_id,
         )
         return
-    if claim_amc_id:
-        # Never raises; the org link does not exist yet, so the claim resolves the org itself (see member_claim).
+    if claim_amc_id and org_id is not None:
+        # Never raises. The org link does not exist yet, so the org being joined is passed explicitly; without an
+        # org (create_user_without_org) the AMC is left unclaimed and the profile gate claims it later.
         from types import SimpleNamespace
 
         from src.services.mka.member_claim import claim_by_amc  # lazy: avoids an import cycle
 
-        await claim_by_amc(db_session, None, SimpleNamespace(id=user_id), claim_amc_id, "signup_amc")
+        await claim_by_amc(db_session, request, SimpleNamespace(id=user_id), claim_amc_id, "signup_amc", org_id=org_id)
         await db_session.refresh(user)  # the claim commits/rolls back; the caller keeps using `user`
