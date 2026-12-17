@@ -404,7 +404,7 @@ async def save_signup_profile(
         return
     user_id = user.id  # read before upsert_profile: its rollback() expires `user`
     try:
-        await upsert_profile(db_session, user_id, data)
+        _row, claim_amc_id = await upsert_profile_with_claim(db_session, user_id, data)
     except HTTPException as exc:
         if exc.status_code != 409:
             raise
@@ -415,3 +415,12 @@ async def save_signup_profile(
             "MKA profile not saved at signup (conflict); user %s left to the profile gate",
             user_id,
         )
+        return
+    if claim_amc_id:
+        # Never raises; the org link does not exist yet, so the claim resolves the org itself (see member_claim).
+        from types import SimpleNamespace
+
+        from src.services.mka.member_claim import claim_by_amc  # lazy: avoids an import cycle
+
+        await claim_by_amc(db_session, None, SimpleNamespace(id=user_id), claim_amc_id, "signup_amc")
+        await db_session.refresh(user)  # the claim commits/rolls back; the caller keeps using `user`

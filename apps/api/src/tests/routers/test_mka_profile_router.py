@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from starlette.requests import Request
 
 from src.core.events.database import get_db_session
 from src.db.mka_user_profile import MkaUserProfile
@@ -11,6 +12,9 @@ from src.db.users import AnonymousUser, APITokenUser, User
 from src.routers import mka_profile as r
 from src.security.auth import get_authenticated_user, get_current_user
 from src.services.users.mka_profile import MkaProfileIn, profile_status
+
+
+REQ = Request({"type": "http", "method": "PUT", "path": "/", "headers": [], "query_string": b"", "client": ("8.8.8.8", 1)})
 
 
 @pytest.mark.asyncio
@@ -24,7 +28,7 @@ async def test_me_get_then_put(db, regular_user):
     assert await r.api_get_me(current_user=regular_user, db_session=db) == {"complete": False}
     out = await r.api_put_me(
         body=MkaProfileIn(majlis="Seattle", tanzeem="khadim"),
-        current_user=regular_user, db_session=db,
+        request=REQ, current_user=regular_user, db_session=db,
     )
     assert out["region"] == "Northwest" and out["complete"] is True
     assert (await profile_status(db, regular_user.id))["majlis"] == "Seattle"
@@ -34,10 +38,10 @@ async def test_me_get_then_put(db, regular_user):
 async def test_put_me_is_full_replace(db, regular_user):
     await r.api_put_me(
         body=MkaProfileIn(majlis="Seattle", tanzeem="khadim"),
-        current_user=regular_user, db_session=db,
+        request=REQ, current_user=regular_user, db_session=db,
     )
     out = await r.api_put_me(
-        body=MkaProfileIn(majlis="Zion"), current_user=regular_user, db_session=db
+        body=MkaProfileIn(majlis="Zion"), request=REQ, current_user=regular_user, db_session=db
     )
     assert out == {
         "complete": True, "majlis": "Zion", "region": "Midwest",

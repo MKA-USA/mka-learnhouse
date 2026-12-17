@@ -446,4 +446,8 @@ async def run_import(
                 report.profile_update_failures += 1
         for user_id in synced_users:  # group sync once per affected user (apply_member_to_profile does not sync)
             await sync_member_groups_after_save(db, user_id)
+    if apply:
+        from src.services.mka.member_claim import automatch  # lazy: member_claim imports the linking stack
+
+        report.automatch = await automatch(db, org_id)
     return report
