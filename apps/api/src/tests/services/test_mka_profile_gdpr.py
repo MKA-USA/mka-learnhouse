@@ -100,7 +100,7 @@ async def _roster_world(db, org, user_role):
     other = await _create_user(db, user_id=411, username="gd411", email="gd411@test.com")
     await _add_user_to_org(db, victim, org, role_id=user_role.id)
     await _add_user_to_org(db, other, org, role_id=user_role.id)
-    mine = _member(org.id, 1, 410, link_status="provisional", provisional_until=utcnow(), claim_method="signup_amc")
+    mine = _member(org.id, 1, 410, link_status="provisional", provisional_until=utcnow(), claim_method="signup_amc", owner_notice="sent")
     theirs, free = _member(org.id, 2, 411), _member(org.id, 3)
     db.add_all([mine, theirs, free])
     await db.commit()
@@ -132,7 +132,7 @@ async def test_scrub_unlinks_member_and_keeps_roster_row(db, org, user_role):
     db.expire_all()
     kept = await db.get(MkaMember, mine_id)
     assert kept is not None and kept.user_id is None and kept.claimed_at is None and kept.claim_method is None
-    assert kept.link_status is None and kept.provisional_until is None  # a scrubbed provisional link is not left half-set
+    assert kept.link_status is None and kept.provisional_until is None and kept.owner_notice is None  # a scrubbed provisional link is not left half-set
     assert kept.claim_epoch == epoch_before + 1 and kept.active is True and kept.last_name == "Person1"
     assert (await db.get(MkaMember, theirs_id)).user_id == 411  # others untouched
     assert (await db.get(MkaMember, free_id)) is not None

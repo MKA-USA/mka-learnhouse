@@ -31,7 +31,7 @@ from src.db.mka_member import MkaMember, MkaMemberClaimToken, utcnow
 from src.security.org_auth import get_user_org
 from src.security.rbac.constants import is_admin
 from src.services.mka.compliance_scope import Scope, _same, resolve_scope
-from src.services.mka.member_link import audit, link_member
+from src.services.mka.member_link import audit, blocked_claim, link_member
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 from src.services.users.users import inbox_proven
@@ -209,6 +209,8 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
     if not await _minter_covers(db, request, row.issued_by, member):
         return await finish("minter_lost_scope", burn=False)
 
+    if await blocked_claim(db, member_id, user_id, hard_only=True):  # a Qaid rejection / admin unlink is final
+        return await finish("not_linked", burn=True)
     if not await _consume(db, jti, member_id, user_id, now):  # lost a race with another redeem
         return await finish("unknown_or_used", burn=False)
     if not await link_member(db, member_id, user_id, "claim_link", row.issued_by):  # commits on success

@@ -219,7 +219,16 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
                 await db.delete(stale)
         await db.commit()
         return False
-    # Round 3: the audit row is the proof the owner WAS notified; auto-confirm of a case-(b) link requires it.
+    # Round 4: ``owner_notice`` flips to 'sent' only for THIS link (holder + epoch + still provisional); the audit row
+    # stays as the record. A crash before this point leaves 'required': the link never auto-confirms.
+    await db.execute(
+        update(MkaMember)
+        .where(
+            MkaMember.id == member_id, MkaMember.user_id == user_id, MkaMember.claim_epoch == confirm_row.claim_epoch,
+            MkaMember.link_status == "provisional",  # type: ignore[arg-type]
+        )
+        .values(owner_notice="sent")
+    )
     await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_email_sent")
     await db.commit()
     logger.info("MKA ownership email sent for member %s", member_id)
@@ -308,7 +317,7 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
         await db.execute(
             update(MkaMember)
             .where(MkaMember.id == member_id, MkaMember.user_id == user_id, MkaMember.link_status == "provisional")  # type: ignore[arg-type]
-            .values(link_status="confirmed", provisional_until=None, updated_at=now)
+            .values(link_status="confirmed", provisional_until=None, owner_notice=None, updated_at=now)
         )
         await db.execute(
             update(MkaMemberClaim)

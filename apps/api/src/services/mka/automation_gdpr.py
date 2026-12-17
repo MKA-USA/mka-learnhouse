@@ -222,7 +222,7 @@ async def _scrub_member(db: AsyncSession, user_id: int) -> tuple[int, int]:
             update(MkaMember)
             .where(MkaMember.id.in_(member_ids))  # type: ignore[attr-defined]
             .values(
-                user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None,
+                user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None, owner_notice=None,
                 claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
             )
         )

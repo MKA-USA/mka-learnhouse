@@ -154,7 +154,7 @@ async def apply_member_to_profile(db: AsyncSession, member: MkaMember, user_id: 
 
 async def link_member(
     db: AsyncSession, member_id: int, user_id: int, method: str, actor_user_id: Optional[int],
-    provisional: bool = False,
+    provisional: bool = False, owner_notice: Optional[str] = None,
 ) -> bool:
     """Spec "Linking" steps 1-4 in one transaction, step 5 (group sync) after commit.
 
@@ -181,7 +181,7 @@ async def link_member(
                 )
                 .values(
                     user_id=user_id, claimed_at=now, claim_method=method, link_status=link_status,
-                    provisional_until=until, updated_at=now,
+                    provisional_until=until, updated_at=now, owner_notice=owner_notice if provisional else None,
                 )
             )
     except IntegrityError:  # uq_mka_member_org_user: this account already holds another roster row
@@ -255,7 +255,7 @@ async def unlink_in_transaction(
         .where(MkaMember.id == member_id, MkaMember.user_id == previous_user)  # type: ignore[arg-type]
         .values(
             user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None,
-            claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
+            owner_notice=None, claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
         )
     )
     if result.rowcount != 1:  # someone else unlinked first

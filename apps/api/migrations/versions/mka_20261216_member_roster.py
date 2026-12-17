@@ -61,6 +61,7 @@ def _tables():
                 sa.Column("claim_method", sa.String(), nullable=True),
                 sa.Column("link_status", sa.String(), nullable=True),
                 _ts("provisional_until", True),
+                sa.Column("owner_notice", sa.String(), nullable=True),  # NULL | required | sent (roster email owner notice)
                 sa.Column("last_import_id", sa.Integer(), nullable=True),
                 _ts("created_at"),
                 _ts("updated_at"),
@@ -175,7 +176,10 @@ def upgrade() -> None:
             inspector = sa.inspect(op.get_bind())
         elif table == "mka_member":  # table bootstrapped by create_all before these columns existed
             present = {c["name"] for c in inspector.get_columns(table)}
-            for col in (sa.Column("link_status", sa.String(), nullable=True), _ts("provisional_until", True)):
+            for col in (
+                sa.Column("link_status", sa.String(), nullable=True), _ts("provisional_until", True),
+                sa.Column("owner_notice", sa.String(), nullable=True),
+            ):
                 if col.name not in present:
                     op.add_column(table, col)
         existing = {ix["name"] for ix in inspector.get_indexes(table)}

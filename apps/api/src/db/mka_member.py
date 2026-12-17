@@ -93,6 +93,9 @@ class MkaMember(SQLModel, table=True):
     # | NULL (unlinked). Written only by link_member / the Qaid decision / confirm_stale_provisional / unlink.
     link_status: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))
     provisional_until: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
+    # Roster-email owner notice for a provisional link made with a DIFFERENT roster email: NULL | 'required' (set with
+    # the link) | 'sent' (set after delivery). Auto-confirm never runs while it is 'required'. Cleared on unlink/confirm.
+    owner_notice: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))
     last_import_id: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
     updated_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))

@@ -457,7 +457,9 @@ async def test_a_case_b_link_never_auto_confirms_without_an_ownership_email_sent
     await db.commit()
     assert await queue.confirm_stale_provisional(db, oid) == 0
     assert (await fresh(db, MkaMember, mid)).link_status == "provisional"
-    db.add(MkaMemberAudit(org_id=oid, member_id=mid, user_id=uid, action="ownership_email_sent"))
+    m = await fresh(db, MkaMember, mid)
+    m.owner_notice = "sent"
+    db.add(m)
     await db.commit()
     assert await queue.confirm_stale_provisional(db, oid) == 1
 
@@ -485,3 +487,108 @@ async def test_auto_confirm_leaves_an_account_outside_the_org_provisional_and_au
     assert (await fresh(db, MkaMember, mid)).link_status == "provisional"
     skipped = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "auto_confirm_skipped"))).scalars().all()
     assert len(skipped) == 1
+
+
+# --- round 4: owner_notice -------------------------------------------------------------------------------------------
+
+
+async def case_b(db, org, n=1):
+    u = await mk_user(db, org, n, last="Khan", email=f"me{n}@test.invalid")
+    m = await mk_member(db, org.id, n, f"10{n:02d}", last="Khan", email=f"parent{n}@test.invalid")
+    mid, uid, oid = m.id, u.id, org.id
+    await claim_by_amc(db, request(), u, f"10{n:02d}", "profile_gate")
+    return mid, uid, oid, u
+
+
+async def make_stale(db, mid):
+    m = await fresh(db, MkaMember, mid)
+    m.provisional_until = utcnow() - timedelta(days=1)
+    db.add(m)
+    await db.commit()
+
+
+async def test_a_case_b_link_is_owner_notice_required_and_stays_so_after_a_crash(db, org):
+    mid, uid, oid, _u = await case_b(db, org)
+    assert (await fresh(db, MkaMember, mid)).owner_notice == "required"  # the send was only scheduled (mocked): crash
+    await make_stale(db, mid)
+    assert await queue.confirm_stale_provisional(db, oid) == 0
+    assert (await fresh(db, MkaMember, mid)).link_status == "provisional"
+
+
+async def test_a_case_d_link_has_no_owner_notice(db, org):
+    u = await mk_user(db, org, 1, last="Khan")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    mid = m.id
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    assert (await fresh(db, MkaMember, mid)).owner_notice is None
+
+
+async def test_changing_the_account_email_does_not_release_the_gate(db, org):
+    mid, uid, oid, u = await case_b(db, org)
+    user = await db.get(User, uid)
+    user.email = "parent1@test.invalid"  # now equals the roster email
+    db.add(user)
+    await db.commit()
+    await make_stale(db, mid)
+    assert await queue.confirm_stale_provisional(db, oid) == 0
+
+
+async def test_a_sent_notice_from_an_earlier_link_does_not_satisfy_a_new_link(db, org):
+    mid, uid, oid, u = await case_b(db, org)
+    m = await fresh(db, MkaMember, mid)
+    m.owner_notice = "sent"
+    db.add(m)
+    await db.commit()
+    await unlink_member(db, mid, actor_user_id=99)
+    assert (await fresh(db, MkaMember, mid)).owner_notice is None  # unlink clears it
+    u2 = await mk_user(db, org, 2, last="Khan", email="me2@test.invalid")
+    await claim_by_amc(db, request(), u2, "1001", "profile_gate")
+    m = await fresh(db, MkaMember, mid)
+    assert (m.user_id, m.owner_notice) == (u2.id, "required")
+    await make_stale(db, mid)
+    assert await queue.confirm_stale_provisional(db, oid) == 0
+
+
+async def test_delivery_sets_sent_only_for_the_current_link_and_releases_the_gate(db, org):
+    from src.services.mka import member_ownership as own
+
+    mid, uid, oid, _u = await case_b(db, org)
+
+    class Box:
+        def __call__(self, **kw):
+            pass
+
+    with patch("src.services.mka.member_ownership.email_pipeline.deliver_message", side_effect=Box()), patch(
+        "src.services.mka.member_ownership.get_org_signup_base_url", new=AsyncMock(return_value="https://t.invalid")
+    ), patch.dict("os.environ", {"MKA_MEMBER_CLAIM_SECRET": "test-secret-not-real"}):
+        assert await own.send_ownership_email(db, request(), mid, uid) is True
+    m = await fresh(db, MkaMember, mid)
+    assert m.owner_notice == "sent"
+    assert "ownership_email_sent" in await audit_actions(db)
+    m.provisional_until = utcnow() - timedelta(days=1)
+    db.add(m)
+    from src.db.mka_member import MkaMemberOwnershipToken
+
+    for t in (await db.execute(select(MkaMemberOwnershipToken))).scalars().all():
+        t.expires_at = utcnow() - timedelta(minutes=1)
+        db.add(t)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, oid) == 1
+    assert (await fresh(db, MkaMember, mid)).owner_notice is None  # cleared on confirm
+
+
+async def test_the_queue_row_flags_owner_not_notified(db, org):
+    mid, uid, oid, _u = await case_b(db, org)
+    rows = await _pending_rows(db, org)
+    assert [r for r in rows if r["id"] == mid][0].get("owner_not_notified") is True
+    m = await fresh(db, MkaMember, mid)
+    m.owner_notice = "sent"
+    db.add(m)
+    await db.commit()
+    assert "owner_not_notified" not in [r for r in await _pending_rows(db, org) if r["id"] == mid][0]
+
+
+async def _pending_rows(db, org):
+    from src.services.mka.compliance_scope import Scope
+
+    return await queue.list_members(db, Scope("all", org.id, "superadmin", 1), "pending")

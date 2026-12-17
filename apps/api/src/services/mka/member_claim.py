@@ -370,7 +370,10 @@ async def _link_provisionally(db: AsyncSession, member: MkaMember, user_id: int,
     ):
         await staged.rollback()
         return False
-    if await link_member(db, member_id, user_id, "signup_amc", None, provisional=True):
+    roster_email = (member.sf_email or "").strip().lower()
+    account_email = ((await db.get(User, user_id)).email or "").strip().lower()  # type: ignore[union-attr]
+    notice = "required" if roster_email and roster_email != account_email else None
+    if await link_member(db, member_id, user_id, "signup_amc", None, provisional=True, owner_notice=notice):
         return True
     await staged.rollback()
     return False

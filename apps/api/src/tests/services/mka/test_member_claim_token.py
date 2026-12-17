@@ -297,3 +297,21 @@ def test_ip_limits_leave_room_for_sign_up_drives_behind_one_ip():
 
     assert (mct.USER_LIMIT_PER_DAY, mct.IP_LIMIT_PER_HOUR) == (10, 60)
     assert (member_claim.USER_LIMIT_PER_DAY, member_claim.IP_LIMIT_PER_HOUR) == (5, 200)
+
+
+async def test_redeem_refuses_a_qaid_rejected_account_and_burns_the_link(db, org):
+    from src.db.mka_member import MkaMemberClaim
+
+    qaid = await mk_user(db, org.id, 1)
+    banned = await mk_user(db, org.id, 2)
+    m = await mk_member(db, org.id)
+    mid, bid, oid = m.id, banned.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=bid, source="signup_amc", status="rejected", reason="qaid said no"))
+    await db.commit()
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(oid, qaid.id)):
+        assert await mct.redeem(db, token, banned) is False
+    assert (await db.get(MkaMember, mid, populate_existing=True)).user_id is None
+    assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is not None  # terminal
+    why = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_link_rejected"))).scalars().one()
+    assert why.reason.startswith("not_linked")

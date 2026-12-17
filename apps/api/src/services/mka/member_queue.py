@@ -78,20 +78,10 @@ def _blocking_claim():
 
 
 def _owner_not_notified():
-    """SQL (correlated to ``mka_member``): a case-(b) link (the roster email differs from the holder's account email)
-    whose ownership email was never sent (no ``ownership_email_sent`` audit row for member and holder). It never
-    auto-confirms: the Qaid decides (round 3, fail closed)."""
-    differs = exists().where(
-        User.id == MkaMember.user_id,
-        func.length(func.trim(MkaMember.sf_email)) > 0,
-        func.lower(func.trim(User.email)) != func.lower(func.trim(MkaMember.sf_email)),
-    )
-    sent = exists().where(
-        MkaMemberAudit.member_id == MkaMember.id,
-        MkaMemberAudit.user_id == MkaMember.user_id,
-        MkaMemberAudit.action == "ownership_email_sent",
-    )
-    return and_(func.coalesce(MkaMember.claim_method, "") == "signup_amc", MkaMember.sf_email.is_not(None), differs, ~sent)  # type: ignore[union-attr]
+    """SQL (correlated to ``mka_member``): the roster email's owner must be told about this link and has not been
+    (``owner_notice = 'required'``, set with the link, flipped to 'sent' only after delivery). Such a link never
+    auto-confirms: the Qaid decides (fail closed). NULL (no notice needed) and 'sent' pass."""
+    return func.coalesce(MkaMember.owner_notice, "") == "required"  # IS DISTINCT FROM semantics for NULL
 
 
 def _owner_can_still_reject(now):
@@ -219,7 +209,7 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
                 ~_owner_can_still_reject(now),  # a case-(b) link waits until the roster email owner's links expire
                 ~_other_pending_claim(),  # a dispute (or any rival claim) is the Qaid's to decide, never the clock's
             )
-            .values(link_status="confirmed", provisional_until=None, updated_at=now)
+            .values(link_status="confirmed", provisional_until=None, owner_notice=None, updated_at=now)
             .returning(MkaMember.id, MkaMember.user_id)
         )
     ).all()
@@ -266,7 +256,7 @@ async def confirm_provisional(
     result = await db.execute(
         update(MkaMember)
         .where(MkaMember.id == member_id, MkaMember.user_id == claimant, MkaMember.link_status == "provisional")  # type: ignore[arg-type]
-        .values(link_status="confirmed", provisional_until=None, updated_at=now)
+        .values(link_status="confirmed", provisional_until=None, owner_notice=None, updated_at=now)
     )
     if result.rowcount != 1 or not await decide_claim(db, claim_id, "approved", actor):
         await db.rollback()
