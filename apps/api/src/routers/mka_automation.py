@@ -102,3 +102,8 @@ router.include_router(_receipts_router)
 from src.routers.mka_automation_reminders import router as _reminders_router  # noqa: E402
 
 router.include_router(_reminders_router)
+
+# --- roster audit retention (issue #74) ---
+from src.routers.mka_member_retention import router as _member_retention_router  # noqa: E402
+
+router.include_router(_member_retention_router)
