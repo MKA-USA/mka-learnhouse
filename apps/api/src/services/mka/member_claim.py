@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.mka_member import MkaMember, MkaMemberClaim
+from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
 from src.db.mka_user_profile import MkaUserProfile
 from src.db.user_organizations import UserOrganization
 from src.db.users import User
@@ -73,14 +73,26 @@ async def _claim_orgs(db: AsyncSession, user_id: int, org_id: Optional[int]) -> 
 async def _add_pending(
     db: AsyncSession, *, org_id: int, member_id: int, user_id: int, source: str, reason: str, amc_id: Optional[str] = None
 ) -> bool:
-    """Add a pending claim unless ANY claim row already exists for (member, user). No commit. True if added."""
+    """Add a pending claim for (member, user). No commit. True if added or revived.
+
+    An existing ``expired`` row is revived (pending again, clock restarted): the Qaid never decided it. Any other
+    existing row blocks a new claim, ``rejected`` included (the Qaid already said no)."""
     existing = (
         await db.execute(
-            select(MkaMemberClaim.id).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id)
+            select(MkaMemberClaim).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id)
         )
-    ).first()
+    ).scalars().first()
     if existing is not None:
-        return False
+        if existing.status != "expired":
+            return False
+        existing.status, existing.source, existing.reason = "pending", source, reason
+        existing.created_at, existing.decided_by, existing.decided_at = utcnow(), None, None
+        db.add(existing)
+        await audit(
+            db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
+            action="claim_pending", reason=f"{source}: {reason} amc={amc_id} (revived)",
+        )
+        return True
     try:
         async with db.begin_nested():
             db.add(

@@ -42,6 +42,7 @@ from src.services.mka import automation_config as cfg
 from src.services.mka import automation_templates as tpl
 from src.services.mka import compliance as svc
 from src.services.mka import compliance_scope as scope_svc
+from src.services.mka import member_queue
 from src.services.mka.automation_gdpr import is_role_mailbox
 from src.services.mka.automation_send import (
     SCHEDULED_KEY_PREFIX,
@@ -421,9 +422,11 @@ async def _send_digests(
     fails = await failing_addresses(db, org.id, test_mode=current_mode_is_test(), now=now)  # type: ignore[arg-type]
     failing = frozenset(e for e, n in fails.items() if n >= cfg.reminder_max_address_failures())
     week = current_iso_week(now)
+    claim_members = await member_queue.pending_claim_members(db, org.id)  # type: ignore[arg-type]  # one query per run
     for index, target in enumerate(targets):
         view, nudge = digest_view(target, ds.roster, per_course, ds.user_map, excluded, failing)
-        if not nudge:
+        waiting = await member_queue.claims_waiting_for(db, org.id, ds.user_map.get(target.email), claim_members)  # type: ignore[arg-type]
+        if not nudge and not waiting:
             counts["skipped_nothing_outstanding"] += 1
             continue
         scope_label = " / ".join(
@@ -432,6 +435,7 @@ async def _send_digests(
         mail = tpl.render_digest(
             addressee=tpl.addressee(role_title=target.role_title, majlis=target.place), cycle_label=cycle.label,
             scope_label=scope_label, counts=view, needs_nudge=nudge, url=url, contact_email=cfg.contact_email(),
+            claims_waiting=waiting,
         )
         result = await send_automation_email(
             db, org_id=org.id, kind="digest", dedupe_key=f"digest:{week}:{target.email}", to_email=target.email,  # type: ignore[arg-type]

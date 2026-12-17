@@ -205,9 +205,10 @@ def render_reminder(
 
 def render_digest(
     *, addressee: str, cycle_label: str, scope_label: str, counts: dict, needs_nudge: Sequence[str],
-    url: str, contact_email: Optional[str] = None,
+    url: str, contact_email: Optional[str] = None, claims_waiting: int = 0,
 ) -> Rendered:
-    """Weekly update for a Mohtamim / regional Qaid. Role titles only: never personal names."""
+    """Weekly update for a Mohtamim / regional Qaid. Role titles only: never personal names. ``claims_waiting`` > 0
+    adds the "N membership claims waiting for you" line (the Qaid approval queue, Task 6)."""
     who, cycle, scope = _plain(addressee), _plain(cycle_label), _plain(scope_label)
     link, contact = _url(url), _contact(contact_email)
 
@@ -233,6 +234,10 @@ def render_digest(
 
     text_blocks = [_greeting_text(who), intro, "\n".join(lines)]
     html_blocks = [_p(_greeting_text(who)), _p(intro), '<p style="margin:0 0 12px">' + "<br>".join(_esc(x) for x in lines) + "</p>"]
+    if n_claims := max(0, int(claims_waiting or 0)):
+        claims_line = f"{n_claims} membership claims waiting for you"
+        text_blocks.append(claims_line)
+        html_blocks.append(_p(claims_line))
     if nudge_items:
         heading = "Still to follow up (by role):"
         text_blocks.append(heading + "\n" + "\n".join(f"- {i}" for i in nudge_items))

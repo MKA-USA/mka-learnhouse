@@ -6,6 +6,9 @@
 * ``POST /{member_id}/claim-link``: mint a claim link. Org admin / superadmin or a Qaid whose majlis/region scope
   covers the member (maintainers, department Mohtamims, members and tokens get 403, as does an unknown member).
 * ``POST /claim/redeem``: any signed-in account. ALWAYS answers ``{"status": "submitted"}`` whatever the outcome.
+* ``GET ""`` (``org_slug``, ``state``), ``POST /claims/{id}/approve|reject``: the Qaid queue. Scope is
+  ``scope_manages_member`` (admins, superadmins, majlis/region Qaideen); everybody else gets 403.
+* ``POST /{member_id}/link`` and ``/unlink``: org ADMIN (role 1) or superadmin only, never maintainers or Qaideen.
 """
 
 from typing import Optional
@@ -14,18 +17,21 @@ import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
 from src.db import mka_member as _mka_member  # noqa: F401  (registers the roster tables with SQLModel metadata at startup)
-from src.db.mka_member import MkaMember
+from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
 from src.db.organizations import Organization
 from src.db.users import User
-from src.routers.mka_attributes import _resolve_admin
+from src.routers.mka_attributes import _resolve_admin, _target_user
 from src.security.auth import get_authenticated_user
 from src.services.email.utils import get_org_signup_base_url
 from src.services.mka import member_claim_token as claim_token
+from src.services.mka import member_queue as queue
 from src.services.mka import members_import as imp
+from src.services.mka.member_link import audit, link_member, unlink_member
 from src.services.mka.compliance_scope import resolve_scope
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
@@ -118,3 +124,156 @@ async def api_redeem_claim_link(
             except Exception:  # noqa: BLE001
                 logger.exception("MKA claim link rollback failed")
     return {"status": "submitted"}
+
+
+# --- Qaid queue ---------------------------------------------------------------------------------------------------
+
+
+@router.get("")
+async def api_list_members(
+    request: Request,
+    response: Response,
+    org_slug: str = Query(..., description="Org slug"),
+    state: str = Query("unclaimed", description="unclaimed | pending | linked | all"),
+    user_id: Optional[int] = Query(None, description="With state=linked: only the member linked to this account"),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[dict]:
+    response.headers["Cache-Control"] = "private, no-store"
+    if state not in queue.STATES:
+        raise HTTPException(status_code=422, detail="state must be one of: " + ", ".join(queue.STATES))
+    scope = await resolve_scope(request, current_user, None, org_slug, db_session)
+    if not await queue.can_manage_any(db_session, scope):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    return await queue.list_members(db_session, scope, state, user_id)
+
+
+class RejectIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+async def _claim_in_scope(
+    claim_id: int, request: Request, current_user, db_session: AsyncSession
+) -> tuple[MkaMemberClaim, MkaMember, int]:
+    """The claim, its member and the caller's id. 403 for an unknown claim, no session or a member outside the
+    caller's scope (same answer for all three)."""
+    user_id = getattr(current_user, "id", None)
+    claim = await db_session.get(MkaMemberClaim, claim_id) if user_id else None
+    member = await db_session.get(MkaMember, claim.member_id) if claim is not None else None
+    if claim is None or member is None:
+        raise HTTPException(status_code=403, detail="Not allowed")
+    scope = await resolve_scope(request, current_user, member.org_id, None, db_session)
+    if not await claim_token.scope_manages_member(db_session, scope, member):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    return claim, member, int(user_id)
+
+
+async def _require_open(db_session: AsyncSession, claim: MkaMemberClaim) -> None:
+    """409 unless the claim is pending and younger than 60 days (a stale one is flipped to ``expired`` first)."""
+    if claim.status == "pending" and queue.is_expired(claim):
+        await queue.expire_stale(db_session, claim.org_id)
+        raise HTTPException(status_code=409, detail="This claim has expired")
+    if claim.status != "pending":
+        raise HTTPException(status_code=409, detail="This claim is no longer pending")
+
+
+@router.post("/claims/{claim_id:int}/approve")
+async def api_approve_claim(
+    claim_id: int,
+    request: Request,
+    response: Response,
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
+    await _require_open(db_session, claim)
+    org_id, member_id, claimant = member.org_id, member.id, claim.user_id
+    # Nothing is written before link_member: it commits on success and leaves the session untouched on False.
+    linked = await link_member(db_session, int(member_id), claimant, "qaid_approved", actor)  # type: ignore[arg-type]
+    claim = (
+        await db_session.execute(
+            select(MkaMemberClaim).where(MkaMemberClaim.id == claim_id).execution_options(populate_existing=True)
+        )
+    ).scalars().one()
+    claim.status = "approved" if linked else "superseded"
+    claim.decided_by, claim.decided_at = actor, utcnow()
+    db_session.add(claim)
+    await audit(
+        db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
+        action="claim_approved" if linked else "claim_superseded",
+    )
+    await db_session.commit()
+    if not linked:
+        raise HTTPException(status_code=409, detail="This member could not be linked")
+    return {"status": "approved"}
+
+
+@router.post("/claims/{claim_id:int}/reject")
+async def api_reject_claim(
+    claim_id: int,
+    request: Request,
+    response: Response,
+    body: Optional[RejectIn] = None,
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
+    await _require_open(db_session, claim)
+    claim.status = "rejected"
+    claim.decided_by, claim.decided_at = actor, utcnow()
+    db_session.add(claim)
+    await audit(
+        db_session, org_id=member.org_id, actor_user_id=actor, member_id=member.id, user_id=claim.user_id,
+        action="claim_rejected", reason=(body.reason if body and body.reason else None),
+    )
+    await db_session.commit()
+    return {"status": "rejected"}
+
+
+# --- admin link / unlink ------------------------------------------------------------------------------------------
+
+
+class LinkIn(BaseModel):
+    user_id: int
+
+
+async def _admin_member(member_id: int, current_user, db_session: AsyncSession):
+    user_id = getattr(current_user, "id", None)
+    member = await db_session.get(MkaMember, member_id) if user_id else None
+    if member is None:  # unknown member and no session read the same as "not yours"
+        raise HTTPException(status_code=403, detail="Not allowed")
+    admin = await _resolve_admin(current_user, member.org_id, None, db_session)  # org ADMIN / superadmin only
+    return admin, member
+
+
+@router.post("/{member_id:int}/link")
+async def api_admin_link(
+    member_id: int,
+    body: LinkIn,
+    response: Response,
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    admin, member = await _admin_member(member_id, current_user, db_session)
+    user = await _target_user(admin, body.user_id, db_session)  # 404 unless the account is in the member's org
+    if not await link_member(db_session, member_id, int(user.id), "admin", admin.actor_user_id):  # type: ignore[arg-type]
+        raise HTTPException(status_code=409, detail="This member cannot be linked to that account")
+    return {"status": "linked"}
+
+
+@router.post("/{member_id:int}/unlink")
+async def api_admin_unlink(
+    member_id: int,
+    response: Response,
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    admin, member = await _admin_member(member_id, current_user, db_session)
+    if member.user_id is None:
+        raise HTTPException(status_code=409, detail="This member is not linked")
+    await unlink_member(db_session, member_id, int(admin.actor_user_id))  # type: ignore[arg-type]
+    return {"status": "unlinked"}
