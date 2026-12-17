@@ -351,13 +351,14 @@ async def test_no_membership_single_roster_org_is_still_claim_no_org(db, org):
     assert (await fresh(db, MkaMember, m.id)).user_id is None
 
 
-async def test_claim_audits_record_submitted_amc(db, org):
+async def test_claim_audits_record_the_masked_submitted_amc(db, org):
     u = await mk_user(db, org, 1, last="Rana")
     await mk_member(db, org.id, 1, "1001", last="Khan")
     await claim_by_amc(db, request(), u, "9999", "profile_gate")
     await claim_by_amc(db, request(), u, "1001", "profile_gate")
     reasons = [a.reason for a in (await db.execute(select(MkaMemberAudit))).scalars().all()]
-    assert any("amc=9999" in (x or "") for x in reasons) and any("amc=1001" in (x or "") for x in reasons)
+    assert reasons and all("amc=***" in (x or "") for x in reasons)  # masked: 4 characters or fewer leave just ***
+    assert not any("9999" in (x or "") or "1001" in (x or "") for x in reasons)
 
 
 async def test_limiter_unavailable_fails_closed(db, org, fake_rate_limit):
@@ -367,7 +368,7 @@ async def test_limiter_unavailable_fails_closed(db, org, fake_rate_limit):
     await claim_by_amc(db, request(), u, "1001", "profile_gate")
     assert (await fresh(db, MkaMember, m.id)).user_id is None and await claims(db) == []
     (a,) = (await db.execute(select(MkaMemberAudit))).scalars().all()
-    assert a.action == "rate_limit_unavailable" and "amc=1001" in a.reason
+    assert a.action == "rate_limit_unavailable" and "amc=***" in a.reason and "1001" not in a.reason
 
 
 # --- automatch -----------------------------------------------------------------------------------------------

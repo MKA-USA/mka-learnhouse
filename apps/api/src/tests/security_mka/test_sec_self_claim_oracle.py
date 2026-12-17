@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 
+from src.services.mka.member_link import mask_amc
 from src.db.mka_member import MkaMember
 from src.services.mka.member_claim import claim_by_amc
 from src.tests.security_mka.conftest import (
@@ -188,13 +189,14 @@ async def test_a_limited_answer_names_neither_the_limit_nor_the_row(db, world, b
         assert marker not in limited.text, marker
 
 
-async def test_the_audit_trail_keeps_the_amc_but_never_reaches_the_caller(db, world):
-    """``claim_pending`` records the submitted AMC and the member id it matched (it has to, for the Qaid). That
+async def test_the_audit_trail_keeps_the_masked_amc_but_never_reaches_the_caller(db, world):
+    """``claim_pending`` records the submitted AMC (masked: ``***`` + last 4) and the member id it matched (it has to, for the Qaid). That
     must stay server-side: the member id of the matched row is never echoed to the claimant."""
     caller = await mk_user(db, world.org.id, 440, "Nottheright")
     response = await put_profile(db, caller.id, DALLAS_AMC)
     rows = [a for a in await audits(db) if a.action == "claim_pending"]
-    assert rows and f"amc={DALLAS_AMC}" in rows[0].reason
+    assert rows and f"amc={mask_amc(DALLAS_AMC)}" in rows[0].reason
+    assert DALLAS_AMC not in rows[0].reason  # only the masked tail is kept (issue #74)
     assert rows[0].member_id == world.mid("dallas")
     assert set(response.json()) == {"complete", "majlis", "region", "mobile", "amc_id", "tanzeem", "claim"}
     assert str(world.mid("dallas")) not in response.text

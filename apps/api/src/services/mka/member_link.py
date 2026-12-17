@@ -86,6 +86,17 @@ async def email_is_shared(db: AsyncSession, org_id: int, email: Optional[str]) -
     return int(count) > 1
 
 
+def mask_amc(value: Optional[str]) -> str:
+    """Audit/log form of an AMC ID: ``***`` + its last 4 characters (4 or fewer: just ``***``; none: ``none``).
+
+    A typed AMC ID (a wrong guess included) is personal data the audit trail does not need: only the tail stays,
+    enough to tell two attempts apart. Never a hash (a short numeric ID would be trivially reversible)."""
+    if value is None:
+        return "none"
+    text = str(value).strip()
+    return f"***{text[-4:]}" if len(text) > 4 else "***"
+
+
 async def audit(
     db: AsyncSession,
     *,
@@ -126,7 +137,7 @@ async def _write_profile(db: AsyncSession, member: MkaMember, user_id: int, acto
             db.add(other)
             await audit(
                 db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member.id,
-                user_id=other.user_id, action="amc_reassigned", reason=f"amc {member.amc_id} moved to user {user_id}",
+                user_id=other.user_id, action="amc_reassigned", reason=f"amc {mask_amc(member.amc_id)} moved to user {user_id}",
             )
         if others:
             await db.flush()  # free the unique index before the new holder writes it
