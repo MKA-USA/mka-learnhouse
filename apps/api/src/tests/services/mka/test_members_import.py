@@ -285,3 +285,18 @@ async def test_reimport_syncs_groups_once_per_affected_user(db, org, regular_use
     uid = regular_user.id
     await do_import(db, org, [row(1, amc="101", majlis="Dallas")])
     assert calls == [uid]
+
+
+async def test_import_after_unlink_does_not_restore_profile_amc(db, org, regular_user):
+    from src.services.mka.member_link import link_member, unlink_member
+
+    await do_import(db, org, [row(1, amc="101", majlis="Chicago")])
+    m = (await members(db, org))[0]
+    m_id, uid = m.id, regular_user.id
+    assert await link_member(db, m_id, uid, "admin", None) is True
+    await unlink_member(db, m_id, actor_user_id=uid)
+    report = await do_import(db, org, [row(1, amc="101", majlis="Dallas")])
+    assert report.profile_updates == 0
+    prof = await db.get(MkaUserProfile, uid)
+    await db.refresh(prof)
+    assert prof.amc_id is None

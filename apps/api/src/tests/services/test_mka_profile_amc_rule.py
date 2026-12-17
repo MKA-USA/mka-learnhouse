@@ -50,7 +50,7 @@ async def test_self_cannot_set_amc_even_when_none_stored(db):
 @pytest.mark.asyncio
 async def test_admin_can_change_and_clear_amc(db):
     u = await _mk_user(db, 1)
-    await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion", amc_id="111"))
+    await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion", amc_id="111"), actor="admin")
     await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion", amc_id="222"), actor="admin")
     assert (await profile_status(db, u.id))["amc_id"] == "222"
     await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion"), actor="admin")

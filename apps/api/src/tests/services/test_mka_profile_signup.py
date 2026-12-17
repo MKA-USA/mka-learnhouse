@@ -75,10 +75,10 @@ async def test_duplicate_amc_at_signup_is_not_a_409(mock_request, db, admin_user
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fn", ["create_user", "create_user_without_org"])
-async def test_forbidden_signup_403_wins_over_amc_409_and_precheck_not_reached(
+async def test_forbidden_signup_403_and_profile_validation_not_reached(
     fn, mock_request, db, admin_user, org
 ):
-    # An org that disallows signup must not leak "AMC ID already registered".
+    # An org that disallows signup is refused before the profile is even validated.
     await upsert_taken_amc(db)
     forbidden = HTTPException(status_code=403, detail="nope")
     with _signup_patches(), \

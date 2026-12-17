@@ -308,8 +308,8 @@ async def upsert_profile_with_claim(
 
     The roster owns AMC IDs. actor="self" NEVER writes ``amc_id``: the stored value is kept and a differing
     submitted value is returned as ``claim_amc_id`` (a claim request for the linking flow; ``None`` when there
-    is nothing to claim). While a roster row is linked to the user, a self save may not change majlis (422) and
-    cannot pick Tifl (422); tanzeem stays "khadim". actor="admin" may set/change/clear ``amc_id`` (409 if taken);
+    is nothing to claim). While a roster row is linked to the user, a self save keeps the stored majlis/tanzeem (the
+    submitted ones are ignored) and cannot pick Tifl (422); a linked user has no claim to return. actor="admin" may set/change/clear ``amc_id`` (409 if taken);
     actor="salesforce" is the linking routine's writer and behaves like admin without the self locks.
     Default is "self" (safe).
     """
@@ -317,15 +317,19 @@ async def upsert_profile_with_claim(
     claim_amc_id: Optional[str] = None
     if actor == "self":
         stored_amc = row.amc_id if row is not None else None
-        if data.amc_id is not None and data.amc_id != stored_amc:
-            claim_amc_id = data.amc_id
         member = await _linked_member(db_session, user_id)
+        if data.amc_id is not None and data.amc_id != stored_amc and member is None:
+            claim_amc_id = data.amc_id  # an already-linked user has nothing to claim
         if member is not None:
-            if data.majlis != member.majlis:
-                raise _locked_field_error("majlis", "Majlis comes from Salesforce and cannot be changed here")
             if data.tanzeem == Tanzeem.TIFL.value:
                 raise _locked_field_error("tanzeem", "Tanzeem comes from Salesforce; contact your Qaid to change it")
-            data = data.model_copy(update={"tanzeem": Tanzeem.KHADIM.value})
+            # majlis/tanzeem come from the roster: keep the stored values rather than erroring
+            data = data.model_copy(
+                update={
+                    "majlis": row.majlis if row is not None else member.majlis,
+                    "tanzeem": (row.tanzeem if row is not None else None) or Tanzeem.KHADIM.value,
+                }
+            )
         data = data.model_copy(update={"amc_id": stored_amc})
     if await _amc_taken(db_session, data.amc_id, exclude_user_id=user_id):
         raise HTTPException(status_code=409, detail=_AMC_TAKEN)

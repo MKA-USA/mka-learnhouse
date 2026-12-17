@@ -70,11 +70,13 @@ async def test_duplicate_amc_is_409(db):
 
 
 @pytest.mark.asyncio
-async def test_same_user_can_resave_own_amc(db):
+async def test_same_user_can_resave_own_amc_as_admin(db):
+    # the taken-AMC check excludes the user's own row
     a = await _mk_user(db, 1)
-    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="777"))
-    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="777", tanzeem="khadim"))
-    assert (await profile_status(db, a.id))["tanzeem"] == "khadim"
+    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="777"), actor="admin")
+    await upsert_profile(db, a.id, MkaProfileIn(majlis="Zion", amc_id="777", tanzeem="khadim"), actor="admin")
+    s = await profile_status(db, a.id)
+    assert (s["amc_id"], s["tanzeem"]) == ("777", "khadim")
 
 
 @pytest.mark.asyncio

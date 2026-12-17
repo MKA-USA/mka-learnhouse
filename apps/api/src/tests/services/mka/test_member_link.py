@@ -59,6 +59,8 @@ def test_last_name_match_variants():
     assert last_name_matches("Ahmad", "ahmad ")
     assert last_name_matches("Al-Hassan", "Al Hassan")
     assert last_name_matches("Zoë", "ZOE")
+    assert last_name_matches("O\u2019Brien", "O'Brien")
+    assert last_name_matches("Ahmad.", "Ahmad")
     assert last_name_matches("Khan", "Rana Khan")
     assert last_name_matches("Rana Khan", "Khan")
     assert not last_name_matches("Ahmad", "Ahmed")
@@ -172,20 +174,59 @@ async def test_signup_validate_no_409_for_taken_amc(db):
     assert data.amc_id == "9"  # returned as the claim request
 
 
-async def test_linked_self_cannot_change_majlis(db, org):
+async def test_linked_self_majlis_is_forced_to_stored_value(db, org):
     u = await mk_user(db, 1)
     m = await mk_member(db, org.id, 1, amc="1001", majlis="Dallas")
     await link_member(db, m.id, u.id, "admin", None)
-    with pytest.raises(HTTPException) as e:
-        await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion"))
-    assert e.value.status_code == 422 and e.value.detail[0]["field"] == "majlis"
-    # same majlis: mobile still editable, AMC untouched
-    await upsert_profile(db, u.id, MkaProfileIn(majlis="Dallas", mobile="7032340142", amc_id="5"))
+    # a different submitted majlis is ignored (no 422); mobile is still editable, AMC untouched
+    await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion", mobile="7032340142", amc_id="5"))
     s = await profile_status(db, u.id)
-    assert (s["majlis"], s["mobile"], s["amc_id"]) == ("Dallas", "+17032340142", "1001")
+    assert (s["majlis"], s["region"], s["mobile"], s["amc_id"]) == ("Dallas", "Gulf", "+17032340142", "1001")
     # admin may still change it
     await upsert_profile(db, u.id, MkaProfileIn(majlis="Zion", amc_id="1001"), actor="admin")
     assert (await profile_status(db, u.id))["majlis"] == "Zion"
+
+
+async def test_claim_is_none_for_linked_user(db, org):
+    u = await mk_user(db, 1)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    await link_member(db, m.id, u.id, "admin", None)
+    _row, claim = await upsert_profile_with_claim(db, u.id, MkaProfileIn(majlis="Dallas", amc_id="5"))
+    assert claim is None
+
+
+async def test_link_inactive_member_returns_false(db, org):
+    u = await mk_user(db, 1)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    m.active = False
+    await db.commit()
+    assert await link_member(db, m.id, u.id, "admin", None) is False
+    await db.refresh(m)
+    assert m.user_id is None
+
+
+async def test_lost_link_leaves_session_usable(db, org):
+    a, b = await mk_user(db, 1), await mk_user(db, 2)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    assert await link_member(db, m.id, a.id, "admin", None) is True
+    b.first_name = "Pending"  # a pending, unflushed change of the caller
+    assert await link_member(db, m.id, b.id, "admin", None) is False
+    assert b.first_name == "Pending" and b.email  # loaded objects are not expired: no lazy load, no raise
+    assert m.id and a.id
+    await db.commit()
+    await db.refresh(b)
+    assert b.first_name == "Pending"
+
+
+async def test_unlink_clears_profile_amc_and_import_does_not_restore(db, org):
+    u = await mk_user(db, 1)
+    m = await mk_member(db, org.id, 1, amc="1001", majlis="Dallas")
+    m_id, u_id = m.id, u.id
+    await link_member(db, m_id, u_id, "admin", None)
+    await unlink_member(db, m_id, actor_user_id=u_id)
+    assert (await profile_status(db, u_id))["amc_id"] is None
+    cleared = await audits(db, "unlinked")
+    assert len(cleared) == 1 and cleared[0].reason == "amc cleared on unlink"
 
 
 async def test_linked_tifl_rejected(db, org):
@@ -212,35 +253,71 @@ async def test_unlinked_self_still_free_to_change_majlis_and_tifl(db):
 PG_URL = os.environ.get("MKA_TEST_POSTGRES_URL")
 
 
-@pytest.mark.skipif(not PG_URL, reason="MKA_TEST_POSTGRES_URL not set")
-async def test_link_race_single_winner():
+@pytest.fixture
+async def pg_factory():
     eng = create_async_engine(PG_URL)
     tables = [SQLModel.metadata.tables[t.__tablename__] for t in (Organization, User, MkaMember, MkaMemberClaim, MkaMemberAudit, MkaUserProfile)]
     async with eng.begin() as conn:  # only the tables linking touches (no pgvector needed)
         await conn.run_sync(lambda c: SQLModel.metadata.drop_all(c, tables=tables))
         await conn.run_sync(lambda c: SQLModel.metadata.create_all(c, tables=tables))
     factory = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
-    try:
-        async with factory() as s:
-            now = str(datetime.now())
-            s.add(Organization(id=1, name="Default", slug="default", email="o@example.invalid", org_uuid="org_pg",
-                               creation_date=now, update_date=now))
-            await s.commit()
-            a, b = await mk_user(s, 1), await mk_user(s, 2)
-            m = await mk_member(s, 1, 1, amc="1001")
-            ids = (a.id, b.id, m.id)
+    async with factory() as s:
+        now = str(datetime.now())
+        s.add(Organization(id=1, name="Default", slug="default", email="o@example.invalid", org_uuid="org_pg",
+                           creation_date=now, update_date=now))
+        await s.commit()
+    yield factory
+    await eng.dispose()
 
-        async def attempt(uid: int) -> bool:
-            async with factory() as db:
-                return await link_member(db, ids[2], uid, "signup_amc", None)
 
-        results = await asyncio.gather(attempt(ids[0]), attempt(ids[1]))
-        assert sorted(results) == [False, True]
+@pytest.mark.skipif(not PG_URL, reason="MKA_TEST_POSTGRES_URL not set")
+async def test_link_race_single_winner(pg_factory):
+    factory = pg_factory
+    async with factory() as s:
+        a, b = await mk_user(s, 1), await mk_user(s, 2)
+        m = await mk_member(s, 1, 1, amc="1001")
+        ids = (a.id, b.id, m.id)
+
+    async def attempt(uid: int) -> bool:
         async with factory() as db:
-            member = await db.get(MkaMember, ids[2])
-            winner = ids[0] if results[0] else ids[1]
-            assert member.user_id == winner
-            profiles = (await db.execute(select(MkaUserProfile))).scalars().all()
-            assert [p.user_id for p in profiles] == [winner]
-    finally:
-        await eng.dispose()
+            return await link_member(db, ids[2], uid, "signup_amc", None)
+
+    results = await asyncio.gather(attempt(ids[0]), attempt(ids[1]))
+    assert sorted(results) == [False, True]
+    async with factory() as db:
+        member = await db.get(MkaMember, ids[2])
+        winner = ids[0] if results[0] else ids[1]
+        assert member.user_id == winner
+        profiles = (await db.execute(select(MkaUserProfile))).scalars().all()
+        assert [p.user_id for p in profiles] == [winner]
+
+
+@pytest.mark.skipif(not PG_URL, reason="MKA_TEST_POSTGRES_URL not set")
+async def test_failure_after_step_one_leaves_member_unlinked(pg_factory, monkeypatch):
+    async with pg_factory() as db:
+        u = await mk_user(db, 1)
+        m = await mk_member(db, 1, 1, amc="1001")
+        m_id, u_id = m.id, u.id
+
+        async def boom(*a, **k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("src.services.mka.member_link._write_profile", boom)
+        with pytest.raises(RuntimeError):
+            await link_member(db, m_id, u_id, "admin", None)
+    async with pg_factory() as db:
+        member = await db.get(MkaMember, m_id)
+        assert member.user_id is None and member.claim_method is None
+        assert await audits(db, "linked") == []
+
+
+@pytest.mark.skipif(not PG_URL, reason="MKA_TEST_POSTGRES_URL not set")
+async def test_second_account_for_same_member_row_rolls_back_only_savepoint(pg_factory):
+    async with pg_factory() as db:
+        u = await mk_user(db, 1)
+        m1, m2 = await mk_member(db, 1, 1, amc="1001"), await mk_member(db, 1, 2, amc="1002")
+        u_id, m1_id, m2_id = u.id, m1.id, m2.id
+        assert await link_member(db, m1_id, u_id, "admin", None) is True
+        u.first_name = "Pending"
+        assert await link_member(db, m2_id, u_id, "admin", None) is False  # unique violation inside the savepoint
+        assert u.first_name == "Pending"  # session usable, nothing expired

@@ -36,7 +36,8 @@ def profile_tanzeem(member_tanzeem: str) -> str:
 def _name_words(name: str) -> list[str]:
     decomposed = unicodedata.normalize("NFKD", name or "")
     stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return re.sub(r"[\s\-]+", " ", stripped.casefold()).split()
+    folded = re.sub(r"[.'\u2019]", "", stripped.casefold())  # O’Brien == O'Brien, "Ahmad." == "Ahmad"
+    return re.sub(r"[\s\-]+", " ", folded).split()
 
 
 def last_name_matches(a: str, b: str) -> bool:
@@ -119,20 +120,26 @@ async def link_member(
 ) -> bool:
     """Spec "Linking" steps 1-4 in one transaction, step 5 (group sync) after commit.
 
-    Returns ``False`` (nothing written) when the member is already linked (lost the race) or the user is already
-    linked to another roster row."""
+    Returns ``False`` when nothing was linked: the member is already linked (lost the race), inactive, or the
+    user already holds another roster row. A ``False`` leaves the session untouched (the zero-row UPDATE wrote
+    nothing; the unique-violation case rolls back only a savepoint), so the caller's loaded objects stay usable.
+    On success this COMMITS the session, including any pending work the caller had. If steps 2-4 fail the whole
+    transaction is rolled back (member stays unlinked) and the error is re-raised."""
     now = utcnow()
     try:
-        result = await db.execute(
-            update(MkaMember)
-            .where(MkaMember.id == member_id, MkaMember.user_id.is_(None))  # type: ignore[union-attr]
-            .values(user_id=user_id, claimed_at=now, claim_method=method, updated_at=now)
-        )
+        async with db.begin_nested():  # savepoint: a unique violation rolls back only this
+            result = await db.execute(
+                update(MkaMember)
+                .where(
+                    MkaMember.id == member_id,
+                    MkaMember.user_id.is_(None),  # type: ignore[union-attr]
+                    MkaMember.active.is_(True),  # type: ignore[attr-defined]
+                )
+                .values(user_id=user_id, claimed_at=now, claim_method=method, updated_at=now)
+            )
     except IntegrityError:  # uq_mka_member_org_user: this account already holds another roster row
-        await db.rollback()
         return False
     if result.rowcount != 1:
-        await db.rollback()
         return False
 
     try:
@@ -170,7 +177,8 @@ async def link_member(
 
 
 async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) -> None:
-    """Clear the link, bump ``claim_epoch`` (outstanding claim links die) and audit. The profile is left as is."""
+    """Clear the link, bump ``claim_epoch`` (outstanding claim links die), clear the profile's roster-written AMC
+    ID and audit, in one transaction (commits)."""
     member = (
         await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
     ).scalars().first()
@@ -188,7 +196,18 @@ async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) ->
     if result.rowcount != 1:  # someone else unlinked first
         await db.rollback()
         return
+    reason = None
+    profile = (
+        await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == previous_user))  # type: ignore[arg-type]
+    ).scalars().first()
+    if profile is not None and member.amc_id and profile.amc_id == member.amc_id:
+        # Otherwise the next import's auto-match would relink the account that was just unlinked.
+        profile.amc_id = None
+        profile.updated_at = str(datetime.now())
+        db.add(profile)
+        reason = "amc cleared on unlink"
     await audit(
-        db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user, action="unlinked",
+        db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user,
+        action="unlinked", reason=reason,
     )
     await db.commit()
