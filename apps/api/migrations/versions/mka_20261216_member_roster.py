@@ -109,6 +109,20 @@ def _tables():
             [("ix_mka_member_claim_token_member_id", ["member_id"], False, None)],
         ),
         (
+            "mka_member_ownership_token",
+            lambda: [
+                sa.Column("jti", sa.String(), primary_key=True),
+                sa.Column("member_id", sa.Integer(), sa.ForeignKey("mka_member.id", ondelete="CASCADE"), nullable=False),
+                sa.Column("user_id", sa.Integer(), nullable=False),
+                sa.Column("claim_epoch", sa.Integer(), nullable=False),
+                sa.Column("action", sa.String(), nullable=False),
+                _ts("issued_at"),
+                _ts("expires_at"),
+                _ts("used_at", True),
+            ],
+            [("ix_mka_member_ownership_token_member_issued", ["member_id", "issued_at"], False, None)],
+        ),
+        (
             "mka_member_import",
             lambda: [
                 _pk(),

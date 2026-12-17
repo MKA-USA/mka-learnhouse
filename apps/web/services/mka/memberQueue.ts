@@ -43,6 +43,8 @@ export type MemberRow = {
   state: MemberState
   /** On linked rows: 'provisional' (unconfirmed self-claim) or 'confirmed'. */
   link_status?: string | null
+  /** True when another account also claims this provisionally linked member: the Qaid decides the dispute first. */
+  disputed?: boolean
   claim?: MemberClaim
 }
 

@@ -511,14 +511,43 @@ async def test_contested_approve_409_when_member_confirmed_meanwhile(db, org, ad
     assert m.user_id == hid and contested.status == "superseded"
 
 
-async def test_approve_confirming_a_provisional_link_supersedes_contested_claims(db, org, admin_user):
+async def test_confirming_a_provisional_link_is_refused_while_a_contest_is_pending(db, org, admin_user):
     m = await mk_member(db, org.id, 1)
     holder, other = await mk_user(db, org.id, 126), await mk_user(db, org.id, 127)
     c = await provisional(db, org, m, holder)
     contested = await pending(db, org, m, other, reason="contested_provisional")
-    assert (await call(db, admin_user.id, "post", f"/claims/{c.id}/approve")).status_code == 200
-    await db.refresh(contested)
-    assert contested.status == "superseded"
+    cid, contested_id, mid = c.id, contested.id, m.id
+    r = await call(db, admin_user.id, "post", f"/claims/{cid}/approve")
+    assert r.status_code == 409 and "decide that claim first" in r.json()["detail"]
+    statuses = (await db.execute(select(MkaMemberClaim.status).where(MkaMemberClaim.id.in_([cid, contested_id])))).scalars().all()
+    assert statuses == ["pending", "pending"]
+    assert (await db.get(MkaMember, mid)).link_status == "provisional"
+
+
+async def test_confirming_a_provisional_link_needs_the_account_in_the_members_org(db, org, admin_user, other_org):
+    m = await mk_member(db, org.id, 1)
+    outsider = await mk_user(db, other_org.id, 140)  # signed up before its org join: still provisionally linked
+    c = await provisional(db, org, m, outsider)
+    cid, mid, outsider_id = c.id, m.id, outsider.id
+    r = await call(db, admin_user.id, "post", f"/claims/{cid}/approve")
+    assert r.status_code == 409 and "not a member" in r.json()["detail"]
+    member = await db.get(MkaMember, mid, populate_existing=True)
+    assert (member.user_id, member.link_status) == (outsider_id, "provisional")  # waits; not superseded, not hardened
+    assert (await db.get(MkaMemberClaim, cid, populate_existing=True)).status == "pending"
+
+
+async def test_a_disputed_member_is_marked_and_confirmable_once_the_contest_is_decided(db, org, admin_user):
+    m = await mk_member(db, org.id, 1)
+    holder, other = await mk_user(db, org.id, 126), await mk_user(db, org.id, 127)
+    c = await provisional(db, org, m, holder)
+    contested = await pending(db, org, m, other, reason="contested_provisional")
+    quiet = await mk_member(db, org.id, 2)
+    quiet_claim = await provisional(db, org, quiet, await mk_user(db, org.id, 128), amc="1002")
+    cid, contested_id, quiet_id = c.id, contested.id, quiet_claim.id
+    rows = (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")).json()
+    assert {r["claim"]["id"]: r.get("disputed") for r in rows} == {cid: True, contested_id: True, quiet_id: None}
+    assert (await call(db, admin_user.id, "post", f"/claims/{contested_id}/reject")).status_code == 200
+    assert (await call(db, admin_user.id, "post", f"/claims/{cid}/approve")).status_code == 200
 
 
 async def test_approve_requires_the_claimant_to_be_in_the_members_org(db, org, admin_user, other_org):
@@ -560,20 +589,16 @@ async def test_auto_confirm_after_30_days(db, org, admin_user):
 
     m = await mk_member(db, org.id, 1)
     u = await mk_user(db, org.id, 133)
-    other = await mk_user(db, org.id, 134)
     c = await provisional(db, org, m, u, days_left=-1)  # provisional_until passed yesterday
-    contested = await pending(db, org, m, other, reason="contested_provisional")
     young = await mk_member(db, org.id, 2)
     young_claim = await provisional(db, org, young, await mk_user(db, org.id, 135), days_left=5, amc="1002")
     rows = (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")).json()
     assert [r["claim"]["id"] for r in rows] == [young_claim.id]  # the stale one is no longer waiting
     await db.refresh(m)
     await db.refresh(c)
-    await db.refresh(contested)
     await db.refresh(young)
     assert (m.link_status, m.provisional_until, m.user_id) == ("confirmed", None, u.id)
     assert (c.status, c.reason, c.decided_by) == ("approved", "auto_confirmed", None)
-    assert contested.status == "superseded"
     assert young.link_status == "provisional"
     assert await q.confirm_stale_provisional(db, org.id) == 0  # idempotent
     assert [a.member_id for a in await audits(db, "auto_confirmed")] == [m.id]  # exactly one audit

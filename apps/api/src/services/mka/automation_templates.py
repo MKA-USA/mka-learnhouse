@@ -206,7 +206,7 @@ def render_reminder(
 def render_digest(
     *, addressee: str, cycle_label: str, scope_label: str, counts: dict, needs_nudge: Sequence[str],
     url: str, contact_email: Optional[str] = None, claims_waiting: int = 0, claims_url: Optional[str] = None,
-    claims_only: bool = False,
+    claims_only: bool = False, claims_overdue: int = 0, claims_flagged: int = 0,
 ) -> Rendered:
     """Weekly update for a Mohtamim / regional Qaid. Role titles only: never personal names. ``claims_waiting`` > 0
     adds the "N membership claims waiting for you" line (the Qaid approval queue, Task 6), linked to ``claims_url``
@@ -216,7 +216,14 @@ def render_digest(
     members_link = _url(claims_url) if claims_url else None
 
     def claims_blocks(n_claims: int) -> tuple[str, str]:
-        line = f"{n_claims} membership {'claim' if n_claims == 1 else 'claims'} waiting for you"
+        line = f"{n_claims} membership {'claim' if n_claims == 1 else 'claims'} waiting for you" if n_claims else ""
+        extras = []
+        if (overdue := max(0, int(claims_overdue or 0))):
+            extras.append(f"{overdue} disputed for over 14 days")
+        if (flagged := max(0, int(claims_flagged or 0))):
+            extras.append(f"{flagged} flagged as not theirs by the email owner")
+        if extras:
+            line = f"{line} ({'; '.join(extras)})" if line else "Membership claims: " + "; ".join(extras)
         if not members_link:
             return line, _p(line)
         html_line = (
@@ -256,7 +263,8 @@ def render_digest(
 
     text_blocks = [_greeting_text(who), intro, "\n".join(lines)]
     html_blocks = [_p(_greeting_text(who)), _p(intro), '<p style="margin:0 0 12px">' + "<br>".join(_esc(x) for x in lines) + "</p>"]
-    if n_claims := max(0, int(claims_waiting or 0)):
+    n_claims = max(0, int(claims_waiting or 0))
+    if n_claims or max(0, int(claims_flagged or 0)):
         text_line, html_line = claims_blocks(n_claims)
         text_blocks.append(text_line)
         html_blocks.append(html_line)

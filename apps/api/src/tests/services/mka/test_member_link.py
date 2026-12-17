@@ -95,7 +95,7 @@ async def test_link_member_confirmed_by_default_provisional_on_request(db, org):
     assert [a.reason for a in await audits(db, "linked")] == ["admin", "signup_amc (provisional)"]
 
 
-async def test_provisional_link_keeps_the_claimants_own_pending_claim_but_supersedes_others(db, org):
+async def test_provisional_link_keeps_the_claimants_own_pending_claim_and_contests_others(db, org):
     me, rival = await mk_user(db, 1), await mk_user(db, 2)
     m = await mk_member(db, org.id, 1, amc="1001")
     db.add_all([
@@ -104,8 +104,11 @@ async def test_provisional_link_keeps_the_claimants_own_pending_claim_but_supers
     ])
     await db.commit()
     assert await link_member(db, m.id, me.id, "signup_amc", None, provisional=True) is True
-    by_user = {c.user_id: c.status for c in (await db.execute(select(MkaMemberClaim))).scalars().all()}
-    assert by_user == {me.id: "pending", rival.id: "superseded"}  # my claim is the Qaid's confirm item
+    by_user = {c.user_id: (c.status, c.reason) for c in (await db.execute(select(MkaMemberClaim))).scalars().all()}
+    # my claim is the Qaid's confirm item; the rival's claim survives as a contest (security review I2)
+    assert by_user == {me.id: ("pending", "provisional_link"), rival.id: ("pending", "contested_provisional")}
+    audited = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_contested"))).scalars().all()
+    assert [(a.user_id, a.reason) for a in audited] == [(rival.id, "was last_name_mismatch")]
 
 
 async def test_unlink_clears_link_status_and_provisional_until(db, org):

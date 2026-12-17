@@ -44,7 +44,7 @@ from src.services.mka.identity_parser import parse_identity
 from src.db.mka_automation import MkaAutomationEvent, MkaAutomationSendLog, utcnow
 from src.db.mka_compliance import MkaComplianceExpected
 from src.db.mka_member import (
-    MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberClaimToken,
+    MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberClaimToken, MkaMemberOwnershipToken,
 )
 from src.db.mka_user_attributes import MkaUserAttributes
 from src.db.user_organizations import UserOrganization
@@ -231,6 +231,7 @@ async def _scrub_member(db: AsyncSession, user_id: int) -> tuple[int, int]:
                 MkaMemberClaimToken.member_id.in_(member_ids), MkaMemberClaimToken.used_at.is_(None)  # type: ignore[attr-defined]
             )
         )
+    await db.execute(delete(MkaMemberOwnershipToken).where(MkaMemberOwnershipToken.user_id == user_id))  # plain-int user ref
     claims = (await db.execute(delete(MkaMemberClaim).where(MkaMemberClaim.user_id == user_id))).rowcount or 0
     await db.execute(update(MkaMemberAudit).where(MkaMemberAudit.user_id == user_id).values(user_id=None))
     await db.execute(update(MkaMemberAudit).where(MkaMemberAudit.actor_user_id == user_id).values(actor_user_id=None))

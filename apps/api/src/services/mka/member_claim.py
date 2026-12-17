@@ -8,14 +8,25 @@ Org: a claim only matches roster rows of ONE explicit org (sign-up passes the or
 the org(s) the account already belongs to. No org at all -> ``claim_no_org`` (audited), nothing linked.
 Rate limiting fails CLOSED: if the limiter errors there is no lookup and no link (``rate_limit_unavailable``).
 
-A self-claim whose last name matches links PROVISIONALLY (decided 2026-12-16: "sign up and temporarily link, and
-once it's confirmed it becomes a hard link"): the roster row is linked at once (``link_status='provisional'``, course
-access and the profile AMC follow) and a pending claim with reason ``provisional_link`` is the Qaid's confirm item.
-The Qaid confirms or rejects it; with no decision it auto-confirms after 30 days (``member_queue``). A last-name
-mismatch links nothing and waits for the Qaid (``last_name_mismatch``). A member that is provisionally linked to
-somebody else gets a pending ``contested_provisional`` claim (matching last name only), never a link. A confirmed
-link is ``already_linked``. Verified-email automatch, a profile that already holds the AMC, a claim link, a Qaid or an
-admin link confirmed.
+Proving the roster email (decided 2026-12-17: "same email and member ID, then they verify the account creation"),
+for an active member that is unlinked or only provisionally linked (``_claim_by_amc``):
+
+* (a) the account's email is inbox-proven AND equals the roster ``sf_email`` (case-insensitive): a CONFIRMED link, no
+  Qaid step. A provisional holder is displaced (unlinked, its ``provisional_link`` claim superseded, audit
+  ``provisional_displaced``).
+* (b) inbox-proven, last name matches, the roster has a DIFFERENT ``sf_email``: a PROVISIONAL link plus an ownership
+  email to the roster address (``member_ownership``): the owner confirms or rejects it.
+* (c) the account's inbox is NOT proven: a pending claim ``email_unverified``, no link; once the user verifies, the
+  next claim attempt (the profile gate resubmits the AMC ID) re-evaluates it.
+* (d) the roster has no ``sf_email``, the account is proven and the last name matches: provisional link, the Qaid
+  confirms (decision 2026-12-16).
+* (e) last name mismatch (and not (a)): a pending ``last_name_mismatch`` claim, no link.
+* A member provisionally held by somebody else, without (a): a pending ``contested_provisional`` claim whatever the
+  last name (the Qaid judges); never a link. Only an inbox-proven account may contest (an unproven one is audited
+  only, so nobody can stall an auto-confirm with throwaway accounts).
+* A confirmed link is ``already_linked``. An account already rejected for the member (a Qaid, the roster-email owner
+  or an unlink) never links or contests again; an admin link still works.
+Verified-email automatch, a profile that already holds the AMC, a claim link, a Qaid or an admin link confirmed.
 
 Transactions: every audit/claim row for an outcome is added right before one commit at the end of ``claim_by_amc``
 (never half-written state).
@@ -26,7 +37,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 from fastapi import Request
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -35,9 +46,18 @@ from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
 from src.db.mka_user_profile import MkaUserProfile
 from src.db.user_organizations import UserOrganization
 from src.db.users import User
-from src.services.mka.member_link import audit, last_name_matches, link_member
+from src.security.org_auth import get_user_org
+from src.services.mka.member_link import (
+    audit,
+    blocked_claim,
+    last_name_matches,
+    link_member,
+    resync_groups,
+    unlink_in_transaction,
+)
 from src.services.security.mka_signup_guard import mka_client_ip, mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
+from src.services.users.users import inbox_proven
 
 logger = logging.getLogger(__name__)
 
@@ -170,8 +190,18 @@ async def _claim_by_amc(
                 .execution_options(populate_existing=True)  # the link state decides the outcome: never a stale copy
             )
         ).scalars().first()
-    user_last = (await db.execute(select(User.last_name).where(User.id == user_id))).scalar_one_or_none() or ""
+    user = (
+        await db.execute(select(User).where(User.id == user_id).execution_options(populate_existing=True))
+    ).scalars().first()
+    user_last = (user.last_name if user is not None else "") or ""
+    proven = user is not None and inbox_proven(user)
     own_row = (await db.execute(select(MkaMember.id).where(MkaMember.user_id == user_id))).first()
+    email_match = bool(proven and member is not None and _same_email(user.email, member.sf_email))  # type: ignore[union-attr]
+    if email_match and await get_user_org(user_id, member.org_id, db) is None:  # type: ignore[union-attr]
+        # Sign-up: the org join has not happened yet. No hard link for an account outside the member's org (review
+        # M7); it falls through to the provisional path, which waits for the Qaid (whose confirm checks the org).
+        email_match = False
+    send_ownership_for: Optional[int] = None
 
     if not orgs:
         await note("claim_no_org")
@@ -179,17 +209,35 @@ async def _claim_by_amc(
         await note("already_linked", member.id if member else None, "account already linked")
     elif member is None or not member.active:
         await note("unknown_amc", member.id if member else None, "inactive" if member else None)
+    elif await blocked_claim(db, int(member.id), user_id):  # type: ignore[arg-type]
+        await note("claim_blocked", member.id, "account was rejected for this member", member.org_id)
     elif member.user_id is not None:
-        if member.link_status == "provisional" and last_name_matches(user_last, member.last_name):
-            # Somebody else holds only a temporary link and this account matches too: the Qaid picks.
+        if member.link_status != "provisional":
+            await note("already_linked", member.id, "member already claimed", member.org_id)
+        elif not proven:
+            await note("email_unverified", member.id, "cannot contest a provisional link", member.org_id)
+        elif email_match:
+            if not await _displace_provisional(db, member, user_id, source, amc_id):
+                await note("already_linked", member.id, "member already claimed", member.org_id)
+        else:
+            # Somebody else holds only a temporary link: the Qaid picks, whatever this account's last name is.
             await _add_pending(
                 db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source,
                 reason="contested_provisional", amc_id=amc_id,
             )
-        else:
+    elif not proven:
+        await _add_pending(
+            db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source,
+            reason="email_unverified", amc_id=amc_id,
+        )
+    elif email_match:
+        if not await _link_confirmed_by_email(db, member, user_id, source, amc_id):
             await note("already_linked", member.id, "member already claimed", member.org_id)
     elif last_name_matches(user_last, member.last_name):
-        if not await _link_provisionally(db, member, user_id, source, amc_id):
+        if await _link_provisionally(db, member, user_id, source, amc_id):
+            if (member.sf_email or "").strip() and not _same_email(user.email, member.sf_email):  # type: ignore[union-attr]
+                send_ownership_for = int(member.id)  # type: ignore[arg-type]
+        else:
             await note("already_linked", member.id, "member already claimed", member.org_id)
     else:
         await _add_pending(
@@ -197,6 +245,82 @@ async def _claim_by_amc(
             reason="last_name_mismatch", amc_id=amc_id,
         )
     await db.commit()
+
+    if send_ownership_for is not None:  # after the commit: a mail problem never undoes the claim
+        await _send_ownership_email(db, request, send_ownership_for, user_id)
+
+
+def _same_email(a: Optional[str], b: Optional[str]) -> bool:
+    left, right = (a or "").strip().lower(), (b or "").strip().lower()
+    return bool(left) and left == right
+
+
+async def _send_ownership_email(db: AsyncSession, request: Optional[Request], member_id: int, user_id: int) -> None:
+    from src.services.mka import member_ownership  # lazy: it imports this module's neighbours
+
+    try:
+        await member_ownership.send_ownership_email(db, request, member_id, user_id)
+    except Exception:  # noqa: BLE001 - the claim already succeeded; the Qaid can still confirm
+        logger.exception("MKA ownership email failed for member %s (ignored)", member_id)
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            logger.exception("MKA ownership email rollback failed")
+
+
+async def _link_confirmed_by_email(db: AsyncSession, member: MkaMember, user_id: int, source: str, amc_id: str) -> bool:
+    """Rule (a) on an UNLINKED member: the account proved the roster email, so the link is confirmed at once. The
+    account's own pending claim (e.g. an earlier ``email_unverified`` one) is approved in the same commit."""
+    member_id, org_id = int(member.id), int(member.org_id)  # type: ignore[arg-type]
+    staged = await db.begin_nested()
+    approved = await db.execute(
+        update(MkaMemberClaim)
+        .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
+        .values(status="approved", decided_at=utcnow(), decided_by=None, reason="email_confirmed")
+    )
+    if approved.rowcount:
+        await audit(
+            db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=user_id,
+            action="claim_approved", reason="roster email proven",
+        )
+    if await link_member(db, member_id, user_id, "signup_amc", None):  # confirmed; commits
+        return True
+    await staged.rollback()
+    return False
+
+
+async def _displace_provisional(db: AsyncSession, member: MkaMember, user_id: int, source: str, amc_id: str) -> bool:
+    """Rule (a) on a member only PROVISIONALLY held by somebody else: unlink the holder (their ``provisional_link``
+    claim is superseded, ``provisional_displaced`` audited) and link the email-proven account, confirmed, in ONE
+    commit. False (nothing changed) when the member changed under us."""
+    member_id, org_id, holder = int(member.id), int(member.org_id), member.user_id  # type: ignore[arg-type]
+    staged = await db.begin_nested()
+    now = utcnow()
+    await db.execute(
+        update(MkaMemberClaim)
+        .where(
+            MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == holder,
+            MkaMemberClaim.status == "pending", MkaMemberClaim.reason == "provisional_link",
+        )
+        .values(status="superseded", decided_at=now, decided_by=None)
+    )
+    if await unlink_in_transaction(db, member_id, None) != "unlinked":
+        await staged.rollback()
+        return False
+    await db.execute(
+        update(MkaMemberClaim)
+        .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
+        .values(status="approved", decided_at=now, decided_by=None, reason="email_confirmed")
+    )
+    await audit(
+        db, org_id=org_id, actor_user_id=user_id, member_id=member_id, user_id=holder,
+        action="provisional_displaced", reason=f"replaced by account {user_id} that proved the roster email",
+    )
+    if await link_member(db, member_id, user_id, "signup_amc", None):  # confirmed; commits the whole swap
+        await resync_groups(db, holder)
+        return True
+    await staged.rollback()  # the holder keeps the member
+    return False
 
 
 async def _link_provisionally(db: AsyncSession, member: MkaMember, user_id: int, source: str, amc_id: str) -> bool:
@@ -228,7 +352,7 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
        If that account's profile holds a DIFFERENT AMC ID, never auto-link: pending claim instead.
     Accounts that already hold a roster row are skipped. Returns counts; ``pending`` counts newly created claims.
     """
-    counts = {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0}
+    counts = {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0, "displaced_provisional": 0}
 
     members = [
         (m.id, m.amc_id, m.last_name, (m.sf_email or "").strip().lower())
@@ -238,7 +362,18 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
             )
         ).scalars().all()
     ]
-    if not members:
+    provisional_rows = [
+        (m.id, m.amc_id, m.user_id, (m.sf_email or "").strip().lower())
+        for m in (
+            await db.execute(
+                select(MkaMember).where(
+                    MkaMember.org_id == org_id, MkaMember.active.is_(True), MkaMember.link_status == "provisional",  # type: ignore[attr-defined]
+                    MkaMember.user_id.is_not(None), MkaMember.sf_email.is_not(None),  # type: ignore[union-attr,attr-defined]
+                )
+            )
+        ).scalars().all()
+    ]
+    if not members and not provisional_rows:
         return counts
 
     email_share = dict(
@@ -326,6 +461,23 @@ async def automatch(db: AsyncSession, org_id: int) -> dict:
             continue
         if await link_member(db, member_id, uid, "import_match", None):
             counts["linked_by_email"] += 1
+            taken_users.add(uid)
+
+    # A roster email that matches a VERIFIED account other than the provisional holder is rule (a) of the self-claim:
+    # the holder is displaced and the proven account is linked, confirmed (audited ``provisional_displaced``).
+    for member_id, amc_id, holder, email in provisional_rows:
+        candidates = users_by_email.get(email, []) if email else []
+        if len(candidates) != 1 or email_share.get(email, 0) > 1:
+            continue
+        uid = candidates[0]
+        if uid == holder or uid in taken_users or uid in unverified or await blocked_claim(db, member_id, uid):
+            continue
+        stored = profile_amc.get(uid)
+        if stored and stored != amc_id:
+            continue
+        member = await db.get(MkaMember, member_id, populate_existing=True)
+        if member is not None and await _displace_provisional(db, member, uid, "import_match", amc_id or ""):
+            counts["displaced_provisional"] += 1
             taken_users.add(uid)
 
     await db.commit()

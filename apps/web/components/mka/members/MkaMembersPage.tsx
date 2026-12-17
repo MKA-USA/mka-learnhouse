@@ -128,14 +128,15 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
 }
 
 /** What a waiting claim means, in the Qaid's words. Only the fields the server sent are rendered. */
-function claimNote(claim: NonNullable<MemberRow['claim']>): string {
+function claimNote(claim: NonNullable<MemberRow['claim']>, disputed = false): string {
   if (claim.reason === 'provisional_link') {
+    if (disputed) return 'Disputed: another account also claims this member. Decide that claim first.'
     return claim.auto_confirms_at
       ? `Linked, unconfirmed: auto-confirms ${formatDay(claim.auto_confirms_at)}`
       : 'Linked, unconfirmed'
   }
   if (claim.reason === 'contested_provisional') {
-    return 'Another account is linked provisionally to this member. Approving this claim replaces it.'
+    return 'Disputed: another account is linked provisionally to this member. Approving this claim replaces it.'
   }
   return claim.last_name_matches ? 'Last name matches' : 'Last name differs'
 }
@@ -154,7 +155,7 @@ function MemberCell({ row }: { row: MemberRow }) {
           {row.claim.account_email ? ` (${row.claim.account_email})` : ''}
         </p>
       ) : null}
-      {row.claim ? <p className="mt-0.5 text-xs text-gray-500">{claimNote(row.claim)}</p> : null}
+      {row.claim ? <p className="mt-0.5 text-xs text-gray-500">{claimNote(row.claim, row.disputed)}</p> : null}
     </div>
   )
 }

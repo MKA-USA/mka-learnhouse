@@ -33,6 +33,7 @@ CLAIM_METHODS = ("import_match", "signup_amc", "claim_link", "qaid_approved", "a
 CLAIM_STATUSES = ("pending", "approved", "rejected", "superseded", "expired")
 CLAIM_SOURCES = ("signup_amc", "profile_gate", "import_match")
 LINK_STATUSES = ("provisional", "confirmed")
+OWNERSHIP_ACTIONS = ("confirm", "reject")
 PROVISIONAL_DAYS = 30
 
 _JSON = JSON().with_variant(JSONB(), "postgresql")
@@ -129,6 +130,24 @@ class MkaMemberClaimToken(SQLModel, table=True):
     expires_at: datetime = Field(sa_column=Column(DateTime, nullable=False))
     used_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
     used_by: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+
+
+class MkaMemberOwnershipToken(SQLModel, table=True):
+    """Single-use token mailed to a roster email so its owner can confirm or reject a provisional link (bound to
+    member, account and ``claim_epoch``; ``action`` is ``confirm`` or ``reject``). ``user_id`` is a plain integer
+    (no FK) like the other history columns."""
+
+    __tablename__ = "mka_member_ownership_token"
+    __table_args__ = (Index("ix_mka_member_ownership_token_member_issued", "member_id", "issued_at"),)
+
+    jti: str = Field(sa_column=Column(String, primary_key=True))
+    member_id: int = Field(sa_column=Column(Integer, ForeignKey("mka_member.id", ondelete="CASCADE"), nullable=False))
+    user_id: int = Field(sa_column=Column(Integer, nullable=False))
+    claim_epoch: int = Field(sa_column=Column(Integer, nullable=False))
+    action: str = Field(sa_column=Column(String, nullable=False))  # OWNERSHIP_ACTIONS
+    issued_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
+    expires_at: datetime = Field(sa_column=Column(DateTime, nullable=False))
+    used_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
 
 
 class MkaMemberImport(SQLModel, table=True):

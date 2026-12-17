@@ -5,7 +5,9 @@
   weaker tokens get 403. Sessions pass ``org_id`` or ``org_slug``; tokens pass ``org_slug``.
 * ``POST /{member_id}/claim-link``: mint a claim link. Org admin / superadmin or a Qaid whose majlis/region scope
   covers the member (maintainers, department Mohtamims, members and tokens get 403, as does an unknown member).
-* ``POST /claim/redeem``: any signed-in account. ALWAYS answers ``{"status": "submitted"}`` whatever the outcome.
+* The roster-email owner's confirm / reject endpoints are public (the token proves the inbox) and live in
+  ``mka_ownership.py``, mounted without this router's authentication dependency.
+* ``POST /claim/redeem``: any signed-in account (API tokens get 403). ALWAYS answers ``{"status": "submitted"}`` whatever the outcome.
 * ``GET ""`` (``org_slug``, ``state``), ``POST /claims/{id}/approve|reject``: the Qaid queue. Scope is
   ``scope_manages_member`` (admins, superadmins, majlis/region Qaideen); everybody else gets 403. Row identity follows
   the report tiers (``member_identity``). Approve/reject lock the member row first (a deadlock answers 409); approve
@@ -40,13 +42,14 @@ from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
 from src.db.users import User
 from src.routers.mka_attributes import _resolve_admin, _target_user
+from src.db.users import APITokenUser, BackofficeAPITokenUser
 from src.security.auth import get_authenticated_user
 from src.services.email.utils import get_org_signup_base_url
 from src.services.mka import member_claim_token as claim_token
 from src.services.mka import member_queue as queue
 from src.services.mka import member_reports as reports
 from src.services.mka import members_import as imp
-from src.services.mka.member_link import audit, link_member, unlink_in_transaction, unlink_member
+from src.services.mka.member_link import audit, link_member, resync_groups, unlink_in_transaction, unlink_member
 from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
@@ -126,6 +129,8 @@ async def api_redeem_claim_link(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):  # a token id is not a user id
+        raise HTTPException(status_code=403, detail="A user session is required")
     user_id = getattr(current_user, "id", None)
     if user_id and claim_token.rate_state(int(user_id), mka_client_ip(request)) == "ok":
         try:
@@ -281,6 +286,12 @@ async def _approve(db_session: AsyncSession, claim: MkaMemberClaim, member_id: i
     # A provisional link: the Qaid confirms it (hard link). A claim whose link is gone or belongs to somebody else is stale.
     if claim.reason == queue.PROVISIONAL:
         if member.user_id == claimant and member.link_status == "provisional":
+            if not await _claimant_in_org(db_session, claimant, org_id):  # security review M7: no hard link outside the org
+                await db_session.rollback()
+                raise HTTPException(status_code=409, detail="That account is not a member of this organization")
+            if await queue.has_contest(db_session, member_id):  # security review I1: decide the dispute first
+                await db_session.rollback()
+                raise HTTPException(status_code=409, detail="Another account also claims this member; decide that claim first")
             if await queue.confirm_provisional(
                 db_session, claim_id=claim_id, member_id=member_id, org_id=org_id, claimant=claimant, actor=actor
             ):
@@ -366,6 +377,7 @@ async def _approve_contested(
             await staged.rollback()
             raise HTTPException(status_code=409, detail="This member's link changed; try again")
     if await link_member(db_session, member_id, claimant, "qaid_approved", actor):  # commits the whole swap
+        await resync_groups(db_session, holder)  # the displaced holder loses the member's course groups
         return {"status": "approved"}
     await staged.rollback()  # the unlink and approval are discarded together: the holder keeps the member
     await _supersede(
@@ -411,6 +423,7 @@ async def _reject(db_session: AsyncSession, claim: MkaMemberClaim, member_id: in
             await staged.rollback()
             raise HTTPException(status_code=409, detail="This member's link changed; try again")
         await db_session.commit()
+        await resync_groups(db_session, claimant)  # the rejected account loses the member's course groups
         return {"status": "rejected"}
 
     if not await _decide(db_session, claim_id, "rejected", actor):
@@ -508,7 +521,7 @@ async def api_member_report(
     response.headers["Cache-Control"] = "private, no-store"
     scope = await resolve_scope(request, current_user, None, org_slug, db_session)
     _link, course = await reports.resolve_report_course(db_session, scope, course_uuid)  # 403 / 404
-    await queue.confirm_stale_provisional(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting
+    await queue.confirm_stale_provisional_safely(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting (a lock conflict skips it)
     return await reports.member_report(db_session, scope, course)
 
 

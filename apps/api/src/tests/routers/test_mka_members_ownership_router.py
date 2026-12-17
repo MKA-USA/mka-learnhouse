@@ -1,0 +1,243 @@
+"""MKA fork: the roster-email ownership email and its public confirm / reject endpoints (security wave E2, M2, M7)."""
+
+import re
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from src.core.events.database import get_db_session
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberOwnershipToken, utcnow
+from src.db.organization_config import OrganizationConfig
+from src.db.users import AnonymousUser, APITokenUser, BackofficeAPITokenUser
+from src.security.api_token_utils import require_authenticated_user_or_api_token
+from src.security.auth import get_authenticated_user, get_current_user
+from src.services.mka import member_ownership as own
+from src.services.mka import member_queue as queue
+from src.services.mka.member_claim import claim_by_amc
+from src.services.mka.member_link import link_member
+from src.tests.services.mka.test_member_claim import fake_rate_limit, mk_member, mk_user, request  # noqa: F401
+
+DELIVER = "src.services.mka.member_ownership.email_pipeline.deliver_message"
+SYNC = "src.services.mka.member_link.sync_member_groups_after_save"
+BASE = "/api/v1/mka/members/ownership"
+
+
+@pytest.fixture(autouse=True)
+async def _setup(db, org, monkeypatch):
+    monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", "test-secret-not-real")
+    monkeypatch.delenv("MKA_AUTOMATION_TEST_RECIPIENT", raising=False)
+    db.add(OrganizationConfig(org_id=org.id, config={"config_version": "2.0"},
+                              creation_date=str(datetime.now()), update_date=str(datetime.now())))
+    await db.commit()
+    with patch(SYNC, new=AsyncMock()), patch("src.services.mka.member_ownership.check_rate_limit", return_value=(True, 1, 60)):
+        yield
+
+
+def client(db, user=None):
+    from src.router import v1_router
+
+    app = FastAPI()
+    app.include_router(v1_router)
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: user or AnonymousUser()
+    app.dependency_overrides[get_authenticated_user] = lambda: user or AnonymousUser()
+    app.dependency_overrides[require_authenticated_user_or_api_token] = lambda: user or AnonymousUser()
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+class Mailbox:
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    def __call__(self, **message):
+        self.sent.append(message)
+
+    def tokens(self, which=-1) -> dict:
+        body = self.sent[which]["body"]
+        return {m.group(1): m.group(2) for m in re.finditer(r"action=(confirm|reject)&amp;token=([^\"&]+)", body)}
+
+
+async def provisional_with_email(db, org, n=1, sf_email="parent@test.invalid"):
+    """An account that claimed a member whose roster email differs: provisional link + one ownership email."""
+    u = await mk_user(db, org, n, last="Khan", email=f"me{n}@test.invalid")
+    m = await mk_member(db, org.id, n, f"10{n:02d}", last="Khan", email=sf_email)
+    box = Mailbox()
+    with patch(DELIVER, side_effect=box):
+        await claim_by_amc(db, request(), u, f"10{n:02d}", "profile_gate")
+    return u, await db.get(MkaMember, m.id, populate_existing=True), box
+
+
+# --- the email ------------------------------------------------------------------------------------------------------
+
+
+async def test_the_email_goes_to_the_roster_address_without_pii(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    (msg,) = box.sent
+    assert msg["to"] == "parent@test.invalid"
+    assert msg["subject"] == "An Ilm account was linked to your MKA membership"
+    html, text = msg["body"], msg["text"]
+    assert "Hello F," in html and "An Ilm account was linked to your MKA membership." in html
+    assert "Yes, this is me" in html and "This wasn&#x27;t me" in html or "This wasn't me" in html
+    for secret in ("1001", "me1@test.invalid", "parent@test.invalid", "Khan"):  # no AMC ID, account email or last name
+        assert secret not in html and secret not in text, secret
+    assert set(box.tokens()) == {"confirm", "reject"}
+    assert "/mka/ownership?action=confirm&token=" in text
+
+
+async def test_at_most_one_email_per_member_per_24_hours(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    with patch(DELIVER, side_effect=box):
+        assert await own.send_ownership_email(db, request(), m.id, u.id) is False
+    assert len(box.sent) == 1
+    # the limit lapses after a day
+    for t in (await db.execute(select(MkaMemberOwnershipToken))).scalars().all():
+        t.issued_at = utcnow() - timedelta(hours=25)
+    await db.commit()
+    with patch(DELIVER, side_effect=box):
+        assert await own.send_ownership_email(db, request(), m.id, u.id) is True
+    assert len(box.sent) == 2
+
+
+async def test_no_email_without_the_secret_or_when_the_send_fails(db, org, monkeypatch):
+    monkeypatch.delenv("MKA_MEMBER_CLAIM_SECRET")
+    u, m, box = await provisional_with_email(db, org)
+    assert box.sent == []
+    assert (await db.get(MkaMember, m.id, populate_existing=True)).link_status == "provisional"  # the link still stands
+    monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", "test-secret-not-real")
+    with patch(DELIVER, side_effect=RuntimeError("smtp down")):
+        assert await own.send_ownership_email(db, request(), m.id, u.id) is False
+    assert (await db.execute(select(MkaMemberOwnershipToken))).scalars().all() == []  # a retry is not blocked
+
+
+async def test_test_recipient_redirect_applies(db, org, monkeypatch):
+    monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", "qa@test.invalid")
+    _u, _m, box = await provisional_with_email(db, org)
+    assert box.sent[0]["to"] == "qa@test.invalid" and box.sent[0]["subject"].startswith("[TEST -> parent@test.invalid]")
+
+
+# --- confirm / reject -----------------------------------------------------------------------------------------------
+
+
+async def test_get_never_changes_anything(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    token = box.tokens()["confirm"]
+    async with client(db) as c:
+        r = await c.get(f"{BASE}/confirm", params={"token": token})
+        assert r.status_code == 200 and r.json() == {"status": "ready", "action": "confirm"}
+        assert (await c.get(f"{BASE}/reject", params={"token": token})).status_code == 400  # wrong action for the token
+    m = await db.get(MkaMember, m.id, populate_existing=True)
+    assert (m.user_id, m.link_status) == (u.id, "provisional")
+    assert all(t.used_at is None for t in (await db.execute(select(MkaMemberOwnershipToken))).scalars().all())
+
+
+async def test_confirm_makes_the_link_confirmed_and_approves_the_claim(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    token, mid, uid = box.tokens()["confirm"], m.id, u.id
+    async with client(db) as c:
+        r = await c.post(f"{BASE}/confirm", json={"token": token})
+        assert r.status_code == 200 and r.json() == {"status": "confirmed"}
+        replay = await c.post(f"{BASE}/confirm", params={"token": token})
+        assert replay.status_code == 400  # single use
+        assert (await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})).status_code == 400  # the pair is burned
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status, m.provisional_until) == (uid, "confirmed", None)
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid))).scalars().one()
+    assert (claim.status, claim.reason) == ("approved", "email_confirmed")
+    actions = [a.action for a in (await db.execute(select(MkaMemberAudit))).scalars().all()]
+    assert "ownership_confirmed" in actions
+
+
+async def test_confirm_closes_rival_claims(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    rival = await mk_user(db, org, 9, last="Khan")
+    await claim_by_amc(db, request(), rival, "1001", "profile_gate")  # a contest
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})).status_code == 200
+    contest = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.user_id == rival.id))).scalars().one()
+    assert contest.status == "superseded"
+
+
+async def test_reject_unlinks_blocks_and_flags(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid, org_id = m.id, u.id, org.id
+    async with client(db) as c:
+        r = await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})
+        assert r.status_code == 200 and r.json() == {"status": "rejected"}
+        assert (await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})).status_code == 400
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (None, None) and m.claim_epoch == 1
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid))).scalars().one()
+    assert (claim.user_id, claim.status, claim.reason) == (uid, "rejected", "owner_rejected")
+    # the account cannot claim it again; an admin can still link it
+    from src.db.users import User
+
+    await claim_by_amc(db, request(), await db.get(User, uid), "1001", "profile_gate")
+    assert (await db.get(MkaMember, mid, populate_existing=True)).user_id is None
+    # the majlis Qaid sees it in the digest as flagged
+    assert [x.id for x in await queue.flagged_members(db, org_id)] == [mid]
+    assert await link_member(db, mid, uid, "admin", 99)
+    assert await queue.flagged_members(db, org_id) == []
+
+
+async def test_a_token_for_an_old_epoch_is_dead(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    old = box.tokens()["confirm"]
+    mid, uid = m.id, u.id
+    m.claim_epoch = 5  # e.g. an unlink and relink since
+    db.add(m)
+    await db.commit()
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/confirm", json={"token": old})).status_code == 400
+        assert (await c.get(f"{BASE}/confirm", params={"token": old})).status_code == 400
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "provisional"
+
+
+async def test_a_token_for_a_member_now_held_by_someone_else_is_dead(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    token, mid = box.tokens()["confirm"], m.id
+    from src.services.mka.member_link import unlink_member
+
+    await unlink_member(db, mid, None)  # epoch bumps: dead token
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/confirm", json={"token": token})).status_code == 400
+
+
+async def test_expired_tampered_and_garbage_tokens_are_invalid(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    token = box.tokens()["confirm"]
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/confirm", json={"token": token + "x"})).status_code == 400
+        assert (await c.post(f"{BASE}/confirm", json={"token": "nonsense"})).status_code == 400
+        assert (await c.post(f"{BASE}/confirm", json={})).status_code == 400
+        assert (await c.post(f"{BASE}/bogus", json={"token": token})).status_code == 404
+        for t in (await db.execute(select(MkaMemberOwnershipToken))).scalars().all():
+            t.expires_at = utcnow() - timedelta(minutes=1)
+        await db.commit()
+        assert (await c.post(f"{BASE}/confirm", json={"token": token})).status_code == 400
+
+
+async def test_api_token_callers_get_403(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    token = box.tokens()["confirm"]
+    for caller in (APITokenUser(id=1, org_id=org.id), BackofficeAPITokenUser(id=1)):
+        async with client(db, caller) as c:
+            assert (await c.post(f"{BASE}/confirm", json={"token": token})).status_code == 403
+            assert (await c.get(f"{BASE}/confirm", params={"token": token})).status_code == 403
+            assert (await c.post("/api/v1/mka/members/claim/redeem", json={"token": "x"})).status_code == 403
+    assert (await db.get(MkaMember, m.id, populate_existing=True)).link_status == "provisional"
+
+
+async def test_confirm_needs_the_account_in_the_members_org(db, org):
+    from src.db.user_organizations import UserOrganization
+
+    u, m, box = await provisional_with_email(db, org)
+    token, mid = box.tokens()["confirm"], m.id
+    await db.delete((await db.execute(select(UserOrganization).where(UserOrganization.user_id == u.id))).scalars().one())
+    await db.commit()
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/confirm", json={"token": token})).status_code == 400
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "provisional"

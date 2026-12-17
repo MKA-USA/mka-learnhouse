@@ -29,6 +29,9 @@ from src.services.users.mka_profile import region_for, sync_member_groups_after_
 
 logger = logging.getLogger(__name__)
 
+PROVISIONAL_REASON = "provisional_link"  # claim reason: the member is linked provisionally to the claimant
+CONTESTED_REASON = "contested_provisional"  # claim reason: the member is provisionally linked to somebody else
+
 # Roster stores Salesforce's "khuddam"; the profile enum is khadim | tifl.
 _TANZEEM_TO_PROFILE = {"khuddam": "khadim", "khadim": "khadim"}
 
@@ -132,7 +135,8 @@ async def link_member(
     transaction is rolled back (member stays unlinked) and the error is re-raised.
 
     ``provisional=True`` records a temporary link (``link_status='provisional'``, ``provisional_until`` = now + 30
-    days) and does NOT supersede the claimant's own pending claim (that claim is the Qaid's confirm item)."""
+    days) and does NOT supersede the claimant's own pending claim (that claim is the Qaid's confirm item). It does
+    not supersede other accounts' pending claims either: each becomes ``contested_provisional`` (security review I2)."""
     now = utcnow()
     link_status = "provisional" if provisional else "confirmed"
     until = now + timedelta(days=PROVISIONAL_DAYS) if provisional else None
@@ -171,9 +175,19 @@ async def link_member(
             )
         ).scalars().all()
         for claim in pending:
-            claim.status = "superseded"
-            claim.decided_at = now
-            claim.decided_by = actor_user_id
+            if provisional:
+                # A temporary link must never wipe another account's claim: it becomes a contest the Qaid judges
+                # (the original reason is kept in the audit trail).
+                if claim.reason != CONTESTED_REASON:
+                    await audit(
+                        db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=claim.user_id,
+                        action="claim_contested", reason=f"was {claim.reason}",
+                    )
+                    claim.reason = CONTESTED_REASON
+            else:
+                claim.status = "superseded"
+                claim.decided_at = now
+                claim.decided_by = actor_user_id
             db.add(claim)
         await audit(
             db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=user_id,
@@ -189,7 +203,7 @@ async def link_member(
     return True
 
 
-async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id: int) -> str:
+async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id: Optional[int]) -> str:
     """The unlink writes of :func:`unlink_member` WITHOUT committing (so a caller can unlink and relink atomically).
 
     Returns ``"unlinked"`` (the caller commits), ``"none"`` (nothing was linked, nothing written) or ``"lost"``
@@ -220,6 +234,7 @@ async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id:
         profile.updated_at = str(datetime.now())
         db.add(profile)
         reason = "amc cleared on unlink"
+    await _remember_unlink(db, org_id, member_id, previous_user, actor_user_id)
     await audit(
         db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user,
         action="unlinked", reason=reason,
@@ -227,11 +242,57 @@ async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id:
     return "unlinked"
 
 
-async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) -> None:
+async def _remember_unlink(db: AsyncSession, org_id: int, member_id: int, user_id: int, actor_user_id: Optional[int]) -> None:
+    """An unlink must stick (security review I3): record a REJECTED claim for (member, previous holder) so no
+    self-claim can re-link them. A claim that is already rejected or superseded keeps its own reason; a pending or
+    approved one becomes ``rejected`` / ``unlinked``. An admin re-link (``link_member`` via the admin endpoint) is
+    not blocked by this row. No commit."""
+    now = utcnow()
+    existing = (
+        await db.execute(
+            select(MkaMemberClaim).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id)
+        )
+    ).scalars().first()
+    if existing is None:
+        db.add(
+            MkaMemberClaim(
+                org_id=org_id, member_id=member_id, user_id=user_id, source="profile_gate", status="rejected",
+                reason="unlinked", decided_by=actor_user_id, decided_at=now,
+            )
+        )
+        return
+    if existing.status in ("rejected", "superseded"):
+        return
+    existing.status, existing.reason = "rejected", "unlinked"
+    existing.decided_by, existing.decided_at = actor_user_id, now
+    db.add(existing)
+
+
+async def blocked_claim(db: AsyncSession, member_id: int, user_id: int) -> bool:
+    """True when this account was already rejected for this member (a Qaid said no, an owner said "not me", or an
+    unlink): self-claims must not link or contest again."""
+    return (
+        await db.execute(
+            select(MkaMemberClaim.id).where(
+                MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "rejected"
+            )
+        )
+    ).first() is not None
+
+
+async def resync_groups(db: AsyncSession, user_id: Optional[int]) -> None:
+    """Course/Majlis groups follow the profile; call after a commit that unlinked an account (never raises)."""
+    if user_id:
+        await sync_member_groups_after_save(db, user_id)
+
+
+async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: Optional[int]) -> None:
     """Clear the link (and ``link_status`` / ``provisional_until``), bump ``claim_epoch`` (outstanding claim links
     die), clear the profile's roster-written AMC ID and audit, in one transaction (commits)."""
+    previous = (await db.execute(select(MkaMember.user_id).where(MkaMember.id == member_id))).scalar_one_or_none()
     outcome = await unlink_in_transaction(db, member_id, actor_user_id)
     if outcome == "unlinked":
         await db.commit()
+        await resync_groups(db, previous)
     elif outcome == "lost":
         await db.rollback()

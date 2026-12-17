@@ -2092,3 +2092,22 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 @@ in onSubmit, the `res.status == 200` branch, right after `setMessage(data)`
 +          if (values.mka_profile?.amc_id?.trim()) toast.success(MKA_CLAIM_NEUTRAL_COPY) // MKA fork
 ```
+
+### MKA roster-email ownership router (hook H9)
+
+- **Date**: 2026-12-17
+- **File**: `apps/api/src/router.py` (upstream-owned)
+- **Reason**: the roster-email owner confirms or rejects a provisional link from the email (`GET`/`POST /mka/members/ownership/{confirm|reject}`). These endpoints must be public (the emailed token proves the inbox), but the `/mka/members` include above requires authentication for every route, and a router's dependencies cannot be relaxed per route. A second fork-only router (`apps/api/src/routers/mka_ownership.py`) is mounted WITHOUT the auth dependency. All logic is fork-only (`services/mka/member_ownership.py`, `db/mka_member.py` `MkaMemberOwnershipToken`, migration `mka_20261216_member_roster` edited in place, tests). No extension point exists for adding a router.
+- **Auth**: none at router level; each handler rejects `APITokenUser` / `BackofficeAPITokenUser` with 403, rate limits per IP (fails closed), and answers 400 for any invalid, used, expired or stale token. GET never mutates.
+- **Re-apply after pulling upstream**: `grep -n "mka_ownership" apps/api/src/router.py` (1 import line + the include block); run `cd apps/api && uv run --no-sync --with greenlet pytest src/tests/routers/test_mka_members_ownership_router.py -q`.
+
+`apps/api/src/router.py` (import + mount, right after the mka_members include):
+```diff
++from src.routers import mka_ownership as mka_ownership_router_module  # MKA fork
+@@ after the mka_members include_router block
++v1_router.include_router(  # MKA fork: roster-email ownership confirm / reject; deliberately unauthenticated (the emailed token is the proof)
++    mka_ownership_router_module.router,
++    prefix="/mka/members/ownership",
++    tags=["mka-members"],
++)
+```

@@ -119,15 +119,15 @@ async def test_contested_provisional_creates_pending_no_link(db, org):
     assert (by_user[other.id].reason, by_user[other.id].status) == ("contested_provisional", "pending")
 
 
-async def test_provisional_holder_with_other_last_name_is_not_contested(db, org):
+async def test_provisional_holder_is_contested_whatever_the_last_name(db, org):
     holder = await mk_user(db, org, 1, last="Khan")
     stranger = await mk_user(db, org, 2, last="Rana")
     m = await mk_member(db, org.id, 1, "1001", last="Khan")
     await claim_by_amc(db, request(), holder, "1001", "signup_amc")
     await claim_by_amc(db, request(), stranger, "1001", "signup_amc")
-    assert {c.user_id for c in await claims(db)} == {holder.id}  # no claim, no hint
-    assert "already_linked" in await audit_actions(db)
-    assert (await fresh(db, MkaMember, m.id)).user_id == holder.id
+    by_user = {c.user_id: c for c in await claims(db)}
+    assert (by_user[stranger.id].status, by_user[stranger.id].reason) == ("pending", "contested_provisional")
+    assert (await fresh(db, MkaMember, m.id)).user_id == holder.id  # the Qaid judges; no link meanwhile
 
 
 async def test_confirmed_link_is_already_linked_even_for_matching_name(db, org):
@@ -266,9 +266,9 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     contested_user = await mk_user(db, org, 7)
     linked = await put_me(db, match, "1001")  # a matching self-claim links provisionally: same response
     contested = await put_me(db, contested_user, "1001")  # provisionally held by somebody else: same response
-    # amc_id is the profile's own field: the roster writes it onto the provisionally linked account
+    # the FULL response is identical whatever the outcome: a link must not leak through amc_id / majlis / region / tanzeem
     for out in (linked, contested):
-        assert {k: v for k, v in out.items() if k != "amc_id"} == {k: v for k, v in expected.items() if k != "amc_id"}
+        assert out == expected
     assert "claim" not in await r.api_put_me(
         body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db
     )
@@ -286,7 +286,7 @@ async def test_google_signup_claims_via_profile_put(db, org):
 
 
 async def _signup_user(db) -> User:
-    u = User(username="su", first_name="S", last_name="Khan", email="su@test.invalid", password="x",
+    u = User(username="su", first_name="S", last_name="Khan", email="su@test.invalid", password="x", email_verified=True,
              user_uuid="user_su", creation_date=str(datetime.now()), update_date=str(datetime.now()))
     db.add(u)
     await db.commit()
@@ -368,7 +368,7 @@ async def test_automatch_by_amc_requires_name(db, org):
     m1 = await mk_member(db, org.id, 1, "1001", last="Khan")
     m2 = await mk_member(db, org.id, 2, "1002", last="Khan")
     counts = await automatch(db, org.id)
-    assert counts == {"linked_by_amc": 1, "linked_by_email": 0, "pending": 1, "skipped_shared_email": 0}
+    assert counts == {"linked_by_amc": 1, "linked_by_email": 0, "pending": 1, "skipped_shared_email": 0, "displaced_provisional": 0}
     assert (await fresh(db, MkaMember, m1.id)).claim_method == "import_match"
     assert (await fresh(db, MkaMember, m2.id)).user_id is None
     (c,) = await claims(db)
@@ -445,7 +445,7 @@ async def test_automatch_skips_accounts_already_linked(db, org):
     db.add(first)
     await db.commit()
     await mk_member(db, org.id, 2, "1002", email="x@example.invalid")
-    assert await automatch(db, org.id) == {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0}
+    assert await automatch(db, org.id) == {"linked_by_amc": 0, "linked_by_email": 0, "pending": 0, "skipped_shared_email": 0, "displaced_provisional": 0}
 
 
 async def test_run_import_apply_fills_automatch(db, org):
