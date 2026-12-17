@@ -17,7 +17,7 @@ from sqlalchemy import delete, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.mka_member import MkaMemberAudit, MkaMemberClaim, MkaMemberImport, MkaMemberViewAudit, utcnow
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberImport, MkaMemberViewAudit, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,16 @@ async def _purge_table(db: AsyncSession, model, cutoff: datetime, *, dry_run: bo
     return total
 
 
+async def count_office_linked(db: AsyncSession) -> int:
+    """Roster members currently linked to an OFFICE account (a count only; never unlinks, never names anyone).
+    Membership belongs on the personal account, so a non-zero count is a list of links a Qaid must move by hand."""
+    from src.services.mka.member_office import office_user_ids  # lazy
+
+    linked = [u for u in (await db.execute(select(MkaMember.user_id).where(MkaMember.user_id.is_not(None)))).scalars().all()]  # type: ignore[union-attr]
+    office = await office_user_ids(db, linked)
+    return sum(1 for u in linked if u in office)
+
+
 async def purge_expired(
     db: AsyncSession, *, dry_run: bool = False, now: Optional[datetime] = None, batch_size: int = BATCH_SIZE
 ) -> dict:
@@ -78,11 +88,14 @@ async def purge_expired(
         "imports": await _purge_table(db, MkaMemberImport, cutoff, dry_run=dry_run, batch_size=batch_size),
         "view_audit": await _purge_table(db, MkaMemberViewAudit, cutoff, dry_run=dry_run, batch_size=batch_size),
     }
+    office_linked = await count_office_linked(db)  # report only: never auto-unlinked
+    if office_linked:
+        logger.warning("MKA roster: %s member(s) are linked to an office account; move them to the personal account", office_linked)
     logger.info(
         "MKA member audit retention dry_run=%s days=%s audit=%s imports=%s view_audit=%s",
         dry_run, retention_days(), counts["audit"], counts["imports"], counts["view_audit"],
     )
-    return {"dry_run": dry_run, "retention_days": retention_days(), **counts}
+    return {"dry_run": dry_run, "retention_days": retention_days(), **counts, "office_linked_members": office_linked}
 
 
-__all__ = ["AUDIT_RETENTION_DAYS", "MIN_RETENTION_DAYS", "retention_days", "purge_expired"]
+__all__ = ["AUDIT_RETENTION_DAYS", "MIN_RETENTION_DAYS", "retention_days", "purge_expired", "count_office_linked"]

@@ -51,6 +51,12 @@ from src.services.mka import member_reports as reports
 from src.services.mka import member_view_audit as view_audit
 from src.services.mka import members_import as imp
 from src.services.mka.member_link import audit, link_member, resync_groups, unlink_in_transaction, unlink_member
+from src.services.mka.member_office import (
+    OFFICE_ACCOUNT_CONFLICT,
+    OFFICE_ACCOUNT_REASON,
+    OfficeAccountError,
+    is_office_account,
+)
 from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
@@ -160,10 +166,14 @@ async def api_redeem_claim_link(
     if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):  # a token id is not a user id
         raise HTTPException(status_code=403, detail="A user session is required")
     user_id = getattr(current_user, "id", None)
+    office = False
     if user_id and claim_token.rate_state(int(user_id), mka_client_ip(request)) == "ok":
         try:
             user = await db_session.get(User, int(user_id))
             if user is not None:
+                # An office account never holds a membership: ``redeem`` refuses it WITHOUT using up the token, and the
+                # answer is the same whatever the token (no oracle on the roster).
+                office = await is_office_account(db_session, int(user_id))
                 await claim_token.redeem(db_session, body.token, user, request)
         except Exception:  # noqa: BLE001 - the caller sees the same neutral answer whatever happens
             logger.exception("MKA claim link redeem failed for user %s (ignored)", user_id)
@@ -171,7 +181,7 @@ async def api_redeem_claim_link(
                 await db_session.rollback()
             except Exception:  # noqa: BLE001
                 logger.exception("MKA claim link rollback failed")
-    return {"status": "submitted"}
+    return {"status": OFFICE_ACCOUNT_REASON if office else "submitted"}
 
 
 # --- Qaid queue ---------------------------------------------------------------------------------------------------
@@ -291,6 +301,22 @@ async def _supersede(db_session: AsyncSession, claim_id: int, *, org_id: int, me
     await db_session.commit()
 
 
+async def _refuse_office_claimant(db_session: AsyncSession, claimant: int) -> None:
+    """409 when the account is an office account (membership sits on the personal account). Releases the locks."""
+    if await is_office_account(db_session, claimant):
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail=OFFICE_ACCOUNT_CONFLICT)
+
+
+async def _link_or_409(db_session: AsyncSession, member_id: int, user_id: int, method: str, actor: int) -> bool:
+    """``link_member`` with the office-account refusal mapped to 409 (defense in depth behind the explicit checks)."""
+    try:
+        return await link_member(db_session, member_id, user_id, method, actor)
+    except OfficeAccountError:
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail=OFFICE_ACCOUNT_CONFLICT) from None
+
+
 @router.post("/claims/{claim_id:int}/approve")
 async def api_approve_claim(
     claim_id: int,
@@ -309,6 +335,7 @@ async def _approve(db_session: AsyncSession, claim: MkaMemberClaim, member_id: i
     member = await _lock_member(db_session, claim, member_id, scope)
     await _require_open(db_session, claim)
     org_id, claimant = member.org_id, claim.user_id  # type: ignore[arg-type]
+    await _refuse_office_claimant(db_session, claimant)
     approved_audit = dict(org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="claim_approved")
 
     async def finish_approved() -> dict:
@@ -365,7 +392,7 @@ async def _approve(db_session: AsyncSession, claim: MkaMemberClaim, member_id: i
         await staged.rollback()
         raise HTTPException(status_code=409, detail="This claim is no longer pending")
     await audit(db_session, **approved_audit)
-    if await link_member(db_session, member_id, claimant, "qaid_approved", actor):
+    if await _link_or_409(db_session, member_id, claimant, "qaid_approved", actor):
         return {"status": "approved"}
     await staged.rollback()  # link_member wrote nothing; this discards only the staged approval
 
@@ -415,7 +442,7 @@ async def _approve_contested(
         if await unlink_in_transaction(db_session, member_id, actor, keep_history=True) == "lost":
             await staged.rollback()
             raise HTTPException(status_code=409, detail="This member's link changed; try again")
-    if await link_member(db_session, member_id, claimant, "qaid_approved", actor):  # commits the whole swap
+    if await _link_or_409(db_session, member_id, claimant, "qaid_approved", actor):  # commits the whole swap
         await resync_groups(db_session, holder)  # the displaced holder loses the member's course groups
         return {"status": "approved"}
     await staged.rollback()  # the unlink and approval are discarded together: the holder keeps the member
@@ -520,13 +547,14 @@ async def api_admin_link(
     user = await _target_user(admin, body.user_id, db_session)  # 404 unless the account is in the member's org
     uid, actor = int(user.id), admin.actor_user_id  # type: ignore[arg-type]
     org_id = member.org_id
+    await _refuse_office_claimant(db_session, uid)
     # Stage the target's own pending claim as approved inside a savepoint, so it commits WITH the link (link_member
     # commits the session's pending work). If the link fails, link_member wrote nothing, so rolling back the savepoint
     # discards exactly the staged write and nothing else.
     staged = await db_session.begin_nested()
     if await _decide(db_session, await _pending_claim_id(db_session, member_id, uid), "approved", actor):
         await audit(db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=uid, action="claim_approved", reason="admin link")
-    if not await link_member(db_session, member_id, uid, "admin", actor):
+    if not await _link_or_409(db_session, member_id, uid, "admin", actor):
         await staged.rollback()
         raise HTTPException(status_code=409, detail="This member cannot be linked to that account")
     return {"status": "linked"}

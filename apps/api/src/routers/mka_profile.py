@@ -64,10 +64,12 @@ async def api_put_me(
     # Read BEFORE the claim runs: a link rewrites amc_id / majlis / region / tanzeem from the roster, so reading after
     # would show the claim outcome. Every outcome answers with the profile as it was saved.
     out = await profile_status(db_session, uid)
+    outcome = None
     if claim_amc_id:
-        await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
+        outcome = await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
     if body.amc_id:
-        out["claim"] = "submitted"
+        # "office_account" is the one distinct answer: it depends only on the account, never on the AMC ID.
+        out["claim"] = "office_account" if outcome == "office_account" else "submitted"
     return out
 
 

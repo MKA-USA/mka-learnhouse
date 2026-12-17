@@ -25,6 +25,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_member import PROVISIONAL_DAYS, MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
 from src.db.mka_user_profile import MkaUserProfile
+from src.services.mka.member_office import OfficeAccountError, is_office_account
 from src.services.users.mka_profile import region_for, sync_member_groups_after_save
 
 logger = logging.getLogger(__name__)
@@ -177,7 +178,12 @@ async def link_member(
 
     ``provisional=True`` records a temporary link (``link_status='provisional'``, ``provisional_until`` = now + 30
     days) and does NOT supersede the claimant's own pending claim (that claim is the Qaid's confirm item). It does
-    not supersede other accounts' pending claims either: each becomes ``contested_provisional`` (security review I2)."""
+    not supersede other accounts' pending claims either: each becomes ``contested_provisional`` (security review I2).
+
+    Raises :class:`OfficeAccountError` (nothing written) when ``user_id`` is an office account: membership always sits
+    on the personal account."""
+    if await is_office_account(db, user_id):
+        raise OfficeAccountError(user_id)
     now = utcnow()
     link_status = "provisional" if provisional else "confirmed"
     until = now + timedelta(days=PROVISIONAL_DAYS) if provisional else None
