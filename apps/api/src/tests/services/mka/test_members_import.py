@@ -7,12 +7,11 @@ from datetime import timedelta
 import pytest
 from sqlmodel import select
 
-from src.db.mka_member import MkaMember, MkaMemberImport, MkaMemberSuppression, utcnow
+from src.db.mka_member import MkaMember, MkaMemberImport, utcnow
 from src.db.mka_user_profile import MkaUserProfile
 from src.services.mka.members_import import (
     MEMBER_CSV_COLUMNS,
     ParsedImport,
-    contact_hash,
     parse_salesforce_csv,
     run_import,
 )
@@ -105,13 +104,10 @@ async def test_import_apply_writes_members_and_import_row(db, org):
     assert imp.dry_run is False and imp.counts["created"] == 2 and len(imp.file_sha256) == 64
 
 
-async def test_import_skips_non_khadim_and_suppressed(db, org):
-    db.add(MkaMemberSuppression(contact_hash=contact_hash(org.id, cid(3)), org_id=org.id))
-    await db.commit()
-    report = await do_import(db, org, [row(1), row(2, tanzeem="Tifl"), row(3)])
+async def test_import_skips_non_khadim(db, org):
+    report = await do_import(db, org, [row(1), row(2, tanzeem="Tifl")])
     assert [m.sf_contact_id for m in await members(db, org)] == [cid(1)]
     assert report.skipped_non_khadim == 1
-    assert report.skipped_suppressed == 1
     assert report.rejects == []
 
 

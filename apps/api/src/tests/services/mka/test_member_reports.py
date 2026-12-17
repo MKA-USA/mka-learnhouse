@@ -18,10 +18,10 @@ ALL = lambda org: Scope("all", org.id, "admin_role", 1)  # noqa: E731
 FILTERED = lambda org, field, value: Scope("filtered", org.id, "attribute_filter", 7, filter_field=field, filter_value=value)  # noqa: E731
 
 
-def member_values(org_id, n, *, majlis="Dallas", region="Gulf", active=True, user_id=None, first=None, last=None):
+def member_values(org_id, n, *, majlis="Dallas", region="Gulf", active=True, user_id=None, first=None, last=None, link_status=None):
     return dict(
         org_id=org_id, sf_contact_id=f"003{n:015d}", first_name=first or f"F{n}", last_name=last or f"L{n}", amc_id=f"AMC{n:04d}", sf_email=f"m{n}@example.invalid", majlis=majlis,
-        region=region, tanzeem="khuddam", sf_status="Active", active=active, user_id=user_id, claim_epoch=0,
+        region=region, tanzeem="khuddam", sf_status="Active", active=active, user_id=user_id, claim_epoch=0, link_status=link_status,
         created_at=__import__("datetime").datetime(2026, 1, 1), updated_at=__import__("datetime").datetime(2026, 1, 1),
     )
 
@@ -121,9 +121,50 @@ def keys(report):
     return {frozenset(r) - {"member_id", "state", "steps_done", "steps_total", "majlis", "region"} for r in report["rows"]}
 
 
+async def test_provisional_links_count_as_claimed_and_are_counted_unconfirmed(db, org):
+    course = await member_wide(db, org)
+    for uid in (11, 12, 13):
+        await add_user(db, org.id, uid, f"u{uid}@example.invalid")
+    await add_members(db, [
+        member_values(org.id, 2),                                          # unclaimed
+        member_values(org.id, 3, user_id=11, link_status="confirmed"),
+        member_values(org.id, 4, user_id=12, link_status="provisional"),   # temporary link: a linked member
+        member_values(org.id, 5, user_id=13, link_status="provisional", majlis="Houston"),
+    ])
+    await progress(db, org.id, 12, 1, [101], "2026-12-01")
+    report = await member_report(db, ALL(org), course)
+    overall = report["rollup"]["overall"]
+    assert (overall["total"], overall["claimed"], overall["unconfirmed"], overall["not_claimed"]) == (4, 3, 2, 1)
+    assert overall["claim_rate"] == 0.75
+    assert overall["in_progress"] == 1  # the provisional link's progress counts like any linked member's
+    by_majlis = {r["majlis"]: r for r in report["rollup"]["by_majlis"]}
+    assert (by_majlis["Dallas"]["claimed"], by_majlis["Dallas"]["unconfirmed"]) == (2, 1)
+    assert (by_majlis["Houston"]["claimed"], by_majlis["Houston"]["unconfirmed"]) == (1, 1)
+    assert [r["unconfirmed"] for r in report["rollup"]["by_region"]] == [2]
+
+
+async def test_majlis_rows_carry_confirmed_other_tiers_do_not(db, org):
+    course = await member_wide(db, org)
+    for uid in (11, 12):
+        await add_user(db, org.id, uid, f"u{uid}@example.invalid")
+    await add_members(db, [
+        member_values(org.id, 2),
+        member_values(org.id, 3, user_id=11, link_status="confirmed"),
+        member_values(org.id, 4, user_id=12, link_status="provisional"),
+    ])
+    majlis = await member_report(db, FILTERED(org, "majlis", "Dallas"), course)
+    assert {r["amc_id"]: (r["claimed"], r["confirmed"]) for r in majlis["rows"]} == {
+        "AMC0002": (False, False), "AMC0003": (True, True), "AMC0004": (True, False),
+    }
+    for scope in (FILTERED(org, "region", "Gulf"), ALL(org)):
+        report = await member_report(db, scope, course)
+        assert all({"confirmed", "claimed"}.isdisjoint(r) for r in report["rows"])
+        assert report["rollup"]["overall"]["unconfirmed"] == 1 and report["rollup"]["overall"]["claimed"] == 2
+
+
 async def test_rows_identity_tier_majlis_full(db, org):
     report = await member_report(db, FILTERED(org, "majlis", "Dallas"), await world(db, org))
-    assert keys(report) == {frozenset({"first_name", "last_name", "amc_id", "email", "claimed"})}
+    assert keys(report) == {frozenset({"first_name", "last_name", "amc_id", "email", "claimed", "confirmed"})}
     by_amc = {r["amc_id"]: r for r in report["rows"]}
     assert by_amc["AMC0002"]["claimed"] is False and by_amc["AMC0003"]["claimed"] is True
     assert by_amc["AMC0003"]["email"] == "m3@example.invalid" and by_amc["AMC0003"]["last_name"] == "L3"

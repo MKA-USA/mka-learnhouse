@@ -6,6 +6,13 @@ outside the caller's scope is never returned.
 
 Pending claims older than ``PENDING_TTL`` (60 days) are ``expired``: :func:`expire_stale` flips them (committing)
 whenever the queue is read or a decision is attempted, and every query here also excludes them by age.
+
+``provisional_link`` claims (a self-claim linked the member temporarily) are NEVER expired and never aged out of a
+query: :func:`confirm_stale_provisional` auto-confirms the link after 30 days and approves the claim instead. It runs
+wherever ``expire_stale`` runs (the queue list, the digest, the report).
+
+Identity shown per row follows the viewer's tier (``member_identity``); a claimant's full account name and email are
+shown only to the majlis tier and admins.
 """
 
 import logging
@@ -13,7 +20,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Optional
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -21,11 +28,14 @@ from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
 from src.db.users import User
 from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.member_claim_token import scope_manages_member
-from src.services.mka.member_link import audit
+from src.services.mka.member_identity import full_account_view, tier_identity
+from src.services.mka.member_link import audit, last_name_matches
 
 logger = logging.getLogger(__name__)
 
 PENDING_TTL = timedelta(days=60)
+PROVISIONAL = "provisional_link"  # claim reason: the member is linked provisionally to the claimant
+CONTESTED = "contested_provisional"  # claim reason: the member is provisionally linked to somebody else
 STATES = ("unclaimed", "pending", "linked", "all")
 
 
@@ -34,7 +44,28 @@ def cutoff(now: Optional[datetime] = None) -> datetime:
 
 
 def is_expired(claim: MkaMemberClaim, now: Optional[datetime] = None) -> bool:
-    return claim.created_at < cutoff(now)
+    return claim.reason != PROVISIONAL and claim.created_at < cutoff(now)
+
+
+def _open_pending():
+    """SQL: a pending claim the Qaid can still act on (young enough, or a provisional link which never ages out)."""
+    return or_(MkaMemberClaim.created_at >= cutoff(), MkaMemberClaim.reason == PROVISIONAL)  # type: ignore[arg-type]
+
+
+def _awaiting_decision():
+    """SQL: the member a pending claim is about is open to it: unlinked, or only provisionally linked."""
+    return or_(MkaMember.user_id.is_(None), MkaMember.link_status == "provisional")  # type: ignore[union-attr]
+
+
+async def decide_claim(db: AsyncSession, claim_id: int, status: str, actor: Optional[int]) -> bool:
+    """Conditional write: only a claim that is STILL pending changes. True when this call made the transition
+    (callers audit only then). Does not commit."""
+    result = await db.execute(
+        update(MkaMemberClaim)
+        .where(MkaMemberClaim.id == claim_id, MkaMemberClaim.status == "pending")  # type: ignore[arg-type]
+        .values(status=status, decided_by=actor, decided_at=utcnow())
+    )
+    return result.rowcount == 1
 
 
 async def expire_stale(db: AsyncSession, org_id: int) -> int:
@@ -48,6 +79,7 @@ async def expire_stale(db: AsyncSession, org_id: int) -> int:
                 MkaMemberClaim.org_id == org_id,
                 MkaMemberClaim.status == "pending",
                 MkaMemberClaim.created_at < cutoff(),  # type: ignore[arg-type]
+                or_(MkaMemberClaim.reason.is_(None), MkaMemberClaim.reason != PROVISIONAL),  # type: ignore[union-attr]
             )
             .values(status="expired", decided_at=utcnow())
             .returning(MkaMemberClaim.id, MkaMemberClaim.member_id, MkaMemberClaim.user_id)
@@ -57,6 +89,73 @@ async def expire_stale(db: AsyncSession, org_id: int) -> int:
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="claim_expired")
     await db.commit()
     return len(flipped)
+
+
+async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
+    """Auto-confirm this org's provisional links past ``provisional_until`` and commit. Like :func:`expire_stale`, one
+    ``UPDATE ... RETURNING`` decides which rows THIS call flipped, so concurrent readers never double-process. For
+    each: the claimant's pending ``provisional_link`` claim becomes ``approved`` (``decided_by`` NULL, reason
+    ``auto_confirmed``), pending ``contested_provisional`` claims on it are superseded (the link is hard now), and one
+    ``auto_confirmed`` audit row is written. Returns the number of links confirmed."""
+    now = utcnow()
+    flipped = (
+        await db.execute(
+            update(MkaMember)
+            .where(
+                MkaMember.org_id == org_id,
+                MkaMember.link_status == "provisional",
+                MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
+                MkaMember.provisional_until < now,  # type: ignore[operator]
+            )
+            .values(link_status="confirmed", provisional_until=None, updated_at=now)
+            .returning(MkaMember.id, MkaMember.user_id)
+        )
+    ).all()
+    for member_id, user_id in flipped:
+        await db.execute(
+            update(MkaMemberClaim)
+            .where(
+                MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
+                MkaMemberClaim.status == "pending", MkaMemberClaim.reason == PROVISIONAL,
+            )
+            .values(status="approved", decided_by=None, decided_at=now, reason="auto_confirmed")
+        )
+        await db.execute(
+            update(MkaMemberClaim)
+            .where(
+                MkaMemberClaim.member_id == member_id, MkaMemberClaim.status == "pending",
+                MkaMemberClaim.reason == CONTESTED,
+            )
+            .values(status="superseded", decided_by=None, decided_at=now)
+        )
+        await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="auto_confirmed")
+    await db.commit()
+    return len(flipped)
+
+
+async def confirm_provisional(
+    db: AsyncSession, *, claim_id: int, member_id: int, org_id: int, claimant: int, actor: int
+) -> bool:
+    """A Qaid confirms a provisional link: hard link, claim approved, ``link_confirmed`` audited, in one commit.
+    Conditional on the member still being provisionally linked to THIS claimant; False (nothing written) otherwise.
+    Pending ``contested_provisional`` claims on the member are superseded (the link is hard now)."""
+    now = utcnow()
+    result = await db.execute(
+        update(MkaMember)
+        .where(MkaMember.id == member_id, MkaMember.user_id == claimant, MkaMember.link_status == "provisional")  # type: ignore[arg-type]
+        .values(link_status="confirmed", provisional_until=None, updated_at=now)
+    )
+    if result.rowcount != 1 or not await decide_claim(db, claim_id, "approved", actor):
+        await db.rollback()
+        return False
+    await db.execute(
+        update(MkaMemberClaim)
+        .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.status == "pending", MkaMemberClaim.reason == CONTESTED)
+        .values(status="superseded", decided_by=actor, decided_at=now)
+    )
+    await audit(db, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="link_confirmed")
+    await db.commit()
+    return True
 
 
 async def can_manage_any(db: AsyncSession, scope: Scope) -> bool:
@@ -78,20 +177,27 @@ async def _in_scope(db: AsyncSession, scope: Scope, members: list[MkaMember]) ->
     return members if await scope_manages_member(db, scope, members[0]) else []
 
 
-def _row(member: MkaMember, state: str, claim: Optional[tuple] = None) -> dict:
-    row = {
-        "id": member.id, "first_name": member.first_name, "last_name": member.last_name,
-        "majlis": member.majlis, "region": member.region, "state": state,
-    }
+def _row(scope: Scope, member: MkaMember, state: str, claim: Optional[tuple] = None) -> dict:
+    row = {"id": member.id, **tier_identity(scope, member), "majlis": member.majlis, "region": member.region, "state": state}
+    if state == "linked":
+        row["link_status"] = member.link_status
     if claim is not None:
         c, user = claim
-        name = f"{user.first_name or ''} {user.last_name or ''}".strip() or (user.username or "")
-        row["claim"] = {
-            "id": c.id, "account_name": name, "account_email": user.email,
-            "created_at": c.created_at.isoformat(),
-            # self-claims store the reason; a claim without it (import_match mismatch, legacy) is "differs"
-            "last_name_matches": c.reason == "last_name_match",
+        first, last = (user.first_name or "").strip(), (user.last_name or "").strip()
+        out = {
+            "id": c.id, "created_at": c.created_at.isoformat(), "reason": c.reason,
+            # live, not stored: an email_unverified / amc_conflict claim can still carry a matching name
+            "last_name_matches": last_name_matches(user.last_name or "", member.last_name),
+            "auto_confirms_at": (
+                member.provisional_until.isoformat() if c.reason == PROVISIONAL and member.provisional_until else None
+            ),
         }
+        if full_account_view(scope):
+            out["account_name"] = f"{first} {last}".strip() or (user.username or "")
+            out["account_email"] = user.email
+        else:  # regional / national / department: first name + last initial, never an email
+            out["account_name"] = f"{first} {last[0]}.".strip() if last else first
+        row["claim"] = out
     return row
 
 
@@ -100,6 +206,7 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
     different ``claim.id``). Expired claims are flipped first and never listed. ``user_id`` narrows the ``linked``
     rows to one account (the admin profile dialog's "linked member")."""
     await expire_stale(db, scope.org_id)
+    await confirm_stale_provisional(db, scope.org_id)
     out: list[dict] = []
 
     pending_pairs: list[tuple] = []
@@ -112,10 +219,10 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
                     .join(User, User.id == MkaMemberClaim.user_id)
                     .where(
                         MkaMember.org_id == scope.org_id,
-                        MkaMember.user_id.is_(None),  # type: ignore[union-attr]
+                        _awaiting_decision(),
                         MkaMember.active.is_(True),  # type: ignore[attr-defined]
                         MkaMemberClaim.status == "pending",
-                        MkaMemberClaim.created_at >= cutoff(),  # type: ignore[arg-type]
+                        _open_pending(),
                     )
                     .order_by(MkaMemberClaim.created_at, MkaMemberClaim.id)  # type: ignore[arg-type]
                 )
@@ -128,7 +235,7 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
     has_pending = {m.id for m, _, _ in pending_pairs}  # every pending member, in scope or not (for "unclaimed")
 
     if state in ("pending", "all"):
-        out += [_row(m, "pending", (c, u)) for m, c, u in pending_pairs if m.id in allowed_pending]
+        out += [_row(scope, m, "pending", (c, u)) for m, c, u in pending_pairs if m.id in allowed_pending]
 
     if state in ("unclaimed", "all"):
         members = (
@@ -142,7 +249,7 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
                 .order_by(MkaMember.last_name, MkaMember.first_name, MkaMember.id)  # type: ignore[arg-type]
             )
         ).scalars().all()
-        out += [_row(m, "unclaimed") for m in await _in_scope(db, scope, [m for m in members if m.id not in has_pending])]
+        out += [_row(scope, m, "unclaimed") for m in await _in_scope(db, scope, [m for m in members if m.id not in has_pending])]
 
     if state in ("linked", "all"):
         members = (
@@ -156,7 +263,7 @@ async def list_members(db: AsyncSession, scope: Scope, state: str, user_id: Opti
                 .order_by(MkaMember.last_name, MkaMember.first_name, MkaMember.id)  # type: ignore[arg-type]
             )
         ).scalars().all()
-        out += [_row(m, "linked") for m in await _in_scope(db, scope, list(members))]
+        out += [_row(scope, m, "linked") for m in await _in_scope(db, scope, list(members))]
     return out
 
 
@@ -173,10 +280,10 @@ async def pending_claim_members(db: AsyncSession, org_id: int) -> list[MkaMember
                 .join(MkaMemberClaim, MkaMemberClaim.member_id == MkaMember.id)
                 .where(
                     MkaMember.org_id == org_id,
-                    MkaMember.user_id.is_(None),  # type: ignore[union-attr]
+                    _awaiting_decision(),
                     MkaMember.active.is_(True),  # type: ignore[attr-defined]
                     MkaMemberClaim.status == "pending",
-                    MkaMemberClaim.created_at >= cutoff(),  # type: ignore[arg-type]
+                    _open_pending(),
                 )
             )
         ).scalars().all()
@@ -185,15 +292,19 @@ async def pending_claim_members(db: AsyncSession, org_id: int) -> list[MkaMember
 
 async def claims_waiting_for(db: AsyncSession, org_id: int, user_id: Optional[int], claim_members: list[MkaMember]) -> int:
     """How many of ``claim_members`` (from :func:`pending_claim_members`) this recipient may decide. Fails closed:
-    no account, or any error resolving the scope, counts as 0 (a digest line is never worth failing a send)."""
+    no account, or any error resolving the scope, counts as 0 (a digest line is never worth failing a send) and the
+    session stays usable (the work runs in a savepoint)."""
     if not claim_members or not user_id:
         return 0
     try:
-        scope = await resolve_scope(None, SimpleNamespace(id=user_id), org_id, None, db)  # type: ignore[arg-type]
-        if not await can_manage_any(db, scope):
-            return 0
-        by_id = {m.id: m for m in claim_members}
-        allowed = {m.id for m in await _in_scope(db, scope, list(by_id.values()))}
+        # A savepoint: a SQL error here rolls back to it and leaves the caller's transaction usable, so the rest of the
+        # digest run keeps working (a Postgres transaction that saw an error rejects every later statement).
+        async with db.begin_nested():
+            scope = await resolve_scope(None, SimpleNamespace(id=user_id), org_id, None, db)  # type: ignore[arg-type]
+            if not await can_manage_any(db, scope):
+                return 0
+            by_id = {m.id: m for m in claim_members}
+            allowed = {m.id for m in await _in_scope(db, scope, list(by_id.values()))}
     except Exception:  # noqa: BLE001
         logger.warning("MKA digest: claim count failed for a recipient (counted as 0)", exc_info=True)
         return 0

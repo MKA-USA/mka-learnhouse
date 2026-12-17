@@ -19,7 +19,7 @@ erasing on it would expose or destroy another person's records. No proof -> noth
 ``known_emails`` MUST run before the upstream anonymise flushes the placeholder address and BEFORE
 ``delete_attributes`` removes ``email_seen`` (it reads the pending ``User.email`` history from the identity map).
 * ``mka_member`` (roster, spec 2026-12-16): membership is for life, so scrub UNLINKS the member row (``user_id`` /
-  ``claimed_at`` / ``claim_method`` NULL, ``claim_epoch`` bumped) and keeps it in the roster; no suppression row.
+  ``claimed_at`` / ``claim_method`` / ``link_status`` / ``provisional_until`` NULL, ``claim_epoch`` bumped) and keeps it in the roster.
   The user's claims (on any member) and the member's unused claim tokens are deleted; ``mka_member_audit`` rows keep
   their action but lose ``user_id`` / ``actor_user_id``. Export returns the user's own member row and own claims only.
 
@@ -147,7 +147,8 @@ async def export_user_records(db: AsyncSession, user_id: int) -> dict:
             {"org_id": m.org_id, "sf_contact_id": m.sf_contact_id, "amc_id": m.amc_id, "first_name": m.first_name,
              "last_name": m.last_name, "sf_email": m.sf_email, "majlis": m.majlis, "region": m.region,
              "halqa": m.halqa, "tanzeem": m.tanzeem, "sf_status": m.sf_status, "active": m.active,
-             "claimed_at": _iso(m.claimed_at), "claim_method": m.claim_method}
+             "claimed_at": _iso(m.claimed_at), "claim_method": m.claim_method,
+             "link_status": m.link_status}
             for m in members
         ],
         "member_claims": [
@@ -212,7 +213,7 @@ async def scrub_user_records(db: AsyncSession, user_id: int) -> dict:
 
 async def _scrub_member(db: AsyncSession, user_id: int) -> tuple[int, int]:
     """Roster side of the scrub, inside the caller's transaction (no commit). Membership is for life: the roster row
-    is KEPT (it stays in the denominator) and only UNLINKED; no suppression row is written. Returns (members
+    is KEPT (it stays in the denominator) and only UNLINKED. Returns (members
     unlinked, claims deleted)."""
     members = (await db.execute(select(MkaMember).where(MkaMember.user_id == user_id))).scalars().all()
     member_ids = [m.id for m in members]
@@ -220,7 +221,10 @@ async def _scrub_member(db: AsyncSession, user_id: int) -> tuple[int, int]:
         await db.execute(
             update(MkaMember)
             .where(MkaMember.id.in_(member_ids))  # type: ignore[attr-defined]
-            .values(user_id=None, claimed_at=None, claim_method=None, claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow())
+            .values(
+                user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None,
+                claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
+            )
         )
         await db.execute(
             delete(MkaMemberClaimToken).where(

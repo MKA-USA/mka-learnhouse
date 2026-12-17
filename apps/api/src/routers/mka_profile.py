@@ -58,7 +58,7 @@ async def api_put_me(
     null optional fields (mobile, tanzeem) clear the stored values. AMC ID: may be
     set once; when one is already stored it is kept (admin-managed), whatever is
     submitted. A submitted AMC ID is a claim request: the answer is the same neutral ``"claim": "submitted"`` for
-    every outcome (linked, pending, unknown, already claimed, rate limited)."""
+    every outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited)."""
     uid = _uid(current_user)
     _row, claim_amc_id = await upsert_profile_with_claim(db_session, uid, body)
     if claim_amc_id:

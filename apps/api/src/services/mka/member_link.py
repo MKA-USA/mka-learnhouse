@@ -1,8 +1,12 @@
 """MKA fork: member linking (the ONLY writer of roster links and of ``mka_user_profile.amc_id``).
 
-``link_member`` ties one roster row (``mka_member``) to one account. Every path (import auto-match, sign-up
-claim, Qaid-pushed claim link, Qaid approval, admin) goes through it. The winner of a race is decided by one
+``link_member`` ties one roster row (``mka_member``) to one account. Every path (import auto-match, sign-up /
+profile-gate self-claim (provisional), Qaid-pushed claim link, Qaid approval, admin) goes through it. The winner of a race is decided by one
 conditional ``UPDATE ... WHERE user_id IS NULL`` (no read-then-write); losers change nothing.
+
+Every link carries ``link_status``: ``confirmed`` (import match, claim link, Qaid, admin) or ``provisional`` (a
+self-claim whose last name matched: it works at once and auto-confirms after ``PROVISIONAL_DAYS`` unless a Qaid
+rejects it first). ``unlink_member`` clears both ``link_status`` and ``provisional_until``.
 
 Helpers never commit unless stated; ``link_member`` / ``unlink_member`` / ``apply_member_to_profile`` own their
 transaction. Group sync is NOT done by ``apply_member_to_profile`` (the import syncs once per user afterwards).
@@ -11,7 +15,7 @@ transaction. Group sync is NOT done by ``apply_member_to_profile`` (the import s
 import logging
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy import update
@@ -19,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
+from src.db.mka_member import PROVISIONAL_DAYS, MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
 from src.db.mka_user_profile import MkaUserProfile
 from src.services.users.mka_profile import region_for, sync_member_groups_after_save
 
@@ -116,7 +120,8 @@ async def apply_member_to_profile(db: AsyncSession, member: MkaMember, user_id: 
 
 
 async def link_member(
-    db: AsyncSession, member_id: int, user_id: int, method: str, actor_user_id: Optional[int]
+    db: AsyncSession, member_id: int, user_id: int, method: str, actor_user_id: Optional[int],
+    provisional: bool = False,
 ) -> bool:
     """Spec "Linking" steps 1-4 in one transaction, step 5 (group sync) after commit.
 
@@ -124,8 +129,13 @@ async def link_member(
     user already holds another roster row. A ``False`` leaves the session untouched (the zero-row UPDATE wrote
     nothing; the unique-violation case rolls back only a savepoint), so the caller's loaded objects stay usable.
     On success this COMMITS the session, including any pending work the caller had. If steps 2-4 fail the whole
-    transaction is rolled back (member stays unlinked) and the error is re-raised."""
+    transaction is rolled back (member stays unlinked) and the error is re-raised.
+
+    ``provisional=True`` records a temporary link (``link_status='provisional'``, ``provisional_until`` = now + 30
+    days) and does NOT supersede the claimant's own pending claim (that claim is the Qaid's confirm item)."""
     now = utcnow()
+    link_status = "provisional" if provisional else "confirmed"
+    until = now + timedelta(days=PROVISIONAL_DAYS) if provisional else None
     try:
         async with db.begin_nested():  # savepoint: a unique violation rolls back only this
             result = await db.execute(
@@ -135,7 +145,10 @@ async def link_member(
                     MkaMember.user_id.is_(None),  # type: ignore[union-attr]
                     MkaMember.active.is_(True),  # type: ignore[attr-defined]
                 )
-                .values(user_id=user_id, claimed_at=now, claim_method=method, updated_at=now)
+                .values(
+                    user_id=user_id, claimed_at=now, claim_method=method, link_status=link_status,
+                    provisional_until=until, updated_at=now,
+                )
             )
     except IntegrityError:  # uq_mka_member_org_user: this account already holds another roster row
         return False
@@ -164,7 +177,7 @@ async def link_member(
             db.add(claim)
         await audit(
             db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=user_id,
-            action="linked", reason=method,
+            action="linked", reason=f"{method} (provisional)" if provisional else method,
         )
         org_id = member.org_id
         await db.commit()
@@ -176,26 +189,27 @@ async def link_member(
     return True
 
 
-async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) -> None:
-    """Clear the link, bump ``claim_epoch`` (outstanding claim links die), clear the profile's roster-written AMC
-    ID and audit, in one transaction (commits)."""
+async def unlink_in_transaction(db: AsyncSession, member_id: int, actor_user_id: int) -> str:
+    """The unlink writes of :func:`unlink_member` WITHOUT committing (so a caller can unlink and relink atomically).
+
+    Returns ``"unlinked"`` (the caller commits), ``"none"`` (nothing was linked, nothing written) or ``"lost"``
+    (a concurrent unlink won the conditional UPDATE: nothing written, the caller decides what to do)."""
     member = (
         await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
     ).scalars().first()
     if member is None or member.user_id is None:
-        return
+        return "none"
     previous_user, org_id = member.user_id, member.org_id
     result = await db.execute(
         update(MkaMember)
         .where(MkaMember.id == member_id, MkaMember.user_id == previous_user)  # type: ignore[arg-type]
         .values(
-            user_id=None, claimed_at=None, claim_method=None,
+            user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None,
             claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
         )
     )
     if result.rowcount != 1:  # someone else unlinked first
-        await db.rollback()
-        return
+        return "lost"
     reason = None
     profile = (
         await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == previous_user))  # type: ignore[arg-type]
@@ -210,4 +224,14 @@ async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) ->
         db, org_id=org_id, actor_user_id=actor_user_id, member_id=member_id, user_id=previous_user,
         action="unlinked", reason=reason,
     )
-    await db.commit()
+    return "unlinked"
+
+
+async def unlink_member(db: AsyncSession, member_id: int, actor_user_id: int) -> None:
+    """Clear the link (and ``link_status`` / ``provisional_until``), bump ``claim_epoch`` (outstanding claim links
+    die), clear the profile's roster-written AMC ID and audit, in one transaction (commits)."""
+    outcome = await unlink_in_transaction(db, member_id, actor_user_id)
+    if outcome == "unlinked":
+        await db.commit()
+    elif outcome == "lost":
+        await db.rollback()

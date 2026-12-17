@@ -41,7 +41,9 @@ logger = logging.getLogger(__name__)
 TOKEN_TTL = timedelta(days=14)
 USER_LIMIT_PER_DAY = 10
 USER_WINDOW_SECONDS = 24 * 60 * 60
-IP_LIMIT_PER_HOUR = 20
+# Claim links are redeemed at sign-up drives, where a whole mosque shares one IP: 60/hour leaves room for that while
+# the per-account limit (10/day) stays the real brake.
+IP_LIMIT_PER_HOUR = 60
 IP_WINDOW_SECONDS = 60 * 60
 
 

@@ -59,6 +59,8 @@ def _tables():
                 sa.Column("claim_epoch", sa.Integer(), nullable=False, server_default="0"),
                 _ts("claimed_at", True),
                 sa.Column("claim_method", sa.String(), nullable=True),
+                sa.Column("link_status", sa.String(), nullable=True),
+                _ts("provisional_until", True),
                 sa.Column("last_import_id", sa.Integer(), nullable=True),
                 _ts("created_at"),
                 _ts("updated_at"),
@@ -139,15 +141,6 @@ def _tables():
             ],
         ),
         (
-            "mka_member_suppression",
-            lambda: [
-                sa.Column("contact_hash", sa.String(), primary_key=True),
-                _org_fk(),
-                _ts("created_at"),
-            ],
-            [],
-        ),
-        (
             "mka_member_course",
             lambda: [
                 _pk(),
@@ -166,6 +159,11 @@ def upgrade() -> None:
         if not inspector.has_table(table):
             op.create_table(table, *columns())
             inspector = sa.inspect(op.get_bind())
+        elif table == "mka_member":  # table bootstrapped by create_all before these columns existed
+            present = {c["name"] for c in inspector.get_columns(table)}
+            for col in (sa.Column("link_status", sa.String(), nullable=True), _ts("provisional_until", True)):
+                if col.name not in present:
+                    op.add_column(table, col)
         existing = {ix["name"] for ix in inspector.get_indexes(table)}
         for name, cols, unique, where in indexes:
             if name in existing:

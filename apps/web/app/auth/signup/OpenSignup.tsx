@@ -18,7 +18,8 @@ import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
 import { getAllowedAuthMethods } from '@services/auth/authMethods'
 import { defaultPostAuthPath } from '@services/auth/redirects'
 import MkaProfileFields from '@components/mka/MkaProfileFields' // MKA fork
-import { emptyMkaProfile, validateMkaProfile, mkaValuesToBody, applyMkaServerErrors } from '@services/mka/profile' // MKA fork
+import { emptyMkaProfile, validateMkaProfile, mkaValuesToBody, applyMkaServerErrors, MKA_CLAIM_NEUTRAL_COPY } from '@services/mka/profile' // MKA fork
+import toast from 'react-hot-toast' // MKA fork
 import CustomSignupFields, {
   initialCustomFieldValues,
   validateCustomFields,
@@ -134,6 +135,7 @@ function OpenSignUpComponent({ org: propOrg, inviteCode }: OpenSignUpComponentPr
         if (res.status == 200) {
           track(AnalyticsEvent.SignupSucceeded, { email_verified: data.email_verified })
           setMessage(data)
+          if (values.mka_profile?.amc_id?.trim()) toast.success(MKA_CLAIM_NEUTRAL_COPY) // MKA fork
         } else {
           // Surface the backend's actual error detail for ANY non-2xx (incl. 409
           // already-exists, 422 validation, 503 email-service-down) instead of

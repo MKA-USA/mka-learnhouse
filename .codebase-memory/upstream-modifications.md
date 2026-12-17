@@ -2062,18 +2062,33 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 ### MKA member roster import API (hook H7)
 
 - **Date**: 2026-12-16
-- **Reason**: mounts the fork-only `/mka/members` router (`POST /import`: Salesforce CSV member roster, dry-run by default). All logic is fork-only (`routers/mka_members.py`, `services/mka/members_import.py`, `db/mka_member.py`, migration `mka_20261216_member_roster`, tests). Spec: `docs/superpowers/specs/2026-12-16-mka-member-roster-design.md`. No extension point exists for adding a router. The router module imports `src.db.mka_member`, so the roster tables are registered with `SQLModel.metadata` before startup `create_all` (routers load at startup).
-- **Auth**: router-level `require_authenticated_user_or_api_token`; `/import` calls `_resolve_admin(..., allow_token=True, token_right=TOKEN_WRITE_FULL)`: org admin session or org API token with Full Access rights; members and weaker tokens get 403.
+- **Reason**: mounts the fork-only `/mka/members` router (Salesforce CSV import, Qaid approval queue, claim-link mint and redeem, member-wide course reports and course settings). All logic is fork-only (`routers/mka_members.py`, `services/mka/members_import.py`, `db/mka_member.py`, migration `mka_20261216_member_roster`, tests). Spec: `docs/superpowers/specs/2026-12-16-mka-member-roster-design.md`. No extension point exists for adding a router. The router module imports `src.db.mka_member`, so the roster tables are registered with `SQLModel.metadata` before startup `create_all` (routers load at startup).
+- **Auth**: router-level `require_authenticated_user_or_api_token`; every handler gates itself (admin, Qaid scope or report scope). `/import` calls `_resolve_admin(..., allow_token=True, token_right=TOKEN_WRITE_FULL)`: org admin session or org API token with Full Access rights; members and weaker tokens get 403.
 - **Re-apply after pulling upstream**: `grep -n "mka_members" apps/api/src/router.py` (2 lines + the include block); run `cd apps/api && uv run --with greenlet python -m pytest src/tests/services/mka/test_members_import.py src/tests/routers/test_mka_members_import_router.py -q`.
 
 `apps/api/src/router.py` (import + mount, after the mka_course_audience block):
 ```diff
 +from src.routers import mka_members as mka_members_router_module  # MKA fork
 @@ after the mka_course_audience include_router block
-+v1_router.include_router(  # MKA fork: member roster (Salesforce import); admin session or Full Access org API token, gated per handler
++v1_router.include_router(  # MKA fork: member roster (import, Qaid queue, claim links, reports, member courses); session or org API token, gated per handler
 +    mka_members_router_module.router,
 +    prefix="/mka/members",
 +    tags=["mka-members"],
 +    dependencies=[Depends(require_authenticated_user_or_api_token)],
 +)
+```
+
+### MKA sign-up claim copy (hook H8)
+
+- **Date**: 2026-12-17
+- **File**: `apps/web/app/auth/signup/OpenSignup.tsx` (upstream-owned)
+- **Reason**: a member who types an AMC ID at sign-up is linked provisionally (a pending claim waits for the Qaid). The page shows the same neutral toast the profile gate shows (`MKA_CLAIM_NEUTRAL_COPY`, from `services/mka/profile.ts`) whether or not the ID matched, so the sign-up never reveals the outcome. No extension point exists in the sign-up success branch.
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/web/app/auth/signup/OpenSignup.tsx` (the profile import line now also carries `MKA_CLAIM_NEUTRAL_COPY`).
+
+```diff
+-import { emptyMkaProfile, validateMkaProfile, mkaValuesToBody, applyMkaServerErrors } from '@services/mka/profile' // MKA fork
++import { emptyMkaProfile, validateMkaProfile, mkaValuesToBody, applyMkaServerErrors, MKA_CLAIM_NEUTRAL_COPY } from '@services/mka/profile' // MKA fork
++import toast from 'react-hot-toast' // MKA fork
+@@ in onSubmit, the `res.status == 200` branch, right after `setMessage(data)`
++          if (values.mka_profile?.amc_id?.trim()) toast.success(MKA_CLAIM_NEUTRAL_COPY) // MKA fork
 ```

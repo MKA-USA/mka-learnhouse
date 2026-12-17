@@ -205,12 +205,34 @@ def render_reminder(
 
 def render_digest(
     *, addressee: str, cycle_label: str, scope_label: str, counts: dict, needs_nudge: Sequence[str],
-    url: str, contact_email: Optional[str] = None, claims_waiting: int = 0,
+    url: str, contact_email: Optional[str] = None, claims_waiting: int = 0, claims_url: Optional[str] = None,
+    claims_only: bool = False,
 ) -> Rendered:
     """Weekly update for a Mohtamim / regional Qaid. Role titles only: never personal names. ``claims_waiting`` > 0
-    adds the "N membership claims waiting for you" line (the Qaid approval queue, Task 6)."""
+    adds the "N membership claims waiting for you" line (the Qaid approval queue, Task 6), linked to ``claims_url``
+    (the members page) when given. ``claims_only`` (majlis Qaideen) renders ONLY that line: no compliance counts."""
     who, cycle, scope = _plain(addressee), _plain(cycle_label), _plain(scope_label)
     link, contact = _url(url), _contact(contact_email)
+    members_link = _url(claims_url) if claims_url else None
+
+    def claims_blocks(n_claims: int) -> tuple[str, str]:
+        line = f"{n_claims} membership {'claim' if n_claims == 1 else 'claims'} waiting for you"
+        if not members_link:
+            return line, _p(line)
+        html_line = (
+            f'<p style="margin:0 0 12px">{_esc(line)}: '
+            f'<a href="{html.escape(members_link, quote=True)}">Review them</a></p>'
+        )
+        return f"{line}: {members_link}", html_line
+
+    if claims_only:
+        n_claims = max(0, int(claims_waiting or 0))
+        text_line, html_line = claims_blocks(n_claims)
+        return Rendered(
+            subject=f"Membership claims waiting: {scope}",
+            html=_layout([_p(_greeting_text(who)), html_line], link if not members_link else None, contact),
+            text=_text([_greeting_text(who), text_line], link if not members_link else None, contact),
+        )
 
     def n(key: str) -> int:
         try:
@@ -235,9 +257,9 @@ def render_digest(
     text_blocks = [_greeting_text(who), intro, "\n".join(lines)]
     html_blocks = [_p(_greeting_text(who)), _p(intro), '<p style="margin:0 0 12px">' + "<br>".join(_esc(x) for x in lines) + "</p>"]
     if n_claims := max(0, int(claims_waiting or 0)):
-        claims_line = f"{n_claims} membership {'claim' if n_claims == 1 else 'claims'} waiting for you"
-        text_blocks.append(claims_line)
-        html_blocks.append(_p(claims_line))
+        text_line, html_line = claims_blocks(n_claims)
+        text_blocks.append(text_line)
+        html_blocks.append(html_line)
     if nudge_items:
         heading = "Still to follow up (by role):"
         text_blocks.append(heading + "\n" + "\n".join(f"- {i}" for i in nudge_items))

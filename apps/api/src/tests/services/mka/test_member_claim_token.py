@@ -290,3 +290,10 @@ def test_rate_state_fails_closed_and_limits():
         assert mct.rate_state(1, "8.8.8.8") == "limited"
     with patch(RL_PATCH, return_value=(True, 1, 60)):
         assert mct.rate_state(1, "8.8.8.8") == "ok"
+
+
+def test_ip_limits_leave_room_for_sign_up_drives_behind_one_ip():
+    from src.services.mka import member_claim
+
+    assert (mct.USER_LIMIT_PER_DAY, mct.IP_LIMIT_PER_HOUR) == (10, 60)
+    assert (member_claim.USER_LIMIT_PER_DAY, member_claim.IP_LIMIT_PER_HOUR) == (5, 200)

@@ -12,7 +12,7 @@ export const MAX_REJECTS_SHOWN = 10;
 /** Subset of ImportReport (apps/api/src/services/mka/members_import.py) the CLI prints. Every field is optional: print what came back. */
 export interface MemberImportReport {
   dry_run?: boolean; partial?: boolean; import_id?: number | null; total_rows?: number; created?: number; updated?: number; unchanged?: number;
-  deactivated?: number; purged?: number; skipped_non_khadim?: number; skipped_suppressed?: number; profile_updates?: number; profile_update_failures?: number;
+  deactivated?: number; purged?: number; skipped_non_khadim?: number; profile_updates?: number; profile_update_failures?: number;
   by_region?: Record<string, number>; by_majlis?: Record<string, number>; rejects?: { line?: number; contact_id?: string | null; reason?: string }[];
   automatch?: Record<string, unknown> | null;
 }
@@ -34,7 +34,7 @@ export function formatReport(r: MemberImportReport): string {
     ["mode", `${r.dry_run ? "DRY RUN (nothing written)" : "APPLIED"}${r.partial ? ", partial file" : ""}`],
     ["rows in file", n(r.total_rows)], ["created", n(r.created)], ["updated", n(r.updated)], ["unchanged", n(r.unchanged)],
     ["deactivated", n(r.deactivated)], ["purged (inactive > 2y)", n(r.purged)],
-    ["skipped non-Khadim", n(r.skipped_non_khadim)], ["skipped suppressed", n(r.skipped_suppressed)],
+    ["skipped non-Khadim", n(r.skipped_non_khadim)],
     ["profile updates", `${n(r.profile_updates)} (failures ${n(r.profile_update_failures)})`],
     ["rejects", (r.rejects ?? []).length],
   ];

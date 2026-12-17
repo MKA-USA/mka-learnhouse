@@ -20,7 +20,6 @@ from src.db.mka_member import (
     MkaMemberClaimToken,
     MkaMemberCourse,
     MkaMemberImport,
-    MkaMemberSuppression,
 )
 
 MIGRATION = (
@@ -32,7 +31,6 @@ MODELS = [
     MkaMemberClaimToken,
     MkaMemberImport,
     MkaMemberAudit,
-    MkaMemberSuppression,
     MkaMemberCourse,
 ]
 TABLES = {m.__tablename__ for m in MODELS}
@@ -223,3 +221,22 @@ def test_downgrade_removes_everything_and_repeat_is_noop(engine):
     assert _state(engine) == {}
     _run(engine, "downgrade")
     assert _state(engine) == {}
+
+
+def test_member_link_status_columns_are_nullable_and_default_null(bootstrapped):
+    with bootstrapped.begin() as conn:
+        _member(conn)
+        row = conn.execute(sa.text("SELECT link_status, provisional_until FROM mka_member")).one()
+    assert tuple(row) == (None, None)
+
+
+def test_upgrade_adds_link_columns_to_a_table_created_before_them(engine):
+    """The API bootstraps tables at startup, so the table may predate link_status / provisional_until."""
+    MkaMember.metadata.create_all(engine, tables=[m.__table__ for m in MODELS])
+    with engine.begin() as conn:
+        conn.execute(sa.text("ALTER TABLE mka_member DROP COLUMN link_status"))
+        conn.execute(sa.text("ALTER TABLE mka_member DROP COLUMN provisional_until"))
+    _run(engine, "upgrade")
+    cols = {c["name"] for c in sa.inspect(engine).get_columns("mka_member")}
+    assert {"link_status", "provisional_until"} <= cols
+    _run(engine, "upgrade")  # idempotent

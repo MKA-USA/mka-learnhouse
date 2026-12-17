@@ -107,6 +107,11 @@ def _links_url(org_slug: str) -> Optional[str]:
     return f"{base}/orgs/{org_slug}/courses" if base else None
 
 
+def _members_url(org_slug: str) -> Optional[str]:
+    base = email_utils._configured_frontend_base_url()
+    return f"{base}/orgs/{org_slug}/dash/compliance/members" if base else None
+
+
 # ---------------------------------------------------------------------------------------------------------
 # who is outstanding
 # ---------------------------------------------------------------------------------------------------------
@@ -353,10 +358,17 @@ class DigestTarget:
     place: str
     departments: set = field(default_factory=set)
     regions: set = field(default_factory=set)
+    claims_only: bool = False  # a majlis Qaid: gets the membership-claims line and nothing else
+
+
+# Majlis (local) Qaideen: found like the regional ones, by level + role-title keyword. They are digest recipients for the
+# membership-claims line only; their compliance scope is not part of the digest.
+MAJLIS_QAID_RULE = {"level": "local", "role_keywords": ("qaid",)}
 
 
 def digest_targets(roster: list, excluded: frozenset) -> list[DigestTarget]:
-    """Mohtamim (national, a department) and regional Qaid roster rows; scope comes from THEIR row only."""
+    """Mohtamim (national, a department) and regional Qaid roster rows; scope comes from THEIR row only. A majlis Qaid
+    row adds a ``claims_only`` target (dropped again if the same address is also a head or regional Qaid)."""
     rules = svc.CONTACT_CHECK_RULES
     out: dict[str, DigestTarget] = {}
     for row in roster:
@@ -367,10 +379,18 @@ def digest_targets(roster: list, excluded: frozenset) -> list[DigestTarget]:
         level = (row.level or "").lower()
         is_head = level == "national" and dept and any(k in title for k in rules["dept_head"]["role_keywords"])
         is_qaid = level == "regional" and bool(row.region) and any(k in title for k in rules["regional_qaid"]["role_keywords"])
+        is_majlis_qaid = (
+            level == MAJLIS_QAID_RULE["level"] and bool(row.majlis) and any(k in title for k in MAJLIS_QAID_RULE["role_keywords"])
+        )
+        if is_majlis_qaid and not (is_head or is_qaid):
+            email = row.email.strip().lower()
+            out.setdefault(email, DigestTarget(email, row.role_title or "", row.majlis or "", claims_only=True))
+            continue
         if not (is_head or is_qaid):
             continue
         t = out.setdefault(row.email.strip().lower(), DigestTarget(
             row.email.strip().lower(), row.role_title or "", row.majlis or row.region or ""))
+        t.claims_only = False  # also a head / regional Qaid: the full digest
         if is_head:
             t.departments.add(dept)
         if is_qaid:
@@ -422,20 +442,29 @@ async def _send_digests(
     fails = await failing_addresses(db, org.id, test_mode=current_mode_is_test(), now=now)  # type: ignore[arg-type]
     failing = frozenset(e for e, n in fails.items() if n >= cfg.reminder_max_address_failures())
     week = current_iso_week(now)
+    try:  # a provisional link past its 30 days is confirmed before anyone is told about it
+        await member_queue.confirm_stale_provisional(db, org.id)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 - never worth failing the digest run
+        logger.warning("MKA digest: auto-confirm of provisional links failed (ignored)", exc_info=True)
+        await db.rollback()
     claim_members = await member_queue.pending_claim_members(db, org.id)  # type: ignore[arg-type]  # one query per run
+    members_url = _members_url(org.slug)
     for index, target in enumerate(targets):
-        view, nudge = digest_view(target, ds.roster, per_course, ds.user_map, excluded, failing)
+        if target.claims_only:
+            view, nudge = {}, []
+        else:
+            view, nudge = digest_view(target, ds.roster, per_course, ds.user_map, excluded, failing)
         waiting = await member_queue.claims_waiting_for(db, org.id, ds.user_map.get(target.email), claim_members)  # type: ignore[arg-type]
         if not nudge and not waiting:
             counts["skipped_nothing_outstanding"] += 1
             continue
         scope_label = " / ".join(
             sorted([svc.dept_name(d) for d in target.departments] + [f"{r} region" for r in target.regions])
-        )
+        ) or target.place
         mail = tpl.render_digest(
             addressee=tpl.addressee(role_title=target.role_title, majlis=target.place), cycle_label=cycle.label,
             scope_label=scope_label, counts=view, needs_nudge=nudge, url=url, contact_email=cfg.contact_email(),
-            claims_waiting=waiting,
+            claims_waiting=waiting, claims_url=members_url, claims_only=target.claims_only,
         )
         result = await send_automation_email(
             db, org_id=org.id, kind="digest", dedupe_key=f"digest:{week}:{target.email}", to_email=target.email,  # type: ignore[arg-type]

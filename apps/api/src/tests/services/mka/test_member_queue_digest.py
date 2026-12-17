@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from sqlalchemy import select
 
-from src.db.mka_member import MkaMember, MkaMemberClaim, utcnow
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
 from src.services.mka.compliance_scope import Scope
 from src.services.mka.member_claim import _add_pending
 from src.services.mka.automation_templates import render_digest
@@ -93,3 +93,90 @@ async def test_digest_line_with_the_real_scope_resolver(db, org, world, transpor
     await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
     mail = next(c for c in transport.calls if "rq.ne@example.invalid" in c["subject"])
     assert "1 membership claim waiting for you" in mail["body"]
+
+
+# --- majlis Qaideen: the claims line only ------------------------------------------------------------------------
+
+
+MAJLIS_QAID = "mq.albany@example.invalid"
+
+
+async def add_majlis_qaid(db, org, uid=93):
+    from src.db.mka_compliance import MkaComplianceCycle, MkaComplianceExpected
+
+    cycle = (await db.execute(select(MkaComplianceCycle).where(MkaComplianceCycle.org_id == org.id))).scalars().first()
+    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=cycle.id, email=MAJLIS_QAID, department="", level="local",
+                                 majlis="Albany", region="Northeast", role_title="Qaid", person_name="Mo Qaid"))
+    await add_user(db, org.id, uid, MAJLIS_QAID)
+    await add_attributes(db, uid, MAJLIS_QAID)
+    await db.commit()
+    return uid
+
+
+def majlis_scope(org, uid):
+    return Scope("filtered", org.id, "attribute_filter", uid, filter_field="majlis", filter_value="Albany")
+
+
+async def test_majlis_qaid_gets_only_the_claims_line_when_claims_wait(db, org, world, transport, on, test_mode):
+    uid, claimant = await add_majlis_qaid(db, org), 94
+    await add_user(db, org.id, claimant, "claimant2@example.invalid")
+    m1, m2 = await member(db, org, 1, "Northeast"), await member(db, org, 2, "Northeast")
+    for m in (m1, m2):
+        m.majlis = "Albany"
+    await db.commit()
+    await claim(db, org, m1, claimant)
+    await claim(db, org, m2, claimant)
+    with patch(SCOPE_PATCH, side_effect=scopes_for(org, {uid: majlis_scope(org, uid)})):
+        rep = await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
+    assert rep["digest"]["sent"] == 3  # the two existing recipients are unchanged, plus the majlis Qaid
+    mail = next(c for c in transport.calls if MAJLIS_QAID in c["subject"])
+    body = mail["body"]
+    assert "2 membership claims waiting for you" in body
+    assert "/dash/compliance/members" in body  # the line links to the members page
+    for compliance_section in ("Signed off", "In progress", "Not started", "Overdue", "Still to follow up"):
+        assert compliance_section not in body
+    assert "compliance update" not in mail["subject"].lower()
+
+
+async def test_majlis_qaid_with_no_claims_gets_nothing(db, org, world, transport, on, test_mode):
+    uid = await add_majlis_qaid(db, org)
+    with patch(SCOPE_PATCH, side_effect=scopes_for(org, {uid: majlis_scope(org, uid)})):
+        rep = await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
+    assert rep["digest"]["sent"] == 2 and rep["digest"]["skipped_nothing_outstanding"] == 1  # nothing for the majlis Qaid
+    assert not any(MAJLIS_QAID in c["subject"] for c in transport.calls)
+
+
+async def test_majlis_qaid_digest_is_once_per_week(db, org, world, transport, on, test_mode):
+    uid, claimant = await add_majlis_qaid(db, org), 94
+    await add_user(db, org.id, claimant, "claimant2@example.invalid")
+    m = await member(db, org, 1, "Northeast")
+    m.majlis = "Albany"
+    await db.commit()
+    await claim(db, org, m, claimant)
+    with patch(SCOPE_PATCH, side_effect=scopes_for(org, {uid: majlis_scope(org, uid)})):
+        await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
+        again = await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
+    assert again["digest"]["sent"] == 0
+    assert sum(MAJLIS_QAID in c["subject"] for c in transport.calls) == 1
+
+
+async def test_claim_count_error_rolls_back_to_a_savepoint_and_counts_zero(db, org):
+    """F7: a failing scope lookup must not poison the session (on Postgres an aborted transaction rejects every later
+    statement): its own writes are discarded, the caller's earlier work and the session survive."""
+    from src.services.mka.member_queue import claims_waiting_for
+
+    m = await member(db, org, 1, "Northeast")
+    org_id = org.id
+
+    async def broken(request, user, oid, slug, session):
+        session.add(MkaMemberAudit(org_id=org_id, action="inside_failed_lookup"))
+        await session.flush()
+        raise RuntimeError("scope lookup failed")
+
+    db.add(MkaMemberAudit(org_id=org_id, action="before_the_lookup"))
+    await db.flush()
+    with patch(SCOPE_PATCH, side_effect=broken):
+        assert await claims_waiting_for(db, org_id, 77, [m]) == 0
+    await db.commit()
+    actions = {a.action for a in (await db.execute(select(MkaMemberAudit))).scalars().all()}
+    assert actions == {"before_the_lookup"}

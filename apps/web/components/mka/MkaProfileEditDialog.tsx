@@ -29,6 +29,7 @@ import {
   adminLinkMember,
   adminUnlinkMember,
   listMembers,
+  memberLabel,
   memberName,
   type MemberRow,
 } from '@services/mka/memberQueue'
@@ -160,7 +161,7 @@ function LinkedMember({ userId, token }: { userId: number | string; token: strin
       {current ? (
         <div className="flex items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
-            {memberName(current)} · {current.majlis}
+            {memberLabel(current)} · {current.majlis}
           </p>
           <Button type="button" variant="outline" size="sm" onClick={() => run(() => adminUnlinkMember(current.id, token), 'Member unlinked')}>
             Unlink
@@ -187,7 +188,7 @@ function LinkedMember({ userId, token }: { userId: number | string; token: strin
               <option value="">Choose a member…</option>
               {options.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {memberName(m)} · {m.majlis}
+                  {memberLabel(m)} · {m.majlis}
                 </option>
               ))}
             </select>

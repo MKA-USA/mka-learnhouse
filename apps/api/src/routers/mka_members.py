@@ -7,7 +7,10 @@
   covers the member (maintainers, department Mohtamims, members and tokens get 403, as does an unknown member).
 * ``POST /claim/redeem``: any signed-in account. ALWAYS answers ``{"status": "submitted"}`` whatever the outcome.
 * ``GET ""`` (``org_slug``, ``state``), ``POST /claims/{id}/approve|reject``: the Qaid queue. Scope is
-  ``scope_manages_member`` (admins, superadmins, majlis/region Qaideen); everybody else gets 403.
+  ``scope_manages_member`` (admins, superadmins, majlis/region Qaideen); everybody else gets 403. Row identity follows
+  the report tiers (``member_identity``). Approve/reject lock the member row first (a deadlock answers 409); approve
+  needs the claimant in the member's org. A ``provisional_link`` claim (a self-claim linked the member provisionally):
+  approve confirms the link, reject unlinks. A ``contested_provisional`` approval swaps the provisional holder out.
 * ``POST /{member_id}/link`` and ``/unlink``: org ADMIN (role 1) or superadmin only, never maintainers or Qaideen.
 * ``GET /report`` (``org_slug``, ``course_uuid``): member-wide course report. Scope is ``resolve_scope`` exactly as for the
   compliance reports (membership, MFA, token rights). Every viewer gets rollups, a per-lesson breakdown and ``rows``;
@@ -24,7 +27,8 @@ import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, update
+from sqlalchemy import delete
+from sqlalchemy.exc import DBAPIError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -33,6 +37,7 @@ from src.db import mka_member as _mka_member  # noqa: F401  (registers the roste
 from src.db.courses.courses import Course
 from src.db.mka_member import MkaMember, MkaMemberClaim, MkaMemberCourse, utcnow
 from src.db.organizations import Organization
+from src.db.user_organizations import UserOrganization
 from src.db.users import User
 from src.routers.mka_attributes import _resolve_admin, _target_user
 from src.security.auth import get_authenticated_user
@@ -41,7 +46,7 @@ from src.services.mka import member_claim_token as claim_token
 from src.services.mka import member_queue as queue
 from src.services.mka import member_reports as reports
 from src.services.mka import members_import as imp
-from src.services.mka.member_link import audit, link_member, unlink_member
+from src.services.mka.member_link import audit, link_member, unlink_in_transaction, unlink_member
 from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
@@ -181,7 +186,8 @@ async def _claim_in_scope(
 
 
 async def _require_open(db_session: AsyncSession, claim: MkaMemberClaim) -> None:
-    """409 unless the claim is pending and younger than 60 days (a stale one is flipped to ``expired`` first)."""
+    """409 unless the claim is pending and still open (a stale one is flipped to ``expired`` first; a provisional
+    link claim never ages out)."""
     if claim.status == "pending" and queue.is_expired(claim):
         await queue.expire_stale(db_session, claim.org_id)
         raise HTTPException(status_code=409, detail="This claim has expired")
@@ -189,15 +195,57 @@ async def _require_open(db_session: AsyncSession, claim: MkaMemberClaim) -> None
         raise HTTPException(status_code=409, detail="This claim is no longer pending")
 
 
-async def _decide(db_session: AsyncSession, claim_id: int, status: str, actor: Optional[int]) -> bool:
-    """Conditional write: only a claim that is STILL pending changes. True when this call made the transition
-    (callers audit only then). Does not commit."""
-    result = await db_session.execute(
-        update(MkaMemberClaim)
-        .where(MkaMemberClaim.id == claim_id, MkaMemberClaim.status == "pending")  # type: ignore[arg-type]
-        .values(status=status, decided_by=actor, decided_at=utcnow())
-    )
-    return result.rowcount == 1
+_decide = queue.decide_claim  # conditional write: only a claim that is STILL pending changes (does not commit)
+
+_LOCK_CONFLICT_SQLSTATES = {"40P01", "40001"}  # Postgres: deadlock_detected, serialization_failure
+
+
+def _is_lock_conflict(exc: DBAPIError) -> bool:
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None) or getattr(getattr(orig, "__cause__", None), "sqlstate", None)
+    return code in _LOCK_CONFLICT_SQLSTATES
+
+
+async def _decision(db_session: AsyncSession, work):
+    """Run one Qaid decision. A deadlock or serialization failure (two decisions racing on one member) is a 409, not a
+    500: nothing was written and the Qaid can simply retry."""
+    try:
+        return await work
+    except DBAPIError as exc:
+        if not _is_lock_conflict(exc):
+            raise
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail="Another decision on this member is in progress; try again")
+
+
+async def _lock_member(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int) -> MkaMember:
+    """Lock the member row FIRST (every decision takes member then claim, so two decisions on one member queue up
+    instead of deadlocking), then reload the member and claim as they are now."""
+    member = (
+        await db_session.execute(
+            select(MkaMember).where(MkaMember.id == member_id).with_for_update().execution_options(populate_existing=True)
+        )
+    ).scalars().one()
+    await db_session.refresh(claim)
+    return member
+
+
+async def _claimant_in_org(db_session: AsyncSession, claimant: int, org_id: int) -> bool:
+    return (
+        await db_session.execute(
+            select(UserOrganization.user_id).where(UserOrganization.user_id == claimant, UserOrganization.org_id == org_id)
+        )
+    ).first() is not None
+
+
+async def _supersede(db_session: AsyncSession, claim_id: int, *, org_id: int, member_id: int, claimant: int, actor: int, reason: str) -> None:
+    """Close a claim that can no longer be approved (conditional, audited only on transition) and commit."""
+    if await _decide(db_session, claim_id, "superseded", actor):
+        await audit(
+            db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
+            action="claim_superseded", reason=reason,
+        )
+    await db_session.commit()
 
 
 @router.post("/claims/{claim_id:int}/approve")
@@ -210,8 +258,14 @@ async def api_approve_claim(
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
+    return await _decision(db_session, _approve(db_session, claim, int(member.id), actor))  # type: ignore[arg-type]
+
+
+async def _approve(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, actor: int) -> dict:
+    claim_id = int(claim.id)  # type: ignore[arg-type]
+    member = await _lock_member(db_session, claim, member_id)
     await _require_open(db_session, claim)
-    org_id, member_id, claimant = member.org_id, int(member.id), claim.user_id  # type: ignore[arg-type]
+    org_id, claimant = member.org_id, claim.user_id  # type: ignore[arg-type]
     approved_audit = dict(org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="claim_approved")
 
     async def finish_approved() -> dict:
@@ -224,9 +278,36 @@ async def api_approve_claim(
             raise HTTPException(status_code=409, detail="This claim is no longer pending")
         return {"status": "approved"}
 
+    # A provisional link: the Qaid confirms it (hard link). A claim whose link is gone or belongs to somebody else is stale.
+    if claim.reason == queue.PROVISIONAL:
+        if member.user_id == claimant and member.link_status == "provisional":
+            if await queue.confirm_provisional(
+                db_session, claim_id=claim_id, member_id=member_id, org_id=org_id, claimant=claimant, actor=actor
+            ):
+                return {"status": "approved"}
+            raise HTTPException(status_code=409, detail="This claim is no longer pending")
+        if member.user_id != claimant:
+            await _supersede(
+                db_session, claim_id, org_id=org_id, member_id=member_id, claimant=claimant, actor=actor,
+                reason="provisional link no longer held",
+            )
+            raise HTTPException(status_code=409, detail="This member is no longer linked to that account")
+        return await finish_approved()  # already confirmed (admin link, auto-confirm race)
+
     # Already linked to THIS claimant (an earlier approval, an admin link): the claim is simply approved.
     if member.user_id == claimant:
         return await finish_approved()
+
+    # Every path below LINKS the claimant: the claimant must belong to the member's org.
+    if not await _claimant_in_org(db_session, claimant, org_id):
+        await _supersede(
+            db_session, claim_id, org_id=org_id, member_id=member_id, claimant=claimant, actor=actor,
+            reason="claimant is not a member of the org",
+        )
+        raise HTTPException(status_code=409, detail="That account is not a member of this organization")
+
+    if claim.reason == queue.CONTESTED:
+        return await _approve_contested(db_session, claim_id, member, claimant, actor)
 
     # Stage the approval in a savepoint BEFORE linking, so it commits atomically with the link (link_member commits
     # the session's pending work). A claim that is no longer pending (a concurrent reject) must never link.
@@ -246,11 +327,50 @@ async def api_approve_claim(
     ).scalar_one_or_none()
     if current == claimant:  # a concurrent approval linked this very claimant a moment ago
         return await finish_approved()
-    if await _decide(db_session, claim_id, "superseded", actor):
-        await audit(
-            db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="claim_superseded"
+    await _supersede(
+        db_session, claim_id, org_id=org_id, member_id=member_id, claimant=claimant, actor=actor, reason=None  # type: ignore[arg-type]
+    )
+    raise HTTPException(status_code=409, detail="This member could not be linked")
+
+
+async def _approve_contested(
+    db_session: AsyncSession, claim_id: int, member: MkaMember, claimant: int, actor: int
+) -> dict:
+    """The claimant matched a member who is only PROVISIONALLY linked to somebody else, and the Qaid picks the
+    claimant: unlink the holder, link the claimant (confirmed) in ONE transaction, supersede the holder's own
+    ``provisional_link`` claim and audit both. 409 if the member was confirmed in the meantime. A member that was
+    unlinked meanwhile is simply linked."""
+    member_id, org_id, holder = int(member.id), member.org_id, member.user_id  # type: ignore[arg-type]
+    if holder is not None and member.link_status != "provisional":
+        await _supersede(
+            db_session, claim_id, org_id=org_id, member_id=member_id, claimant=claimant, actor=actor,
+            reason="member already confirmed",
         )
-    await db_session.commit()
+        raise HTTPException(status_code=409, detail="This member's link was already confirmed")
+    staged = await db_session.begin_nested()
+    if not await _decide(db_session, claim_id, "approved", actor):
+        await staged.rollback()
+        raise HTTPException(status_code=409, detail="This claim is no longer pending")
+    await audit(
+        db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
+        action="claim_approved", reason="replaces provisional holder" if holder is not None else None,
+    )
+    if holder is not None:
+        holder_claim = await _pending_claim_id(db_session, member_id, holder)
+        if await _decide(db_session, holder_claim, "superseded", actor):
+            await audit(
+                db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=holder,
+                action="claim_superseded", reason="provisional link replaced by a Qaid decision",
+            )
+        if await unlink_in_transaction(db_session, member_id, actor) == "lost":
+            await staged.rollback()
+            raise HTTPException(status_code=409, detail="This member's link changed; try again")
+    if await link_member(db_session, member_id, claimant, "qaid_approved", actor):  # commits the whole swap
+        return {"status": "approved"}
+    await staged.rollback()  # the unlink and approval are discarded together: the holder keeps the member
+    await _supersede(
+        db_session, claim_id, org_id=org_id, member_id=member_id, claimant=claimant, actor=actor, reason="could not be linked"
+    )
     raise HTTPException(status_code=409, detail="This member could not be linked")
 
 
@@ -265,14 +385,40 @@ async def api_reject_claim(
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
+    return await _decision(
+        db_session, _reject(db_session, claim, int(member.id), actor, body.reason if body and body.reason else None)  # type: ignore[arg-type]
+    )
+
+
+async def _reject(db_session: AsyncSession, claim: MkaMemberClaim, member_id: int, actor: int, reason: Optional[str]) -> dict:
+    claim_id = int(claim.id)  # type: ignore[arg-type]
+    member = await _lock_member(db_session, claim, member_id)
     await _require_open(db_session, claim)
-    org_id, member_id, claimant = member.org_id, member.id, claim.user_id
+    org_id, claimant = member.org_id, claim.user_id
+
+    if claim.reason == queue.PROVISIONAL and member.user_id == claimant and member.link_status == "provisional":
+        # Rejecting a provisional link takes it back: the account is detached from the roster row (its own course
+        # progress stays on the account), the profile AMC is cleared and claim_epoch bumped (unlink_member's work).
+        staged = await db_session.begin_nested()
+        if not await _decide(db_session, claim_id, "rejected", actor):
+            await staged.rollback()
+            raise HTTPException(status_code=409, detail="This claim is no longer pending")
+        await audit(
+            db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
+            action="provisional_rejected", reason=reason,
+        )
+        if await unlink_in_transaction(db_session, member_id, actor) == "lost":
+            await staged.rollback()
+            raise HTTPException(status_code=409, detail="This member's link changed; try again")
+        await db_session.commit()
+        return {"status": "rejected"}
+
     if not await _decide(db_session, claim_id, "rejected", actor):
         await db_session.rollback()
         raise HTTPException(status_code=409, detail="This claim is no longer pending")
     await audit(
         db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
-        action="claim_rejected", reason=(body.reason if body and body.reason else None),
+        action="claim_rejected", reason=reason,
     )
     await db_session.commit()
     return {"status": "rejected"}
@@ -362,6 +508,7 @@ async def api_member_report(
     response.headers["Cache-Control"] = "private, no-store"
     scope = await resolve_scope(request, current_user, None, org_slug, db_session)
     _link, course = await reports.resolve_report_course(db_session, scope, course_uuid)  # 403 / 404
+    await queue.confirm_stale_provisional(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting
     return await reports.member_report(db_session, scope, course)
 
 

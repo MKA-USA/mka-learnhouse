@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
-from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
 from src.db.mka_user_profile import MkaUserProfile
 from src.db.organizations import Organization
 from src.db.users import User
@@ -80,6 +80,41 @@ async def test_link_sets_profile_and_audits(db, org):
     assert (s["amc_id"], s["majlis"], s["region"], s["tanzeem"]) == ("1001", "Dallas", "Gulf", "khadim")
     linked = await audits(db, "linked")
     assert len(linked) == 1 and (linked[0].member_id, linked[0].user_id, linked[0].reason) == (m.id, u.id, "admin")
+
+
+async def test_link_member_confirmed_by_default_provisional_on_request(db, org):
+    a, b = await mk_user(db, 1), await mk_user(db, 2)
+    m1, m2 = await mk_member(db, org.id, 1, amc="1001"), await mk_member(db, org.id, 2, amc="1002")
+    assert await link_member(db, m1.id, a.id, "admin", None) is True
+    assert await link_member(db, m2.id, b.id, "signup_amc", None, provisional=True) is True
+    await db.refresh(m1)
+    await db.refresh(m2)
+    assert (m1.link_status, m1.provisional_until) == ("confirmed", None)
+    assert m2.link_status == "provisional" and timedelta(days=29, hours=23) < m2.provisional_until - utcnow() <= timedelta(days=30)
+    assert (await profile_status(db, b.id))["amc_id"] == "1002"  # the roster writes the profile either way
+    assert [a.reason for a in await audits(db, "linked")] == ["admin", "signup_amc (provisional)"]
+
+
+async def test_provisional_link_keeps_the_claimants_own_pending_claim_but_supersedes_others(db, org):
+    me, rival = await mk_user(db, 1), await mk_user(db, 2)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    db.add_all([
+        MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=me.id, source="signup_amc", status="pending", reason="provisional_link"),
+        MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=rival.id, source="signup_amc", status="pending", reason="last_name_mismatch"),
+    ])
+    await db.commit()
+    assert await link_member(db, m.id, me.id, "signup_amc", None, provisional=True) is True
+    by_user = {c.user_id: c.status for c in (await db.execute(select(MkaMemberClaim))).scalars().all()}
+    assert by_user == {me.id: "pending", rival.id: "superseded"}  # my claim is the Qaid's confirm item
+
+
+async def test_unlink_clears_link_status_and_provisional_until(db, org):
+    u = await mk_user(db, 1)
+    m = await mk_member(db, org.id, 1, amc="1001")
+    await link_member(db, m.id, u.id, "signup_amc", None, provisional=True)
+    await unlink_member(db, m.id, actor_user_id=u.id)
+    await db.refresh(m)
+    assert (m.user_id, m.link_status, m.provisional_until, m.claim_method) == (None, None, None, None)
 
 
 async def test_link_overwrites_existing_profile_values(db, org):

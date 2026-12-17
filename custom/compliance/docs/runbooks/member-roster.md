@@ -14,11 +14,12 @@ Audience: the person running the provisioner. Design: `docs/superpowers/specs/20
    cd custom/compliance/apps/provisioner
    bun run lh members-import <file.csv>
    ```
-   Add `--partial` for a delta file (nobody is deactivated). Without `--partial` the file is treated as a full export and absent members are marked inactive (never deleted).
+   Add `--partial` for a delta file (nobody is deactivated). Without `--partial` the file is treated as a full export and absent members are marked inactive; inactive rows are purged after 2 years (the report shows the count).
 3. **Compare counts by majlis** in the report with the Tajneed totals in the Reporting Center (52 majalis). Rejects show line numbers and reasons only. An unknown majlis rejects the row (the import never guesses): fix the export or add an alias in `MAJLIS_ALIASES`, then dry-run again. Do not apply until the counts match or each gap is explained.
 4. **Apply on dev:** `bun run lh members-import <file.csv> --apply --confirm-staging`.
 5. **Review automatch and pending claims.** The report lists auto-links; pending claims are in the Qaid queue (`GET /mka/members`). Spot-check a few linked profiles (majlis, AMC ID).
-   An AMC ID typed at sign-up or in the profile gate always creates a pending claim for the Qaid (decided 2026-12-16), because AMC IDs appear in leadership reports.
+   **Provisional links** (decided 2026-12-16): an AMC ID typed at sign-up or in the profile gate whose last name matches links the member **provisionally** at once (course access works immediately) and queues a "Linked, unconfirmed" item for the Qaid, who confirms or rejects it. With no decision it becomes a hard link after 30 days. A last-name mismatch links nothing and waits for the Qaid; a member provisionally held by someone else queues a contested claim (approving it swaps the holder). Reports count provisional links as claimed and show an "unconfirmed" number. Rejecting unlinks the account from the roster row (its own course progress stays on the account).
+   Majlis Qaideen also get the weekly "N membership claims waiting for you" line (only that line), linking to `/orgs/<slug>/dash/compliance/members`.
 6. **Pilot with 2 Qaideen:** each mints a claim link for a member, a member redeems it, the Qaid approves a mismatch from the queue, and the member report shows the result.
 7. **Prod** (only after the approval above and a recent Coolify DB backup): dry-run first with `bun run lh:prod members-import <file.csv> --confirm-prod ilm.mkausa.org`, compare counts again, then re-run with `--apply --confirm-prod ilm.mkausa.org --write`.
 8. **Delete the CSV** from the machine once the import is confirmed. Nothing in the repo or in `out/` holds member data.

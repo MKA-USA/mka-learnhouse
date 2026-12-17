@@ -128,7 +128,7 @@ v1_router.include_router(  # MKA fork: course audience; session (author/admin of
     tags=["mka-course-audience"],
     dependencies=[Depends(require_authenticated_user_or_api_token)],
 )
-v1_router.include_router(  # MKA fork: member roster (Salesforce import); admin session or Full Access org API token, gated per handler
+v1_router.include_router(  # MKA fork: member roster (import, Qaid queue, claim links, reports, member courses); session or org API token, gated per handler
     mka_members_router_module.router,
     prefix="/mka/members",
     tags=["mka-members"],

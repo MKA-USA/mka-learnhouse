@@ -8,7 +8,7 @@
 
 Rules (spec "Import"):
 * the import never guesses a majlis: an unknown one rejects the row (``canonical_majlis`` + aliases only);
-* non-Khadim rows and suppressed contacts (legacy table; nothing writes it now) are skipped and counted, never stored;
+* non-Khadim rows are skipped and counted, never stored;
 * an AMC ID given to two contacts in one file rejects both rows;
 * a full export deactivates members absent from it (never deletes); a partial file deactivates nobody
   except contacts the file itself shows as moved out / inactive;
@@ -27,7 +27,7 @@ from typing import Any, Optional
 from sqlmodel import delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.mka_member import MkaMember, MkaMemberImport, MkaMemberSuppression, utcnow
+from src.db.mka_member import MkaMember, MkaMemberImport, utcnow
 from src.services.users.mka_profile import (
     canonical_majlis,
     normalize_amc_id,
@@ -97,7 +97,6 @@ class ImportReport:
     deactivated: int = 0
     purged: int = 0
     skipped_non_khadim: int = 0
-    skipped_suppressed: int = 0
     by_region: dict[str, int] = field(default_factory=dict)
     by_majlis: dict[str, int] = field(default_factory=dict)
     rejects: list[dict[str, Any]] = field(default_factory=list)
@@ -107,11 +106,6 @@ class ImportReport:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-def contact_hash(org_id: int, sf_contact_id: str) -> str:
-    """Suppression key: sha256(org_id + sf_contact_id)."""
-    return hashlib.sha256(f"{org_id}{sf_contact_id}".encode("utf-8")).hexdigest()
 
 
 def _decode(data: bytes) -> str:
@@ -271,19 +265,11 @@ async def run_import(
         m.sf_contact_id: m
         for m in (await db.execute(select(MkaMember).where(MkaMember.org_id == org_id))).scalars().all()
     }
-    suppressed = set(
-        (await db.execute(select(MkaMemberSuppression.contact_hash).where(MkaMemberSuppression.org_id == org_id)))
-        .scalars()
-        .all()
-    )
 
     # --- classify rows -------------------------------------------------------------------------------
     candidates: list[_Candidate] = []
     moved_out: set[str] = set()  # existing contacts the file shows as no longer Khadim
     for r in parsed.rows:
-        if contact_hash(org_id, r.sf_contact_id) in suppressed:
-            report.skipped_suppressed += 1
-            continue
         if not r.tanzeem:
             _reject(rejects, r, "missing_tanzeem")
             continue

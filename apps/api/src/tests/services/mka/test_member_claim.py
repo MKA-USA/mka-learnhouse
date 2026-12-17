@@ -1,13 +1,14 @@
 """MKA fork: AMC claim at sign-up / profile gate and import auto-match (synthetic data only)."""
 
 from datetime import datetime
-from unittest.mock import patch
+from datetime import timedelta
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 
-from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim
+from src.db.mka_member import MkaMember, MkaMemberAudit, MkaMemberClaim, utcnow
 from src.db.mka_user_profile import MkaUserProfile
 from src.db.user_organizations import UserOrganization
 from src.db.users import User
@@ -75,15 +76,19 @@ async def audit_actions(db):
     return [a.action for a in (await db.execute(select(MkaMemberAudit).order_by(MkaMemberAudit.id))).scalars().all()]
 
 
-async def test_self_claim_with_matching_last_name_goes_pending(db, org):
+async def test_self_claim_match_links_provisionally(db, org):
     u = await mk_user(db, org, 1)
     m = await mk_member(db, org.id, 1, "1001")
-    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    with patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()) as sync:
+        await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    sync.assert_awaited_once()  # course groups follow at once: the member gets access right away
+    assert sync.await_args.args[1] == u.id
     m = await fresh(db, MkaMember, m.id)
-    assert m.user_id is None and m.claim_method is None  # never linked by a self-claim
-    (c,) = await claims(db)
-    assert (c.member_id, c.user_id, c.status, c.source, c.reason) == (m.id, u.id, "pending", "profile_gate", "last_name_match")
-    assert "claim_pending" in await audit_actions(db)
+    assert (m.user_id, m.claim_method, m.link_status) == (u.id, "signup_amc", "provisional")
+    assert timedelta(days=29, hours=23) < m.provisional_until - utcnow() <= timedelta(days=30)
+    (c,) = await claims(db)  # the Qaid's confirm item
+    assert (c.member_id, c.user_id, c.status, c.source, c.reason) == (m.id, u.id, "pending", "profile_gate", "provisional_link")
+    assert await audit_actions(db) == ["claim_pending", "linked"]
 
 
 async def test_self_claim_outcome_identical_for_match_and_mismatch(db, org):
@@ -93,12 +98,66 @@ async def test_self_claim_outcome_identical_for_match_and_mismatch(db, org):
     m2 = await mk_member(db, org.id, 2, "1002", last="Khan")
     assert await claim_by_amc(db, request(), match, "1001", "signup_amc") is None
     assert await claim_by_amc(db, request(), mismatch, "1002", "signup_amc") is None
-    assert (await fresh(db, MkaMember, m1.id)).user_id is None and (await fresh(db, MkaMember, m2.id)).user_id is None
+    assert (await fresh(db, MkaMember, m1.id)).user_id == match.id  # provisional
+    assert (await fresh(db, MkaMember, m2.id)).user_id is None  # mismatch: no link
     by_member = {c.member_id: c for c in await claims(db)}
-    assert (by_member[m1.id].status, by_member[m1.id].reason) == ("pending", "last_name_match")
+    assert (by_member[m1.id].status, by_member[m1.id].reason) == ("pending", "provisional_link")
     assert (by_member[m2.id].status, by_member[m2.id].reason) == ("pending", "last_name_mismatch")
     assert by_member[m1.id].source == by_member[m2.id].source == "signup_amc"
-    assert await audit_actions(db) == ["claim_pending", "claim_pending"]
+
+
+async def test_contested_provisional_creates_pending_no_link(db, org):
+    holder = await mk_user(db, org, 1, last="Khan")
+    other = await mk_user(db, org, 2, last="Khan")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    await claim_by_amc(db, request(), holder, "1001", "signup_amc")
+    await claim_by_amc(db, request(), other, "1001", "signup_amc")
+    m = await fresh(db, MkaMember, m.id)
+    assert (m.user_id, m.link_status) == (holder.id, "provisional")  # the first claimant keeps the link
+    by_user = {c.user_id: c for c in await claims(db)}
+    assert by_user[holder.id].reason == "provisional_link" and by_user[holder.id].status == "pending"
+    assert (by_user[other.id].reason, by_user[other.id].status) == ("contested_provisional", "pending")
+
+
+async def test_provisional_holder_with_other_last_name_is_not_contested(db, org):
+    holder = await mk_user(db, org, 1, last="Khan")
+    stranger = await mk_user(db, org, 2, last="Rana")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    await claim_by_amc(db, request(), holder, "1001", "signup_amc")
+    await claim_by_amc(db, request(), stranger, "1001", "signup_amc")
+    assert {c.user_id for c in await claims(db)} == {holder.id}  # no claim, no hint
+    assert "already_linked" in await audit_actions(db)
+    assert (await fresh(db, MkaMember, m.id)).user_id == holder.id
+
+
+async def test_confirmed_link_is_already_linked_even_for_matching_name(db, org):
+    holder = await mk_user(db, org, 1, last="Khan")
+    other = await mk_user(db, org, 2, last="Khan")
+    m = await mk_member(db, org.id, 1, "1001", last="Khan")
+    m.user_id, m.link_status = holder.id, "confirmed"
+    db.add(m)
+    await db.commit()
+    await claim_by_amc(db, request(), other, "1001", "signup_amc")
+    assert await claims(db) == []
+    assert "already_linked" in await audit_actions(db)
+
+
+async def test_rejected_claim_blocks_a_new_provisional_link(db, org):
+    u = await mk_user(db, org, 1)
+    m = await mk_member(db, org.id, 1, "1001")
+    db.add(MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=u.id, source="signup_amc", status="rejected", reason="provisional_link"))
+    await db.commit()
+    await claim_by_amc(db, request(), u, "1001", "signup_amc")
+    assert (await fresh(db, MkaMember, m.id)).user_id is None  # the Qaid already said no
+    assert [c.status for c in await claims(db)] == ["rejected"]
+
+
+async def test_repeat_self_claim_does_not_duplicate(db, org):
+    u = await mk_user(db, org, 1)
+    await mk_member(db, org.id, 1, "1001")
+    await claim_by_amc(db, request(), u, "1001", "signup_amc")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")  # now holds a row: already_linked
+    assert len(await claims(db)) == 1
 
 
 async def test_claim_name_mismatch_creates_pending(db, org):
@@ -160,12 +219,12 @@ async def test_claim_rate_limited_after_5(db, org, fake_rate_limit):
     assert "mka_claim:ip:8.8.8.8" in fake_rate_limit.counts
 
 
-async def test_claim_ip_limit_20_per_hour(db, org):
-    users = [await mk_user(db, org, i) for i in range(1, 22)]
+async def test_claim_ip_limit_200_per_hour(db, org):
+    users = [await mk_user(db, org, i) for i in range(1, 203)]
     m = await mk_member(db, org.id, 1, "1001")
-    for u in users[:20]:
+    for u in users[:200]:
         await claim_by_amc(db, request("8.8.4.4"), u, "9999", "profile_gate")
-    await claim_by_amc(db, request("8.8.4.4"), users[20], "1001", "profile_gate")
+    await claim_by_amc(db, request("8.8.4.4"), users[200], "1001", "profile_gate")
     assert (await fresh(db, MkaMember, m.id)).user_id is None
     assert (await audit_actions(db))[-1] == "rate_limited"
 
@@ -204,8 +263,12 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
                 "tanzeem": None, "claim": "submitted"}
     for name, out in non_linking.items():
         assert out == expected, name
-    linked = await put_me(db, match, "1001")  # a matching self-claim is pending too: same response, nothing else differs
-    assert {k: v for k, v in linked.items() if k != "amc_id"} == {k: v for k, v in expected.items() if k != "amc_id"}
+    contested_user = await mk_user(db, org, 7)
+    linked = await put_me(db, match, "1001")  # a matching self-claim links provisionally: same response
+    contested = await put_me(db, contested_user, "1001")  # provisionally held by somebody else: same response
+    # amc_id is the profile's own field: the roster writes it onto the provisionally linked account
+    for out in (linked, contested):
+        assert {k: v for k, v in out.items() if k != "amc_id"} == {k: v for k, v in expected.items() if k != "amc_id"}
     assert "claim" not in await r.api_put_me(
         body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db
     )
@@ -217,9 +280,9 @@ async def test_google_signup_claims_via_profile_put(db, org):
     assert (await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == u.id))).first() is None
     out = await put_me(db, u, "1001")
     assert out["claim"] == "submitted"
-    assert (await fresh(db, MkaMember, m.id)).user_id is None  # pending for the Qaid, never linked by self
+    assert (await fresh(db, MkaMember, m.id)).user_id == u.id  # provisionally linked, the Qaid confirms
     (c,) = await claims(db)
-    assert (c.member_id, c.user_id, c.status, c.reason) == (m.id, u.id, "pending", "last_name_match")
+    assert (c.member_id, c.user_id, c.status, c.reason) == (m.id, u.id, "pending", "provisional_link")
 
 
 async def _signup_user(db) -> User:
@@ -231,16 +294,16 @@ async def _signup_user(db) -> User:
     return u
 
 
-async def test_signup_hook_with_explicit_org_goes_pending(db, org, other_org):
+async def test_signup_hook_with_explicit_org_links_provisionally(db, org, other_org):
     from src.services.users.mka_profile import save_signup_profile
 
     u = await _signup_user(db)  # no org membership yet; roster rows exist in two orgs
     m = await mk_member(db, org.id, 1, "1001")
     other = await mk_member(db, other_org.id, 2, "1001")
     await save_signup_profile(db, u, MkaProfileIn(majlis="Dallas", amc_id="1001"), org_id=org.id, request=request())
-    assert (await fresh(db, MkaMember, m.id)).user_id is None and (await fresh(db, MkaMember, other.id)).user_id is None
+    assert (await fresh(db, MkaMember, m.id)).user_id == u.id and (await fresh(db, MkaMember, other.id)).user_id is None
     (c,) = await claims(db)  # one pending claim, in the org being joined only
-    assert (c.org_id, c.member_id, c.source, c.reason) == (org.id, m.id, "signup_amc", "last_name_match")
+    assert (c.org_id, c.member_id, c.source, c.reason) == (org.id, m.id, "signup_amc", "provisional_link")
 
 
 async def test_signup_hook_without_org_never_claims(db, org):

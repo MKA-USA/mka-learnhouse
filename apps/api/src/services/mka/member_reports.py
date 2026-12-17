@@ -10,11 +10,15 @@ Denominator: ``mka_member`` rows with ``active=true`` in the viewer's scope. Per
 Scope (decided by ``compliance_scope.resolve_scope``, the same resolver the compliance reports use) limits the members
 and sets how much identity each ``rows`` entry carries. The server enforces the tiers; the client never filters:
 
-* ``filtered`` majlis (majlis Qaid)      ``first_name``, ``last_name``, ``amc_id``, ``email``, ``claimed``;
+* ``filtered`` majlis (majlis Qaid)      ``first_name``, ``last_name``, ``amc_id``, ``email``, ``claimed``, ``confirmed``;
 * ``filtered`` region (regional Qaid)    ``first_name``, ``last_initial``, ``amc_id``;
 * ``all`` (national / admin) and ``filtered`` department (department head: all members, only for courses whose
   member-wide setting names that department, 403 otherwise)   ``first_name``, ``amc_id``;
 * ``own`` / ``none``                     403.
+
+The tiers live in ``member_identity`` (the Qaid queue uses them too). A provisional link (a self-claim a Qaid has not
+confirmed yet) counts as linked everywhere (the endpoint auto-confirms stale ones first); rollups add ``unconfirmed`` (those links) and ``claimed`` (incl. them), and
+only majlis-tier rows carry ``confirmed``.
 
 ``last_name`` / ``email`` / ``user_id`` / ``sf_contact_id`` never leave the majlis tier. ``lessons`` breaks the course down
 per published lesson (completions and rate against the whole visible active roster, by region and by majlis).
@@ -36,6 +40,7 @@ from src.db.courses.courses import Course
 from src.db.mka_member import MkaMember, MkaMemberCourse
 from src.services.mka import trail_counts
 from src.services.mka.compliance_scope import Scope, uuid_candidates
+from src.services.mka.member_identity import is_majlis_tier, tier_identity
 
 STATES = ("not_claimed", "not_started", "in_progress", "completed")
 MEMBER_COLUMNS = {"region": MkaMember.region, "majlis": MkaMember.majlis}
@@ -114,12 +119,13 @@ def _state(user_id: Optional[int], done: int, total: int) -> str:
 
 
 def _bucket() -> dict:
-    return {"total": 0, **{s: 0 for s in STATES}}
+    return {"total": 0, **{s: 0 for s in STATES}, "unconfirmed": 0}
 
 
 def _finish(bucket: dict) -> dict:
     total = bucket["total"]
-    bucket["claim_rate"] = round((total - bucket["not_claimed"]) / total, 4) if total else 0.0
+    bucket["claimed"] = total - bucket["not_claimed"]  # provisional links included
+    bucket["claim_rate"] = round(bucket["claimed"] / total, 4) if total else 0.0
     return bucket
 
 
@@ -129,15 +135,12 @@ def _rolled(groups: dict[tuple, dict], keys: tuple[str, ...]) -> list[dict]:
 
 def _identity(scope: Scope, m) -> dict:
     """The identity fields of one row, by the viewer's tier (see the module docstring)."""
-    if scope.kind == "filtered" and scope.filter_field == "majlis":
-        return {
-            "first_name": m.first_name, "last_name": m.last_name, "amc_id": m.amc_id, "email": m.sf_email,
-            "claimed": m.user_id is not None,
-        }
-    if scope.kind == "filtered" and scope.filter_field == "region":
-        last = (m.last_name or "").strip()
-        return {"first_name": m.first_name, "last_initial": f"{last[0]}." if last else "", "amc_id": m.amc_id}
-    return {"first_name": m.first_name, "amc_id": m.amc_id}
+    out = tier_identity(scope, m)
+    if is_majlis_tier(scope):
+        out["email"] = m.sf_email
+        out["claimed"] = m.user_id is not None
+        out["confirmed"] = m.user_id is not None and m.link_status != "provisional"
+    return out
 
 
 async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
@@ -147,7 +150,7 @@ async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
         await db.execute(
             select(
                 MkaMember.id, MkaMember.first_name, MkaMember.last_name, MkaMember.amc_id, MkaMember.sf_email,
-                MkaMember.majlis, MkaMember.region, MkaMember.user_id,
+                MkaMember.majlis, MkaMember.region, MkaMember.user_id, MkaMember.link_status,
             )
             .where(MkaMember.org_id == scope.org_id, MkaMember.active.is_(True), *_scope_clauses(scope))  # type: ignore[attr-defined]
             .order_by(MkaMember.id)  # type: ignore[arg-type]
@@ -167,9 +170,11 @@ async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
     for m in members:
         n_done = done.get(m.user_id, 0) if m.user_id is not None else 0
         state = _state(m.user_id, n_done, total)
+        provisional = m.user_id is not None and m.link_status == "provisional"
         for bucket in (overall, by_region.setdefault((m.region,), _bucket()), by_majlis.setdefault((m.region, m.majlis), _bucket())):
             bucket["total"] += 1
             bucket[state] += 1
+            bucket["unconfirmed"] += provisional
         rows.append({
             "member_id": m.id, "state": state, "steps_done": n_done, "steps_total": total,
             "majlis": m.majlis, "region": m.region, **_identity(scope, m),

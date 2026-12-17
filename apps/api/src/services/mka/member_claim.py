@@ -8,10 +8,14 @@ Org: a claim only matches roster rows of ONE explicit org (sign-up passes the or
 the org(s) the account already belongs to. No org at all -> ``claim_no_org`` (audited), nothing linked.
 Rate limiting fails CLOSED: if the limiter errors there is no lookup and no link (``rate_limit_unavailable``).
 
-A self-claim NEVER links (decided 2026-12-16, because AMC IDs appear in leadership reports): an AMC ID that resolves
-to an active, unlinked member always creates a pending claim for the Qaid, with reason ``last_name_match`` or
-``last_name_mismatch`` so the Qaid can tell them apart. Only the Qaid's approval, an admin, verified-email automatch,
-a profile that already holds the AMC (``automatch`` rule 1) or a claim link links.
+A self-claim whose last name matches links PROVISIONALLY (decided 2026-12-16: "sign up and temporarily link, and
+once it's confirmed it becomes a hard link"): the roster row is linked at once (``link_status='provisional'``, course
+access and the profile AMC follow) and a pending claim with reason ``provisional_link`` is the Qaid's confirm item.
+The Qaid confirms or rejects it; with no decision it auto-confirms after 30 days (``member_queue``). A last-name
+mismatch links nothing and waits for the Qaid (``last_name_mismatch``). A member that is provisionally linked to
+somebody else gets a pending ``contested_provisional`` claim (matching last name only), never a link. A confirmed
+link is ``already_linked``. Verified-email automatch, a profile that already holds the AMC, a claim link, a Qaid or an
+admin link confirmed.
 
 Transactions: every audit/claim row for an outcome is added right before one commit at the end of ``claim_by_amc``
 (never half-written state).
@@ -39,12 +43,12 @@ logger = logging.getLogger(__name__)
 
 USER_LIMIT_PER_DAY = 5
 USER_WINDOW_SECONDS = 24 * 60 * 60
-IP_LIMIT_PER_HOUR = 20
+IP_LIMIT_PER_HOUR = 200  # sign-ups of one mosque/event share an IP; the per-account limit is the tight one
 IP_WINDOW_SECONDS = 60 * 60
 
 
 def _rate_state(user_id: int, request: Optional[Request]) -> str:
-    """``ok`` | ``limited`` | ``unavailable``: 5/account/day and 20/IP/hour. Fails CLOSED: a limiter error is
+    """``ok`` | ``limited`` | ``unavailable``: 5/account/day and 200/IP/hour. Fails CLOSED: a limiter error is
     ``unavailable`` (no lookup, no link). An unknown IP still gets the per-account limit."""
     try:
         allowed, _count, _retry = check_rate_limit(
@@ -76,19 +80,25 @@ async def _claim_orgs(db: AsyncSession, user_id: int, org_id: Optional[int]) -> 
 
 
 async def _add_pending(
-    db: AsyncSession, *, org_id: int, member_id: int, user_id: int, source: str, reason: str, amc_id: Optional[str] = None
+    db: AsyncSession, *, org_id: int, member_id: int, user_id: int, source: str, reason: str, amc_id: Optional[str] = None,
+    revive: tuple[str, ...] = ("expired",), refresh_pending: bool = False,
 ) -> bool:
-    """Add a pending claim for (member, user). No commit. True if added or revived.
+    """Add a pending claim for (member, user). No commit. True if added, revived or (``refresh_pending``) kept.
 
     An existing ``expired`` row is revived (pending again, clock restarted): the Qaid never decided it. Any other
-    existing row blocks a new claim, ``rejected`` included (the Qaid already said no)."""
+    existing row blocks a new claim, ``rejected`` included (the Qaid already said no). ``revive`` widens the revivable
+    statuses; ``refresh_pending`` keeps an already pending row, restating its reason."""
     existing = (
         await db.execute(
             select(MkaMemberClaim).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id)
         )
     ).scalars().first()
     if existing is not None:
-        if existing.status != "expired":
+        if existing.status == "pending" and refresh_pending:
+            existing.source, existing.reason = source, reason
+            db.add(existing)
+            return True
+        if existing.status not in revive:
             return False
         existing.status, existing.source, existing.reason = "pending", source, reason
         existing.created_at, existing.decided_by, existing.decided_at = utcnow(), None, None
@@ -154,7 +164,11 @@ async def _claim_by_amc(
     member = None
     if orgs:
         member = (
-            await db.execute(select(MkaMember).where(MkaMember.org_id.in_(orgs), MkaMember.amc_id == amc_id))  # type: ignore[attr-defined]
+            await db.execute(
+                select(MkaMember)
+                .where(MkaMember.org_id.in_(orgs), MkaMember.amc_id == amc_id)  # type: ignore[attr-defined]
+                .execution_options(populate_existing=True)  # the link state decides the outcome: never a stale copy
+            )
         ).scalars().first()
     user_last = (await db.execute(select(User.last_name).where(User.id == user_id))).scalar_one_or_none() or ""
     own_row = (await db.execute(select(MkaMember.id).where(MkaMember.user_id == user_id))).first()
@@ -166,15 +180,41 @@ async def _claim_by_amc(
     elif member is None or not member.active:
         await note("unknown_amc", member.id if member else None, "inactive" if member else None)
     elif member.user_id is not None:
-        await note("already_linked", member.id, "member already claimed", member.org_id)
+        if member.link_status == "provisional" and last_name_matches(user_last, member.last_name):
+            # Somebody else holds only a temporary link and this account matches too: the Qaid picks.
+            await _add_pending(
+                db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source,
+                reason="contested_provisional", amc_id=amc_id,
+            )
+        else:
+            await note("already_linked", member.id, "member already claimed", member.org_id)
+    elif last_name_matches(user_last, member.last_name):
+        if not await _link_provisionally(db, member, user_id, source, amc_id):
+            await note("already_linked", member.id, "member already claimed", member.org_id)
     else:
-        # Decided 2026-12-16: an AMC ID (which leadership reports show) plus a last name is never enough to link.
-        # Every self-claim is a pending claim for the Qaid; the reason tells the two cases apart.
-        reason = "last_name_match" if last_name_matches(user_last, member.last_name) else "last_name_mismatch"
         await _add_pending(
-            db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source, reason=reason, amc_id=amc_id
+            db, org_id=member.org_id, member_id=member.id, user_id=user_id, source=source,
+            reason="last_name_mismatch", amc_id=amc_id,
         )
     await db.commit()
+
+
+async def _link_provisionally(db: AsyncSession, member: MkaMember, user_id: int, source: str, amc_id: str) -> bool:
+    """Provisional link plus the Qaid's confirm item, atomically (``link_member`` commits the staged claim with the
+    link; a refused link discards it). False when nothing was linked: the Qaid already rejected this account for this
+    member, or the row was taken in the meantime."""
+    member_id, org_id = int(member.id), int(member.org_id)  # type: ignore[arg-type]
+    staged = await db.begin_nested()
+    if not await _add_pending(
+        db, org_id=org_id, member_id=member_id, user_id=user_id, source=source, reason="provisional_link",
+        amc_id=amc_id, revive=("expired", "superseded"), refresh_pending=True,
+    ):
+        await staged.rollback()
+        return False
+    if await link_member(db, member_id, user_id, "signup_amc", None, provisional=True):
+        return True
+    await staged.rollback()
+    return False
 
 
 # --- import auto-match ------------------------------------------------------------------------------------------

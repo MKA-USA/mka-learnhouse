@@ -80,7 +80,7 @@ async def test_export_without_profile_has_incomplete_marker(db, org, user_role):
 # ---- member roster (spec 2026-12-16 Privacy) ------------------------------------------------------------------
 
 from src.db.mka_member import (  # noqa: E402
-    MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberClaimToken, MkaMemberSuppression, utcnow,
+    MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberClaimToken, utcnow,
 )
 from src.services.mka import automation_gdpr as _gdpr  # noqa: E402
 from src.services.mka.members_import import parse_salesforce_csv, run_import  # noqa: E402
@@ -100,7 +100,8 @@ async def _roster_world(db, org, user_role):
     other = await _create_user(db, user_id=411, username="gd411", email="gd411@test.com")
     await _add_user_to_org(db, victim, org, role_id=user_role.id)
     await _add_user_to_org(db, other, org, role_id=user_role.id)
-    mine, theirs, free = _member(org.id, 1, 410), _member(org.id, 2, 411), _member(org.id, 3)
+    mine = _member(org.id, 1, 410, link_status="provisional", provisional_until=utcnow(), claim_method="signup_amc")
+    theirs, free = _member(org.id, 2, 411), _member(org.id, 3)
     db.add_all([mine, theirs, free])
     await db.commit()
     for m in (mine, theirs, free):
@@ -131,6 +132,7 @@ async def test_scrub_unlinks_member_and_keeps_roster_row(db, org, user_role):
     db.expire_all()
     kept = await db.get(MkaMember, mine_id)
     assert kept is not None and kept.user_id is None and kept.claimed_at is None and kept.claim_method is None
+    assert kept.link_status is None and kept.provisional_until is None  # a scrubbed provisional link is not left half-set
     assert kept.claim_epoch == epoch_before + 1 and kept.active is True and kept.last_name == "Person1"
     assert (await db.get(MkaMember, theirs_id)).user_id == 411  # others untouched
     assert (await db.get(MkaMember, free_id)) is not None
@@ -139,7 +141,6 @@ async def test_scrub_unlinks_member_and_keeps_roster_row(db, org, user_role):
     assert [t.jti for t in (await db.execute(select(MkaMemberClaimToken))).scalars().all()] == ["j-free"]
     audits = (await db.execute(select(MkaMemberAudit).order_by(MkaMemberAudit.id))).scalars().all()
     assert [(a.member_id, a.user_id, a.actor_user_id) for a in audits] == [(mine_id, None, 1), (theirs_id, 411, 1)]
-    assert (await db.execute(select(MkaMemberSuppression))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -148,7 +149,6 @@ async def test_scrub_without_member_is_a_noop_for_roster(db, org, user_role):
     await _add_user_to_org(db, u, org, role_id=user_role.id)
     counts = await _gdpr.scrub_user_records(db, 412)
     assert counts["member"] == 0 and counts["member_claims"] == 0
-    assert (await db.execute(select(MkaMemberSuppression))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -161,7 +161,6 @@ async def test_reimport_after_scrub_keeps_member_unlinked_and_active(db, org, us
     report = await run_import(
         db, org.id, parse_salesforce_csv(make_csv([import_row(1, amc=amc)])), apply=True, partial=True, actor_user_id=1
     )
-    assert report.skipped_suppressed == 0
     db.expire_all()
     again = await db.get(MkaMember, mine_id)
     assert again is not None and again.user_id is None and again.active is True

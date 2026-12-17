@@ -114,3 +114,21 @@ async def test_report_courses_follow_scope(db, org, admin_user, regular_user):
         dept = {regular_user.id: Scope("filtered", org.id, "attribute_filter", regular_user.id, filter_field="department", filter_value=value)}
         assert [c["course_uuid"] for c in (await call(db, regular_user.id, "get", url, dept)).json()] == expected
     assert (await call(db, regular_user.id, "get", url)).status_code == 403
+
+
+async def test_report_auto_confirms_stale_provisional_links_and_counts_unconfirmed(db, org, admin_user):
+    from datetime import timedelta
+
+    from src.db.mka_member import MkaMember, utcnow
+    from src.tests.routers.mka_compliance_world import add_user
+
+    for uid in (21, 22):
+        await add_user(db, org.id, uid, f"u{uid}@example.invalid")
+    await add_members(db, [member_values(org.id, 3, user_id=21, link_status="provisional"),
+                           member_values(org.id, 4, user_id=22, link_status="provisional")])
+    old, young = (await db.execute(select(MkaMember).where(MkaMember.amc_id.in_(["AMC0003", "AMC0004"])).order_by(MkaMember.amc_id))).scalars().all()
+    old.provisional_until, young.provisional_until = utcnow() - timedelta(days=1), utcnow() + timedelta(days=3)
+    await db.commit()
+    body = (await call(db, admin_user.id, "get", report(org))).json()
+    assert body["rollup"]["overall"]["claimed"] == 2 and body["rollup"]["overall"]["unconfirmed"] == 1  # the old one is hard now
+    assert [a.action for a in (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "auto_confirmed"))).scalars().all()] == ["auto_confirmed"]

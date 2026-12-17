@@ -28,9 +28,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
+# signup_amc is a PROVISIONAL link (link_status="provisional"); every other method links confirmed.
 CLAIM_METHODS = ("import_match", "signup_amc", "claim_link", "qaid_approved", "admin")
 CLAIM_STATUSES = ("pending", "approved", "rejected", "superseded", "expired")
 CLAIM_SOURCES = ("signup_amc", "profile_gate", "import_match")
+LINK_STATUSES = ("provisional", "confirmed")
+PROVISIONAL_DAYS = 30
 
 _JSON = JSON().with_variant(JSONB(), "postgresql")
 
@@ -85,6 +88,10 @@ class MkaMember(SQLModel, table=True):
     claim_epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     claimed_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
     claim_method: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))
+    # 'provisional' (self-claim, last name matched; counts as linked, auto-confirms at provisional_until) | 'confirmed'
+    # | NULL (unlinked). Written only by link_member / the Qaid decision / confirm_stale_provisional / unlink.
+    link_status: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))
+    provisional_until: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
     last_import_id: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
     updated_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
@@ -154,16 +161,6 @@ class MkaMemberAudit(SQLModel, table=True):
     user_id: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
     action: str = Field(sa_column=Column(String, nullable=False))
     reason: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))
-    created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
-
-
-class MkaMemberSuppression(SQLModel, table=True):
-    """sha256(org_id + sf_contact_id) of members erased under GDPR. Imports skip them."""
-
-    __tablename__ = "mka_member_suppression"
-
-    contact_hash: str = Field(sa_column=Column(String, primary_key=True))
-    org_id: int = Field(sa_column=_org_fk())
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime, nullable=False))
 
 

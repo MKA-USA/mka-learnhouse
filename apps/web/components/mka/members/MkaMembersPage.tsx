@@ -10,7 +10,9 @@ import { ErrorState, StateCard } from '@components/mka/compliance/states'
 import MkaMemberReport from '@components/mka/members/MkaMemberReport'
 import {
   approveClaim,
+  formatDay,
   listMembers,
+  MemberQueueError,
   memberName,
   mintClaimLink,
   rejectClaim,
@@ -34,6 +36,7 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
   const token = session?.data?.tokens?.access_token
   const [tab, setTab] = useState<Tab>('unclaimed')
   const [search, setSearch] = useState('')
+  const [queueDenied, setQueueDenied] = useState(false)
   const queryClient = useQueryClient()
   const key = ['mka-members', orgslug, tab]
 
@@ -44,10 +47,19 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
     retry: false,
   })
 
+  // A viewer who may read the reports but not manage members (a national or department head) gets 403 from the queue:
+  // land on the Report tab and drop the two queue tabs instead of showing an error. (State adjusted during render,
+  // React's documented pattern for deriving state from a changed value.)
+  if (!queueDenied && tab !== 'report' && error instanceof MemberQueueError && error.status === 403) {
+    setQueueDenied(true)
+    setTab('report')
+  }
+
   const needle = search.trim().toLowerCase()
   const rows = (data ?? []).filter(
-    (m) => !needle || `${memberName(m)} ${m.majlis}`.toLowerCase().includes(needle)
+    (m) => !needle || `${memberName(m)} ${m.amc_id ?? ''} ${m.majlis}`.toLowerCase().includes(needle)
   )
+  const tabs = queueDenied ? TABS.filter((t) => t.id === 'report') : TABS
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">
@@ -56,7 +68,7 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
       <p className="mb-4 text-sm text-gray-500">Share claim links with members who have not claimed their membership, and decide waiting claims.</p>
 
       <div role="tablist" aria-label="Member lists" className="mb-4 flex gap-1 border-b border-gray-200">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.id}
             role="tab"
@@ -77,8 +89,8 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
       {tab === 'report' ? null : (
         <input
           type="search"
-          aria-label="Search by name or majlis"
-          placeholder="Search by name or majlis"
+          aria-label="Search by name, AMC ID or majlis"
+          placeholder="Search by name, AMC ID or majlis"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="mb-4 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
@@ -115,23 +127,34 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
   )
 }
 
+/** What a waiting claim means, in the Qaid's words. Only the fields the server sent are rendered. */
+function claimNote(claim: NonNullable<MemberRow['claim']>): string {
+  if (claim.reason === 'provisional_link') {
+    return claim.auto_confirms_at
+      ? `Linked, unconfirmed: auto-confirms ${formatDay(claim.auto_confirms_at)}`
+      : 'Linked, unconfirmed'
+  }
+  if (claim.reason === 'contested_provisional') {
+    return 'Another account is linked provisionally to this member. Approving this claim replaces it.'
+  }
+  return claim.last_name_matches ? 'Last name matches' : 'Last name differs'
+}
+
 function MemberCell({ row }: { row: MemberRow }) {
   return (
     <div className="min-w-0">
       <p className="truncate text-sm font-semibold text-gray-900">{memberName(row)}</p>
       <p className="text-sm text-gray-500">
         {row.majlis} · {row.region}
+        {row.amc_id ? ` · AMC ${row.amc_id}` : ''}
       </p>
       {row.claim ? (
         <p className="mt-1 text-sm text-gray-700">
-          Claimed by {row.claim.account_name || 'an account'} ({row.claim.account_email})
+          Claimed by {row.claim.account_name || 'an account'}
+          {row.claim.account_email ? ` (${row.claim.account_email})` : ''}
         </p>
       ) : null}
-      {row.claim ? (
-        <p className="mt-0.5 text-xs text-gray-500">
-          {row.claim.last_name_matches ? 'Last name matches' : 'Last name differs'}
-        </p>
-      ) : null}
+      {row.claim ? <p className="mt-0.5 text-xs text-gray-500">{claimNote(row.claim)}</p> : null}
     </div>
   )
 }
@@ -211,16 +234,20 @@ function FallbackLink({ url }: { url: string }) {
 
 function DecideButtons({ row, token, onDone }: { row: MemberRow; token: string; onDone: () => void }) {
   const claimId = row.claim?.id as number
+  const provisional = row.claim?.reason === 'provisional_link'
   const decide = useMutation({
     mutationFn: (verb: 'approve' | 'reject') => (verb === 'approve' ? approveClaim(claimId, token) : rejectClaim(claimId, token)),
-    onSuccess: (_r, verb) => toast.success(verb === 'approve' ? 'Claim approved' : 'Claim rejected'),
+    onSuccess: (_r, verb) =>
+      toast.success(
+        verb === 'approve' ? (provisional ? 'Link confirmed' : 'Claim approved') : provisional ? 'Link removed' : 'Claim rejected'
+      ),
     onError: () => toast.error("That claim can't be decided any more. The list has been refreshed."),
     onSettled: onDone,
   })
   return (
     <div className="flex gap-2">
       <Button type="button" onClick={() => decide.mutate('approve')} disabled={decide.isPending}>
-        Approve
+        {provisional ? 'Confirm' : 'Approve'}
       </Button>
       <Button type="button" variant="outline" className="bg-white" onClick={() => decide.mutate('reject')} disabled={decide.isPending}>
         Reject
