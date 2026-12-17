@@ -225,23 +225,26 @@ async def test_reclaim_revives_expired_but_not_rejected(db, org):
 async def test_admin_link_unlink(db, org, admin_user, regular_user, other_org):
     m = await mk_member(db, org.id, 1)
     u = await mk_user(db, org.id, 90)
-    r = await call(db, admin_user.id, "post", f"/{m.id}/link", json={"user_id": u.id})
+    mid, uid, org_id, admin_id = m.id, u.id, org.id, admin_user.id  # the shared test session expires objects when a failed link rolls back
+    r = await call(db, admin_id, "post", f"/{mid}/link", json={"user_id": uid})
     assert r.status_code == 200, r.text
     await db.refresh(m)
     assert m.user_id == u.id and m.claim_method == "admin"
     # already linked, and the account already holds a row: both 409
-    assert (await call(db, admin_user.id, "post", f"/{m.id}/link", json={"user_id": u.id})).status_code == 409
-    m2 = await mk_member(db, org.id, 2)
-    assert (await call(db, admin_user.id, "post", f"/{m2.id}/link", json={"user_id": u.id})).status_code == 409
+    assert (await call(db, admin_id, "post", f"/{mid}/link", json={"user_id": uid})).status_code == 409
+    m2 = await mk_member(db, org_id, 2)
+    m2id = m2.id
+    assert (await call(db, admin_id, "post", f"/{m2id}/link", json={"user_id": uid})).status_code == 409
     # an account outside the member's org is refused
     outsider = await mk_user(db, other_org.id, 91)
-    assert (await call(db, admin_user.id, "post", f"/{m2.id}/link", json={"user_id": outsider.id})).status_code == 404
+    assert (await call(db, admin_id, "post", f"/{m2id}/link", json={"user_id": outsider.id})).status_code == 404
+    await db.refresh(m)
     epoch = m.claim_epoch
-    r = await call(db, admin_user.id, "post", f"/{m.id}/unlink")
+    r = await call(db, admin_id, "post", f"/{mid}/unlink")
     assert r.status_code == 200, r.text
     await db.refresh(m)
     assert m.user_id is None and m.claim_epoch == epoch + 1
-    assert (await call(db, admin_user.id, "post", f"/{m.id}/unlink")).status_code == 409
+    assert (await call(db, admin_id, "post", f"/{mid}/unlink")).status_code == 409
     assert len(await audits(db, "unlinked")) == 1
 
 
@@ -257,3 +260,94 @@ async def test_maintainer_cannot_link(db, org, admin_user, regular_user):
     assert (await call(db, admin_user.id, "post", "/9999/link", json={"user_id": u.id})).status_code == 403
     await db.refresh(m)
     assert m.user_id is None
+
+
+async def test_approve_twice_race_ends_approved_without_superseded(db, org, admin_user):
+    m = await mk_member(db, org.id, 1)
+    claimant = await mk_user(db, org.id, 100)
+    c = await pending(db, org, m, claimant)
+    assert (await call(db, admin_user.id, "post", f"/claims/{c.id}/approve")).status_code == 200
+    # a second call that slipped past the pending check (race): member already linked to the claimant
+    async def skip_check(db_session, claim):
+        return None
+    with patch("src.routers.mka_members._require_open", side_effect=skip_check):
+        r = await call(db, admin_user.id, "post", f"/claims/{c.id}/approve")
+    assert r.status_code == 200, r.text
+    await db.refresh(c)
+    assert c.status == "approved"
+    assert await audits(db, "claim_superseded") == []
+    assert len(await audits(db, "claim_approved")) == 1  # only the transition that happened
+    # and after the second plain call, still 409 from the pending check
+    assert (await call(db, admin_user.id, "post", f"/claims/{c.id}/approve")).status_code == 409
+
+
+async def test_reject_after_approve_409_and_stays_approved(db, org, admin_user):
+    m = await mk_member(db, org.id, 1)
+    c = await pending(db, org, m, await mk_user(db, org.id, 101))
+    assert (await call(db, admin_user.id, "post", f"/claims/{c.id}/approve")).status_code == 200
+    assert (await call(db, admin_user.id, "post", f"/claims/{c.id}/reject")).status_code == 409
+    # the race variant: the pending check is bypassed, the conditional write still refuses
+    async def skip_check(db_session, claim):
+        return None
+    with patch("src.routers.mka_members._require_open", side_effect=skip_check):
+        assert (await call(db, admin_user.id, "post", f"/claims/{c.id}/reject")).status_code == 409
+    await db.refresh(c)
+    assert c.status == "approved"
+    assert await audits(db, "claim_rejected") == []
+
+
+async def test_approve_when_already_linked_to_claimant_approves_not_supersedes(db, org, admin_user):
+    m = await mk_member(db, org.id, 1)
+    claimant = await mk_user(db, org.id, 102)
+    c = await pending(db, org, m, claimant)
+    m.user_id = claimant.id  # e.g. linked by an import match or admin before the Qaid got to the claim
+    await db.commit()
+    r = await call(db, admin_user.id, "post", f"/claims/{c.id}/approve")
+    assert r.status_code == 200, r.text
+    await db.refresh(c)
+    assert c.status == "approved" and await audits(db, "claim_superseded") == []
+
+
+async def test_admin_link_approves_targets_own_pending_claim(db, org, admin_user):
+    m = await mk_member(db, org.id, 1)
+    target, other = await mk_user(db, org.id, 103), await mk_user(db, org.id, 104)
+    c_target, c_other = await pending(db, org, m, target), await pending(db, org, m, other)
+    assert (await call(db, admin_user.id, "post", f"/{m.id}/link", json={"user_id": target.id})).status_code == 200
+    await db.refresh(c_target)
+    await db.refresh(c_other)
+    assert (c_target.status, c_target.decided_by) == ("approved", admin_user.id)
+    assert c_other.status == "superseded"
+
+
+async def test_admin_link_failure_leaves_the_claim_pending(db, org, admin_user):
+    m = await mk_member(db, org.id, 1)
+    holder, target = await mk_user(db, org.id, 105), await mk_user(db, org.id, 106)
+    c = await pending(db, org, m, target)
+    m.user_id = holder.id
+    await db.commit()
+    assert (await call(db, admin_user.id, "post", f"/{m.id}/link", json={"user_id": target.id})).status_code == 409
+    await db.refresh(c)
+    assert c.status == "pending" and c.decided_by is None
+    assert await audits(db, "claim_approved") == []
+
+
+async def test_linked_state_and_user_filter_are_admin_only(db, org, admin_user):
+    m = await mk_member(db, org.id, 1, majlis="Dallas")
+    u = await mk_user(db, org.id, 107)
+    m.user_id = u.id
+    await db.commit()
+    q = await mk_user(db, org.id, 108)
+    scopes = {q.id: qaid(org.id, q.id)}
+    assert (await call(db, q.id, "get", f"?org_slug={org.slug}&state=linked", scopes)).status_code == 403
+    assert (await call(db, q.id, "get", f"?org_slug={org.slug}&user_id={u.id}", scopes)).status_code == 403
+    assert (await call(db, q.id, "get", f"?org_slug={org.slug}&state=pending", scopes)).status_code == 200
+    assert (await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=linked")).status_code == 200
+
+
+async def test_expiry_on_read_audits_each_claim(db, org, admin_user):
+    m1, m2 = await mk_member(db, org.id, 1), await mk_member(db, org.id, 2)
+    await pending(db, org, m1, await mk_user(db, org.id, 109), age_days=61)
+    await pending(db, org, m2, await mk_user(db, org.id, 110), age_days=70)
+    await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")
+    await call(db, admin_user.id, "get", f"?org_slug={org.slug}&state=pending")  # nothing left to expire
+    assert sorted(a.member_id for a in await audits(db, "claim_expired")) == sorted([m1.id, m2.id])

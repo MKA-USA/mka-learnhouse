@@ -235,7 +235,7 @@ def render_digest(
     text_blocks = [_greeting_text(who), intro, "\n".join(lines)]
     html_blocks = [_p(_greeting_text(who)), _p(intro), '<p style="margin:0 0 12px">' + "<br>".join(_esc(x) for x in lines) + "</p>"]
     if n_claims := max(0, int(claims_waiting or 0)):
-        claims_line = f"{n_claims} membership claims waiting for you"
+        claims_line = f"{n_claims} membership {'claim' if n_claims == 1 else 'claims'} waiting for you"
         text_blocks.append(claims_line)
         html_blocks.append(_p(claims_line))
     if nudge_items:

@@ -76,3 +76,20 @@ def test_render_digest_line_only_when_positive():
     assert "membership claims waiting for you" not in render_digest(**base, claims_waiting=0).text
     out = render_digest(**base, claims_waiting=3)
     assert "3 membership claims waiting for you" in out.html and "3 membership claims waiting for you" in out.text
+    one = render_digest(**base, claims_waiting=1)
+    assert "1 membership claim waiting for you" in one.text and "1 membership claims" not in one.text
+
+
+async def test_digest_line_with_the_real_scope_resolver(db, org, world, transport, on, test_mode):
+    """resolve_scope unpatched: a regional Qaid with a proven address and the Northeast attributes."""
+    qaid_uid, claimant = 95, 96
+    await add_user(db, org.id, qaid_uid, "rq.ne@example.invalid")
+    await add_user(db, org.id, claimant, "claimant@example.invalid")
+    await add_attributes(db, qaid_uid, "rq.ne@example.invalid", level="regional", role="regional_qaid",
+                         region="Northeast", role_title="Regional Qaid")
+    ne, sw = await member(db, org, 1, "Northeast"), await member(db, org, 2, "Southwest")
+    await claim(db, org, ne, claimant)
+    await claim(db, org, sw, claimant)
+    await go(db, utc(2026, 11, 16), org, dry_run=False, kind="digest")
+    mail = next(c for c in transport.calls if "rq.ne@example.invalid" in c["subject"])
+    assert "1 membership claim waiting for you" in mail["body"]

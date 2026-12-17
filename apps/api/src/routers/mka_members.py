@@ -17,6 +17,7 @@ import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -145,6 +146,8 @@ async def api_list_members(
     scope = await resolve_scope(request, current_user, None, org_slug, db_session)
     if not await queue.can_manage_any(db_session, scope):
         raise HTTPException(status_code=403, detail="Not allowed")
+    if (state == "linked" or user_id is not None) and scope.kind == "filtered":  # linked rows: admin scopes only
+        raise HTTPException(status_code=403, detail="Not allowed")
     return await queue.list_members(db_session, scope, state, user_id)
 
 
@@ -177,6 +180,17 @@ async def _require_open(db_session: AsyncSession, claim: MkaMemberClaim) -> None
         raise HTTPException(status_code=409, detail="This claim is no longer pending")
 
 
+async def _decide(db_session: AsyncSession, claim_id: int, status: str, actor: int) -> bool:
+    """Conditional write: only a claim that is STILL pending changes. True when this call made the transition
+    (callers audit only then). Does not commit."""
+    result = await db_session.execute(
+        update(MkaMemberClaim)
+        .where(MkaMemberClaim.id == claim_id, MkaMemberClaim.status == "pending")  # type: ignore[arg-type]
+        .values(status=status, decided_by=actor, decided_at=utcnow())
+    )
+    return result.rowcount == 1
+
+
 @router.post("/claims/{claim_id:int}/approve")
 async def api_approve_claim(
     claim_id: int,
@@ -188,24 +202,32 @@ async def api_approve_claim(
     response.headers["Cache-Control"] = "private, no-store"
     claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
     await _require_open(db_session, claim)
-    org_id, member_id, claimant = member.org_id, member.id, claim.user_id
-    # Nothing is written before link_member: it commits on success and leaves the session untouched on False.
-    linked = await link_member(db_session, int(member_id), claimant, "qaid_approved", actor)  # type: ignore[arg-type]
-    claim = (
-        await db_session.execute(
-            select(MkaMemberClaim).where(MkaMemberClaim.id == claim_id).execution_options(populate_existing=True)
+    org_id, member_id, claimant = member.org_id, int(member.id), claim.user_id  # type: ignore[arg-type]
+    # Already linked to THIS claimant (an earlier approval, an admin link): the claim is simply approved.
+    linked = member.user_id == claimant
+    if not linked:
+        # Nothing is written before link_member: it commits on success and leaves the session untouched on False.
+        linked = await link_member(db_session, member_id, claimant, "qaid_approved", actor)
+        if not linked:  # a concurrent approval may have linked this very claimant a moment ago
+            current = (
+                await db_session.execute(
+                    select(MkaMember.user_id).where(MkaMember.id == member_id).execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            linked = current == claimant
+    changed = await _decide(db_session, claim_id, "approved" if linked else "superseded", actor)
+    if changed:
+        await audit(
+            db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
+            action="claim_approved" if linked else "claim_superseded",
         )
-    ).scalars().one()
-    claim.status = "approved" if linked else "superseded"
-    claim.decided_by, claim.decided_at = actor, utcnow()
-    db_session.add(claim)
-    await audit(
-        db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
-        action="claim_approved" if linked else "claim_superseded",
-    )
     await db_session.commit()
     if not linked:
         raise HTTPException(status_code=409, detail="This member could not be linked")
+    if not changed:  # someone else decided it first: only an approval counts as success
+        status = (await db_session.execute(select(MkaMemberClaim.status).where(MkaMemberClaim.id == claim_id))).scalar_one()
+        if status != "approved":
+            raise HTTPException(status_code=409, detail="This claim is no longer pending")
     return {"status": "approved"}
 
 
@@ -221,11 +243,12 @@ async def api_reject_claim(
     response.headers["Cache-Control"] = "private, no-store"
     claim, member, actor = await _claim_in_scope(claim_id, request, current_user, db_session)
     await _require_open(db_session, claim)
-    claim.status = "rejected"
-    claim.decided_by, claim.decided_at = actor, utcnow()
-    db_session.add(claim)
+    org_id, member_id, claimant = member.org_id, member.id, claim.user_id
+    if not await _decide(db_session, claim_id, "rejected", actor):
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail="This claim is no longer pending")
     await audit(
-        db_session, org_id=member.org_id, actor_user_id=actor, member_id=member.id, user_id=claim.user_id,
+        db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant,
         action="claim_rejected", reason=(body.reason if body and body.reason else None),
     )
     await db_session.commit()
@@ -248,6 +271,19 @@ async def _admin_member(member_id: int, current_user, db_session: AsyncSession):
     return admin, member
 
 
+async def _pending_claim_id(db_session: AsyncSession, member_id: int, user_id: int) -> int:
+    """Id of the (member, user) claim if it is pending, else 0 (matches nothing in :func:`_decide`)."""
+    found = (
+        await db_session.execute(
+            select(MkaMemberClaim.id).where(
+                MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
+                MkaMemberClaim.status == "pending",
+            )
+        )
+    ).scalar_one_or_none()
+    return int(found or 0)
+
+
 @router.post("/{member_id:int}/link")
 async def api_admin_link(
     member_id: int,
@@ -259,7 +295,16 @@ async def api_admin_link(
     response.headers["Cache-Control"] = "private, no-store"
     admin, member = await _admin_member(member_id, current_user, db_session)
     user = await _target_user(admin, body.user_id, db_session)  # 404 unless the account is in the member's org
-    if not await link_member(db_session, member_id, int(user.id), "admin", admin.actor_user_id):  # type: ignore[arg-type]
+    uid, actor = int(user.id), admin.actor_user_id  # type: ignore[arg-type]
+    org_id = member.org_id
+    # Stage the target's own pending claim as approved inside a savepoint, so it commits WITH the link (link_member
+    # commits the session's pending work). If the link fails, link_member wrote nothing, so rolling back the savepoint
+    # discards exactly the staged write and nothing else.
+    staged = await db_session.begin_nested()
+    if actor is not None and await _decide(db_session, await _pending_claim_id(db_session, member_id, uid), "approved", actor):
+        await audit(db_session, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=uid, action="claim_approved", reason="admin link")
+    if not await link_member(db_session, member_id, uid, "admin", actor):
+        await staged.rollback()
         raise HTTPException(status_code=409, detail="This member cannot be linked to that account")
     return {"status": "linked"}
 

@@ -31,6 +31,7 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
   const session = useLHSession() as { data?: { tokens?: { access_token?: string } } } | null
   const token = session?.data?.tokens?.access_token
   const [tab, setTab] = useState<Tab>('unclaimed')
+  const [search, setSearch] = useState('')
   const queryClient = useQueryClient()
   const key = ['mka-members', orgslug, tab]
 
@@ -40,6 +41,11 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
     enabled: !!token,
     retry: false,
   })
+
+  const needle = search.trim().toLowerCase()
+  const rows = (data ?? []).filter(
+    (m) => !needle || `${memberName(m)} ${m.majlis}`.toLowerCase().includes(needle)
+  )
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">
@@ -66,18 +72,27 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
         ))}
       </div>
 
+      <input
+        type="search"
+        aria-label="Search by name or majlis"
+        placeholder="Search by name or majlis"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        className="mb-4 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
+      />
+
       <div id="members-panel" role="tabpanel" aria-labelledby={`members-tab-${tab}`}>
         {!token || isPending ? (
           <div className="h-40 animate-pulse rounded-lg bg-gray-100" aria-hidden="true" />
         ) : error ? (
           <ErrorState error={error} onRetry={() => refetch()} />
-        ) : data.length === 0 ? (
-          <StateCard icon={<Link2 className="size-5" aria-hidden="true" />} title={tab === 'pending' ? 'No claims waiting' : 'Everyone has claimed'} role="status">
-            {tab === 'pending' ? 'Claims that need a decision show up here.' : 'No unclaimed members in your area.'}
+        ) : rows.length === 0 ? (
+          <StateCard icon={<Link2 className="size-5" aria-hidden="true" />} title={needle ? 'No matches' : tab === 'pending' ? 'No claims waiting' : 'Everyone has claimed'} role="status">
+            {needle ? 'Try a different name or majlis.' : tab === 'pending' ? 'Claims that need a decision show up here.' : 'No unclaimed members in your area.'}
           </StateCard>
         ) : (
           <ul className="divide-y divide-gray-100 rounded-xl bg-white nice-shadow">
-            {data.map((row) => (
+            {rows.map((row) => (
               <li key={row.claim?.id ?? `m-${row.id}`} className="flex flex-wrap items-center justify-between gap-3 p-4">
                 <MemberCell row={row} />
                 {tab === 'unclaimed' ? (
@@ -110,20 +125,76 @@ function MemberCell({ row }: { row: MemberRow }) {
   )
 }
 
+/**
+ * Safari only allows the clipboard write inside the click gesture, so the write starts synchronously with a
+ * ClipboardItem whose Blob is a PROMISE (the link is minted while it is pending). If the write is refused the link
+ * is shown in a read-only field with its own Copy button (a second, user-initiated click). The URL is never logged
+ * or put in a toast.
+ */
 function CopyLinkButton({ row, token }: { row: MemberRow; token: string }) {
-  const mint = useMutation({
-    mutationFn: async () => {
-      const { url } = await mintClaimLink(row.id, token)
-      await navigator.clipboard.writeText(url)
-    },
-    onSuccess: () => toast.success('Claim link copied'),
-    onError: () => toast.error("Couldn't create a claim link. Please try again."),
-  })
+  const [busy, setBusy] = useState(false)
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null)
+
+  async function copy() {
+    setBusy(true)
+    setFallbackUrl(null)
+    const urlPromise = mintClaimLink(row.id, token).then((r) => r.url)
+    try {
+      if (!navigator.clipboard || typeof ClipboardItem === 'undefined') throw new Error('no async clipboard')
+      await navigator.clipboard.write([
+        new ClipboardItem({ 'text/plain': urlPromise.then((url) => new Blob([url], { type: 'text/plain' })) }),
+      ])
+      toast.success('Claim link copied')
+    } catch {
+      try {
+        setFallbackUrl(await urlPromise)
+      } catch {
+        toast.error("Couldn't create a claim link. Please try again.")
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
-    <Button type="button" variant="outline" className="bg-white" onClick={() => mint.mutate()} disabled={mint.isPending}>
-      {mint.isPending ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Link2 aria-hidden="true" />}
-      Copy claim link
-    </Button>
+    <div className="flex flex-col items-end gap-2">
+      <Button type="button" variant="outline" className="bg-white" onClick={copy} disabled={busy}>
+        {busy ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Link2 aria-hidden="true" />}
+        Copy claim link
+      </Button>
+      {fallbackUrl ? <FallbackLink url={fallbackUrl} /> : null}
+    </div>
+  )
+}
+
+function FallbackLink({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        readOnly
+        aria-label="Claim link"
+        value={url}
+        onFocus={(e) => e.currentTarget.select()}
+        className="w-64 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs"
+      />
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="bg-white"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(url)
+            setCopied(true)
+          } catch {
+            toast.error('Select the link and copy it manually.')
+          }
+        }}
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </Button>
+    </div>
   )
 }
 
