@@ -20,6 +20,8 @@ from src.routers import mka_automation as mka_automation_router_module  # MKA fo
 from src.routers import mka_identity as mka_identity_router_module  # MKA fork
 from src.routers import mka_course_audience as mka_course_audience_router_module  # MKA fork
 from src.routers import mka_health as mka_health_router_module  # MKA fork
+from src.routers import mka_members as mka_members_router_module  # MKA fork
+from src.routers import mka_ownership as mka_ownership_router_module  # MKA fork
 from src.routers import monitoring
 from src.routers import nudges as nudges_router_module
 from src.routers import stream
@@ -126,6 +128,17 @@ v1_router.include_router(  # MKA fork: course audience; session (author/admin of
     prefix="/mka/courses",
     tags=["mka-course-audience"],
     dependencies=[Depends(require_authenticated_user_or_api_token)],
+)
+v1_router.include_router(  # MKA fork: member roster (import, Qaid queue, claim links, reports, member courses); session or org API token, gated per handler
+    mka_members_router_module.router,
+    prefix="/mka/members",
+    tags=["mka-members"],
+    dependencies=[Depends(require_authenticated_user_or_api_token)],
+)
+v1_router.include_router(  # MKA fork: roster-email ownership confirm / reject; deliberately unauthenticated (the emailed token is the proof)
+    mka_ownership_router_module.router,
+    prefix="/mka/members/ownership",
+    tags=["mka-members"],
 )
 v1_router.include_router(  # MKA fork: schema health; deliberately unauthenticated (deploy checks), returns counts only
     mka_health_router_module.router,

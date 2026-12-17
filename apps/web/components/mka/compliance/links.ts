@@ -11,3 +11,8 @@ export function courseTabHref(
   const path = `/dash/courses/course/${encodeURIComponent(bareCourseUuid(courseUuid))}/compliance${qs ? `?${qs}` : ''}`
   return getUriWithOrg(orgslug, path)
 }
+
+/** The member roster page (Qaid queue, unclaimed list, member reports). */
+export function membersHref(orgslug: string): string {
+  return getUriWithOrg(orgslug, '/dash/compliance/members')
+}

@@ -5,6 +5,7 @@ import { useFormik } from 'formik'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
+import { useOrg } from '@components/Contexts/OrgContext'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -24,6 +25,14 @@ import {
   type MkaProfileStatus,
   type MkaProfileValues,
 } from '@services/mka/profile'
+import {
+  adminLinkMember,
+  adminUnlinkMember,
+  listMembers,
+  memberLabel,
+  memberName,
+  type MemberRow,
+} from '@services/mka/memberQueue'
 
 const QUERY_KEY = 'mka-profile-member'
 const GENERIC_ERROR = 'Something went wrong. Please try again.'
@@ -82,20 +91,127 @@ export default function MkaProfileEditDialog({
             {error instanceof MkaProfileError ? error.message : GENERIC_ERROR}
           </p>
         ) : (
-          <EditForm
-            initial={data}
-            userId={userId}
-            orgId={orgId}
-            token={token}
-            onCancel={() => onOpenChange(false)}
-            onSaved={() => {
-              onSaved?.()
-              onOpenChange(false)
-            }}
-          />
+          <>
+            <LinkedMember userId={userId} token={token} />
+            <EditForm
+              initial={data}
+              userId={userId}
+              orgId={orgId}
+              token={token}
+              onCancel={() => onOpenChange(false)}
+              onSaved={() => {
+                onSaved?.()
+                onOpenChange(false)
+              }}
+            />
+          </>
         )}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/**
+ * The roster row this account is linked to, with Link (pick an unclaimed member) and Unlink. The buttons render for
+ * everybody who can open this dialog (org admins); the API refuses anyone who is not an org admin or superadmin.
+ */
+function LinkedMember({ userId, token }: { userId: number | string; token: string }) {
+  const org = useOrg() as { slug?: string } | null
+  const slug = org?.slug
+  const queryClient = useQueryClient()
+  const key = ['mka-linked-member', slug, userId]
+  const [search, setSearch] = useState('')
+  const [picked, setPicked] = useState('')
+  const [error, setError] = useState('')
+
+  const linked = useQuery({
+    queryKey: key,
+    queryFn: () => listMembers(slug as string, 'linked', token, userId),
+    enabled: !!slug,
+    retry: false,
+  })
+  const current: MemberRow | undefined = linked.data?.[0]
+  const unclaimed = useQuery({
+    queryKey: ['mka-members-unclaimed-pick', slug],
+    queryFn: () => listMembers(slug as string, 'unclaimed', token),
+    enabled: !!slug && linked.isSuccess && !current,
+    retry: false,
+  })
+  const options = (unclaimed.data ?? [])
+    .filter((m) => `${memberName(m)} ${m.majlis}`.toLowerCase().includes(search.trim().toLowerCase()))
+    .slice(0, 50)
+
+  async function run(action: () => Promise<unknown>, done: string) {
+    setError('')
+    try {
+      await action()
+      toast.success(done)
+      setPicked('')
+      await queryClient.invalidateQueries({ queryKey: key })
+      await queryClient.invalidateQueries({ queryKey: ['mka-members-unclaimed-pick'] })
+    } catch {
+      setError("That didn't work. The member may already be linked, or you may not have permission.")
+    }
+  }
+
+  if (!slug || linked.isPending || linked.error) return null
+  return (
+    <div className="space-y-2 px-6 pt-2" aria-label="Linked member">
+      <p className="text-sm font-medium text-foreground">Linked member</p>
+      {current ? (
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">
+            {memberLabel(current)} · {current.majlis}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={() => run(() => adminUnlinkMember(current.id, token), 'Member unlinked')}>
+            Unlink
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-sm text-muted-foreground">Not linked to a roster member.</p>
+          <input
+            type="search"
+            aria-label="Search unclaimed members"
+            placeholder="Search unclaimed members"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+          {unclaimed.isError ? (
+            <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+              <span>Couldn&apos;t load the unclaimed members.</span>
+              <Button type="button" size="sm" variant="outline" onClick={() => unclaimed.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Unclaimed member"
+              value={picked}
+              onChange={(e) => setPicked(e.target.value)}
+              className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
+            >
+              <option value="">Choose a member…</option>
+              {options.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {memberLabel(m)} · {m.majlis}
+                </option>
+              ))}
+            </select>
+            <Button type="button" size="sm" disabled={!picked} onClick={() => run(() => adminLinkMember(Number(picked), userId, token), 'Member linked')}>
+              Link
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   )
 }
 

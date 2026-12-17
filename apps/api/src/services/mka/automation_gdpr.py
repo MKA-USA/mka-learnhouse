@@ -18,6 +18,11 @@ erasing on it would expose or destroy another person's records. No proof -> noth
 
 ``known_emails`` MUST run before the upstream anonymise flushes the placeholder address and BEFORE
 ``delete_attributes`` removes ``email_seen`` (it reads the pending ``User.email`` history from the identity map).
+* ``mka_member`` (roster, spec 2026-12-16): membership is for life, so scrub UNLINKS the member row (``user_id`` /
+  ``claimed_at`` / ``claim_method`` / ``link_status`` / ``provisional_until`` NULL, ``claim_epoch`` bumped) and keeps it in the roster.
+  The user's claims (on any member) and the member's unused claim tokens are deleted; ``mka_member_audit`` rows keep
+  their action but lose ``user_id`` / ``actor_user_id``. Export returns the user's own member row and own claims only.
+
 Nothing here commits except :func:`purge_older_than` / :func:`purge_test_rows` (standalone jobs).
 """
 
@@ -38,6 +43,9 @@ from src.services.mka import attributes as attr_svc
 from src.services.mka.identity_parser import parse_identity
 from src.db.mka_automation import MkaAutomationEvent, MkaAutomationSendLog, utcnow
 from src.db.mka_compliance import MkaComplianceExpected
+from src.db.mka_member import (
+    MkaMember, MkaMemberAudit, MkaMemberClaim, MkaMemberClaimToken, MkaMemberOwnershipToken,
+)
 from src.db.mka_user_attributes import MkaUserAttributes
 from src.db.user_organizations import UserOrganization
 from src.db.users import User
@@ -129,7 +137,25 @@ async def export_user_records(db: AsyncSession, user_id: int) -> dict:
             )
         ).scalars().all()
 
+    members = (await db.execute(select(MkaMember).where(MkaMember.user_id == user_id).order_by(MkaMember.id))).scalars().all()
+    claims = (
+        await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.user_id == user_id).order_by(MkaMemberClaim.id))
+    ).scalars().all()
+
     return {
+        "member": [
+            {"org_id": m.org_id, "sf_contact_id": m.sf_contact_id, "amc_id": m.amc_id, "first_name": m.first_name,
+             "last_name": m.last_name, "sf_email": m.sf_email, "majlis": m.majlis, "region": m.region,
+             "halqa": m.halqa, "tanzeem": m.tanzeem, "sf_status": m.sf_status, "active": m.active,
+             "claimed_at": _iso(m.claimed_at), "claim_method": m.claim_method,
+             "link_status": m.link_status}
+            for m in members
+        ],
+        "member_claims": [
+            {"org_id": c.org_id, "source": c.source, "status": c.status, "reason": c.reason,
+             "created_at": _iso(c.created_at), "decided_at": _iso(c.decided_at)}
+            for c in claims
+        ],
         "events": [
             {"org_id": e.org_id, "event": e.event, "status": e.status, "delivery_id": e.delivery_id,
              "course_uuid": e.course_uuid, "assignment_uuid": e.assignment_uuid, "note": e.note,
@@ -161,7 +187,7 @@ async def scrub_user_records(db: AsyncSession, user_id: int) -> dict:
     emails = await known_emails(db, user_id)
     orgs = _member_orgs(user_id)
     user_uuid = await _uuid(db, user_id)
-    counts = {"events": 0, "send_log": 0, "compliance_roster": 0}
+    counts = {"events": 0, "send_log": 0, "compliance_roster": 0, "member": 0, "member_claims": 0}
 
     event_filter = MkaAutomationEvent.user_id == user_id
     if user_uuid:
@@ -180,8 +206,41 @@ async def scrub_user_records(db: AsyncSession, user_id: int) -> dict:
             ).rowcount or 0
         else:
             counts["compliance_roster"] += (await db.execute(delete(MkaComplianceExpected).where(*in_scope))).rowcount or 0
+    counts["member"], counts["member_claims"] = await _scrub_member(db, user_id)
     logger.info("automation GDPR scrub user=%s %s", user_id, counts)
     return counts
+
+
+async def _scrub_member(db: AsyncSession, user_id: int) -> tuple[int, int]:
+    """Roster side of the scrub, inside the caller's transaction (no commit). Membership is for life: the roster row
+    is KEPT (it stays in the denominator) and only UNLINKED. Returns (members
+    unlinked, claims deleted)."""
+    members = (await db.execute(select(MkaMember).where(MkaMember.user_id == user_id))).scalars().all()
+    member_ids = [m.id for m in members]
+    if member_ids:
+        await db.execute(
+            update(MkaMember)
+            .where(MkaMember.id.in_(member_ids))  # type: ignore[attr-defined]
+            .values(
+                user_id=None, claimed_at=None, claim_method=None, link_status=None, provisional_until=None, owner_notice=None,
+                claim_epoch=MkaMember.claim_epoch + 1, updated_at=utcnow(),
+            )
+        )
+        await db.execute(
+            delete(MkaMemberClaimToken).where(
+                MkaMemberClaimToken.member_id.in_(member_ids), MkaMemberClaimToken.used_at.is_(None)  # type: ignore[attr-defined]
+            )
+        )
+    await db.execute(delete(MkaMemberOwnershipToken).where(MkaMemberOwnershipToken.user_id == user_id))  # plain-int user ref
+    claims = (await db.execute(delete(MkaMemberClaim).where(MkaMemberClaim.user_id == user_id))).rowcount or 0
+    await db.execute(update(MkaMemberAudit).where(MkaMemberAudit.user_id == user_id).values(user_id=None))
+    await db.execute(update(MkaMemberAudit).where(MkaMemberAudit.actor_user_id == user_id).values(actor_user_id=None))
+    # Plain-int references elsewhere: links this user used or issued (an issued link with no issuer can never be
+    # redeemed) and claims this user decided as a Qaid/admin.
+    await db.execute(update(MkaMemberClaimToken).where(MkaMemberClaimToken.used_by == user_id).values(used_by=None))
+    await db.execute(update(MkaMemberClaimToken).where(MkaMemberClaimToken.issued_by == user_id).values(issued_by=None))
+    await db.execute(update(MkaMemberClaim).where(MkaMemberClaim.decided_by == user_id).values(decided_by=None))
+    return len(member_ids), claims
 
 
 def _months_ago(now: datetime, months: int) -> datetime:

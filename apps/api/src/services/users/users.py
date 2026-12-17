@@ -361,7 +361,7 @@ async def create_user(
     db_session.add(user)
     await db_session.commit()
     await db_session.refresh(user)
-    await save_signup_profile(db_session, user, mka_profile)  # MKA fork
+    await save_signup_profile(db_session, user, mka_profile, org_id=org_id, request=request)  # MKA fork
 
     # Link user and organization
     user_organization = UserOrganization(

@@ -102,3 +102,18 @@ def test_downgrade_removes_everything_and_repeat_is_noop(engine):
     assert _state(engine) == (False, [])
     _run(engine, "downgrade")
     assert _state(engine) == (False, [])
+
+
+def test_member_roster_revision_is_single_head():
+    """The roster migration chains off the 2.0.0 merge and leaves exactly one alembic head."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATION.parents[1]))
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    # the roster revision is the head or one of its ancestors, so later migrations do not break this
+    ancestors = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
+    assert "mka_20261216_member_roster" in ancestors

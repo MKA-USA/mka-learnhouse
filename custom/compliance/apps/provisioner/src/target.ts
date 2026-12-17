@@ -2,7 +2,7 @@ import { assertTokenTarget, resolveTarget, writeConfirmed, type Target } from "@
 import type { Args } from "./args";
 
 /** Commands that talk to LearnHouse, the fork API or the course_map: they need a resolved target. */
-export const TARGET_COMMANDS = new Set(["plan", "apply", "reconcile", "publish", "export-courses", "push-cycle", "push-roster", "assign-authors", "sync-identity", "identity-status"]);
+export const TARGET_COMMANDS = new Set(["plan", "apply", "reconcile", "publish", "export-courses", "push-cycle", "push-roster", "assign-authors", "sync-identity", "identity-status", "members-import"]);
 
 let current: Target | null = null;
 

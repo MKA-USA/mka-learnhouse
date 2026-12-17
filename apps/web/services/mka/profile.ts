@@ -24,7 +24,12 @@ export type MkaProfileStatus =
       mobile: string | null
       amc_id: string | null
       tanzeem: string | null
+      /** Present only when the save sent an AMC ID; identical for every claim outcome. */
+      claim?: 'submitted'
     }
+
+/** Shown after a save that sent an AMC ID. Never reveals whether the ID exists, is claimed, or matched. */
+export const MKA_CLAIM_NEUTRAL_COPY = 'Thanks. We have received your membership details.'
 
 export const emptyMkaProfile: MkaProfileValues = {
   majlis: '',

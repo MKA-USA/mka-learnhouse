@@ -939,7 +939,7 @@ index a818aed1..0847d2cd 100644
 ```
 
 2. `apps/api/src/services/users/users.py`
-   - **Why / no extension point**: 1 import, plus in each of `create_user()` and `create_user_without_org()`: `validate_signup_profile` directly AFTER the `rbac_check(...)` line (moved there in the fix wave so a forbidden signup answers 403, never a 409 AMC-ID oracle; still BEFORE the user row exists) and `save_signup_profile` right after the user commit/refresh. `create_user_with_invite` calls `create_user`, so it needs no hook. No extension point: the create functions have no hook registry. The import sits next to the Google-only import from the 2026-10-03 entry.
+   - **Why / no extension point**: 1 import, plus in each of `create_user()` and `create_user_without_org()`: `validate_signup_profile` directly AFTER the `rbac_check(...)` line (moved there in the fix wave so a forbidden signup answers 403, never a 409 AMC-ID oracle; still BEFORE the user row exists) and `save_signup_profile` right after the user commit/refresh. In `create_user()` the hook line passes `org_id=org_id, request=request` (AMC claim at sign-up needs the org being joined and the client IP); `create_user_without_org()` keeps the 3-argument call and never claims. `create_user_with_invite` calls `create_user`, so it needs no hook. No extension point: the create functions have no hook registry. The import sits next to the Google-only import from the 2026-10-03 entry.
 
 ```diff
 diff --git a/apps/api/src/services/users/users.py b/apps/api/src/services/users/users.py
@@ -966,7 +966,7 @@ index 24b06f32..268462a6 100644
      db_session.add(user)
      await db_session.commit()
      await db_session.refresh(user)
-+    await save_signup_profile(db_session, user, mka_profile)  # MKA fork
++    await save_signup_profile(db_session, user, mka_profile, org_id=org_id, request=request)  # MKA fork
  
      # Link user and organization
      user_organization = UserOrganization(
@@ -2058,3 +2058,56 @@ hooks below. `grep -rn "MKA fork" apps/` enumerates the rest (re-applied at the 
 - Fork guard tests re-pointed at 2.0.0 hook sites (`mka-compliance-format` H1/H3, `mka-editor-hooks` allow-list: BoardCanvas removed upstream; LightEditor and NoteEditor allow-listed), and `org-theme` uses `DEFAULT_FONT` (Poppins).
 - Known pre-existing: API Tests job's Codecov upload fails ("Token required", fork has no CODECOV_TOKEN); also fails on dev push. Pytest itself: 15795 passed.
 - `packages/react` + `packages/vue` re-synced to 2.0.0 (`bun run sync` after build): their `@learnhouse/sdk` dependency was pinned at 1.4.5, so the `packages` test job resolved a stale registry SDK ("TrailStore is not a constructor").
+
+### MKA member roster import API (hook H7)
+
+- **Date**: 2026-12-16
+- **Reason**: mounts the fork-only `/mka/members` router (Salesforce CSV import, Qaid approval queue, claim-link mint and redeem, member-wide course reports and course settings). All logic is fork-only (`routers/mka_members.py`, `services/mka/members_import.py`, `db/mka_member.py`, migration `mka_20261216_member_roster`, tests). Spec: `docs/superpowers/specs/2026-12-16-mka-member-roster-design.md`. No extension point exists for adding a router. The router module imports `src.db.mka_member`, so the roster tables are registered with `SQLModel.metadata` before startup `create_all` (routers load at startup).
+- **Auth**: router-level `require_authenticated_user_or_api_token`; every handler gates itself (admin, Qaid scope or report scope). `/import` calls `_resolve_admin(..., allow_token=True, token_right=TOKEN_WRITE_FULL)`: org admin session or org API token with Full Access rights; members and weaker tokens get 403.
+- **Re-apply after pulling upstream**: `grep -n "mka_members" apps/api/src/router.py` (2 lines + the include block); run `cd apps/api && uv run --with greenlet python -m pytest src/tests/services/mka/test_members_import.py src/tests/routers/test_mka_members_import_router.py -q`.
+
+`apps/api/src/router.py` (import + mount, after the mka_course_audience block):
+```diff
++from src.routers import mka_members as mka_members_router_module  # MKA fork
+@@ after the mka_course_audience include_router block
++v1_router.include_router(  # MKA fork: member roster (import, Qaid queue, claim links, reports, member courses); session or org API token, gated per handler
++    mka_members_router_module.router,
++    prefix="/mka/members",
++    tags=["mka-members"],
++    dependencies=[Depends(require_authenticated_user_or_api_token)],
++)
+```
+
+### MKA sign-up claim copy (hook H8)
+
+- **Date**: 2026-12-17
+- **File**: `apps/web/app/auth/signup/OpenSignup.tsx` (upstream-owned)
+- **Reason**: a member who types an AMC ID at sign-up is linked provisionally (a pending claim waits for the Qaid). The page shows the same neutral toast the profile gate shows (`MKA_CLAIM_NEUTRAL_COPY`, from `services/mka/profile.ts`) whether or not the ID matched, so the sign-up never reveals the outcome. No extension point exists in the sign-up success branch.
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/web/app/auth/signup/OpenSignup.tsx` (the profile import line now also carries `MKA_CLAIM_NEUTRAL_COPY`).
+
+```diff
+-import { emptyMkaProfile, validateMkaProfile, mkaValuesToBody, applyMkaServerErrors } from '@services/mka/profile' // MKA fork
++import { emptyMkaProfile, validateMkaProfile, mkaValuesToBody, applyMkaServerErrors, MKA_CLAIM_NEUTRAL_COPY } from '@services/mka/profile' // MKA fork
++import toast from 'react-hot-toast' // MKA fork
+@@ in onSubmit, the `res.status == 200` branch, right after `setMessage(data)`
++          if (values.mka_profile?.amc_id?.trim()) toast.success(MKA_CLAIM_NEUTRAL_COPY) // MKA fork
+```
+
+### MKA roster-email ownership router (hook H9)
+
+- **Date**: 2026-12-17
+- **File**: `apps/api/src/router.py` (upstream-owned)
+- **Reason**: the roster-email owner confirms or rejects a provisional link from the email (`GET`/`POST /mka/members/ownership/{confirm|reject}`). These endpoints must be public (the emailed token proves the inbox), but the `/mka/members` include above requires authentication for every route, and a router's dependencies cannot be relaxed per route. A second fork-only router (`apps/api/src/routers/mka_ownership.py`) is mounted WITHOUT the auth dependency. All logic is fork-only (`services/mka/member_ownership.py`, `db/mka_member.py` `MkaMemberOwnershipToken`, migration `mka_20261216_member_roster` edited in place, tests). No extension point exists for adding a router.
+- **Auth**: none at router level; each handler rejects `APITokenUser` / `BackofficeAPITokenUser` with 403, rate limits per IP (fails closed), and answers 400 for any invalid, used, expired or stale token. GET never mutates.
+- **Re-apply after pulling upstream**: `grep -n "mka_ownership" apps/api/src/router.py` (1 import line + the include block); run `cd apps/api && uv run --no-sync --with greenlet pytest src/tests/routers/test_mka_members_ownership_router.py -q`.
+
+`apps/api/src/router.py` (import + mount, right after the mka_members include):
+```diff
++from src.routers import mka_ownership as mka_ownership_router_module  # MKA fork
+@@ after the mka_members include_router block
++v1_router.include_router(  # MKA fork: roster-email ownership confirm / reject; deliberately unauthenticated (the emailed token is the proof)
++    mka_ownership_router_module.router,
++    prefix="/mka/members/ownership",
++    tags=["mka-members"],
++)
+```

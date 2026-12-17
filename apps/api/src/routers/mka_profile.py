@@ -1,6 +1,6 @@
 """MKA fork: Majlis/Region profile endpoints (mounted at /mka/profile)."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -11,11 +11,13 @@ from src.security.auth import get_authenticated_user
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import is_admin
 from src.security.backoffice import is_user_backoffice_staff
+from src.services.mka.member_claim import claim_by_amc
 from src.services.users.mka_profile import (
     MkaProfileIn,
     options_payload,
     profile_status,
     upsert_profile,
+    upsert_profile_with_claim,
 )
 
 router = APIRouter()
@@ -48,16 +50,25 @@ async def api_get_me(
 @router.put("/me")
 async def api_put_me(
     body: MkaProfileIn,
+    request: Request,
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Full replace of the caller's profile: majlis is required; omitted or
     null optional fields (mobile, tanzeem) clear the stored values. AMC ID: may be
     set once; when one is already stored it is kept (admin-managed), whatever is
-    submitted."""
+    submitted. A submitted AMC ID is a claim request: the answer is the same neutral ``"claim": "submitted"`` for
+    every outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited)."""
     uid = _uid(current_user)
-    await upsert_profile(db_session, uid, body)
-    return await profile_status(db_session, uid)
+    _row, claim_amc_id = await upsert_profile_with_claim(db_session, uid, body)
+    # Read BEFORE the claim runs: a link rewrites amc_id / majlis / region / tanzeem from the roster, so reading after
+    # would show the claim outcome. Every outcome answers with the profile as it was saved.
+    out = await profile_status(db_session, uid)
+    if claim_amc_id:
+        await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
+    if body.amc_id:
+        out["claim"] = "submitted"
+    return out
 
 
 async def _authorize_target(

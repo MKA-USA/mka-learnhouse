@@ -2,7 +2,7 @@
 import React, { useState } from 'react'
 import Link from 'next/link'
 import { ShieldCheck } from '@phosphor-icons/react'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, Users } from 'lucide-react'
 import { Breadcrumbs } from '@components/Objects/Breadcrumbs/Breadcrumbs'
 import {
   complianceToday,
@@ -18,7 +18,7 @@ import { RagBadge, StatusBar } from './badges'
 import { SummaryCards } from './SummaryCards'
 import { ErrorState, NoAccessState, NoCycleState, NoExpectedState, PageLoading } from './states'
 import { attestedPct, chaseTotal, deptLabel, fmtPct, hasOverview, scopeKind, scopeLabel } from './format'
-import { courseTabHref } from './links'
+import { courseTabHref, membersHref } from './links'
 
 /** Scope `own`: one card per course the viewer authors, each with its own RAG + headline numbers. */
 function OwnCourseCard({ course, cycleId, orgslug }: { course: ScopeCourse; cycleId: number | null; orgslug: string }) {
@@ -164,7 +164,18 @@ export default function MkaCompliancePage({ orgslug }: { orgslug: string }) {
                 </p>
               ) : null}
             </div>
-            {cycle ? <CyclePicker cycle={cycle} cycles={scopeQ.data?.cycles} onChange={setCycleId} today={today} /> : <div className="h-9" aria-hidden="true" />}
+            <div className="flex flex-wrap items-center gap-3">
+              {withOverview ? (
+                <Link
+                  href={membersHref(orgslug)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-sm font-medium text-gray-800 ring-1 ring-inset ring-gray-200 hover:bg-gray-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Users aria-hidden="true" className="size-4" />
+                  Members
+                </Link>
+              ) : null}
+              {cycle ? <CyclePicker cycle={cycle} cycles={scopeQ.data?.cycles} onChange={setCycleId} today={today} /> : <div className="h-9" aria-hidden="true" />}
+            </div>
           </div>
         </div>
       </div>
