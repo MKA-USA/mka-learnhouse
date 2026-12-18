@@ -45,7 +45,7 @@ from src.services.mka import automation_config as cfg
 from src.services.mka.automation_send import _is_suppressed
 from src.services.mka.automation_templates import _esc, _plain, _url
 from src.services.mka.member_claim_token import ClaimSecretMissing, _b64, _secret, _ts, _unb64
-from src.services.mka.member_link import CONTESTED_REASON, audit, resync_groups, unlink_in_transaction
+from src.services.mka.member_link import CONTESTED_REASON, apply_confirmed_link, audit, resync_groups, unlink_in_transaction
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 
@@ -438,6 +438,7 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
         )
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_confirmed")
         await db.commit()
+        await apply_confirmed_link(db, member_id)  # M2: the roster values land only now
         return "confirmed"
 
     if not await _burn_pair(db, member_id, user_id, epoch, jti):

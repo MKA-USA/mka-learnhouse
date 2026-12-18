@@ -96,7 +96,8 @@ async def test_link_member_confirmed_by_default_provisional_on_request(db, org):
     await db.refresh(m2)
     assert (m1.link_status, m1.provisional_until) == ("confirmed", None)
     assert m2.link_status == "provisional" and timedelta(days=29, hours=23) < m2.provisional_until - utcnow() <= timedelta(days=30)
-    assert (await profile_status(db, b.id))["amc_id"] == "1002"  # the roster writes the profile either way
+    assert (await profile_status(db, a.id))["amc_id"] == "1001"  # a confirmed link writes the roster values
+    assert (await profile_status(db, b.id)).get("amc_id") is None  # M2: a provisional one writes none until confirmed
     assert [a.reason for a in await audits(db, "linked")] == ["admin", "signup_amc (provisional)"]
 
 

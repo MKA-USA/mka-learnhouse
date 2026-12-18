@@ -160,8 +160,27 @@ async def _write_profile(db: AsyncSession, member: MkaMember, user_id: int, acto
 
 async def apply_member_to_profile(db: AsyncSession, member: MkaMember, user_id: int) -> None:
     """Import hook: push a linked member's current roster values to the profile and commit. No group sync here."""
+    if member.link_status == "provisional":  # M2: roster values land only once the link is confirmed
+        return
     await _write_profile(db, member, user_id, actor_user_id=None)
     await db.commit()
+
+
+async def apply_confirmed_link(db: AsyncSession, member_id: int, actor_user_id: Optional[int] = None) -> None:
+    """A provisional link just became confirmed (Qaid, ownership email or the 30-day clock): NOW the roster values go
+    onto the holder's profile and the managed groups sync. Runs in its OWN session so the caller's objects are not
+    expired by an extra commit. Never raises (the confirmation is already committed)."""
+    try:
+        async with AsyncSession(bind=db.bind, expire_on_commit=False) as own:
+            member = (await own.execute(select(MkaMember).where(MkaMember.id == member_id))).scalars().first()
+            if member is None or member.user_id is None or member.link_status != "confirmed":
+                return
+            user_id = int(member.user_id)
+            await _write_profile(own, member, user_id, actor_user_id)
+            await own.commit()
+        await sync_member_groups_after_save(db, user_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("MKA roster values not applied after confirming member %s", member_id)
 
 
 async def link_member(
@@ -210,7 +229,8 @@ async def link_member(
         member = (
             await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
         ).scalars().one()
-        await _write_profile(db, member, user_id, actor_user_id)
+        if not provisional:  # M2: a provisional link writes nothing the account can see (hit == miss)
+            await _write_profile(db, member, user_id, actor_user_id)
 
         pending = (
             await db.execute(
@@ -250,7 +270,8 @@ async def link_member(
         await db.rollback()
         raise
     logger.info("mka member %s linked to user %s via %s (org %s)", member_id, user_id, method, org_id)
-    await sync_member_groups_after_save(db, user_id)
+    if not provisional:
+        await sync_member_groups_after_save(db, user_id)
     return True
 
 

@@ -34,7 +34,7 @@ from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.member_claim_token import scope_manages_member
 from src.services.mka.member_identity import full_account_view, tier_identity
 from src.services.users.users import inbox_proven
-from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, audit, last_name_matches
+from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, apply_confirmed_link, audit, last_name_matches
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +227,8 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
         )
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="auto_confirmed")
     await db.commit()
+    for member_id, _user_id in flipped:
+        await apply_confirmed_link(db, member_id)  # M2: the roster values land only now
     return len(flipped)
 
 
@@ -266,6 +268,7 @@ async def confirm_provisional(
         return False
     await audit(db, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="link_confirmed")
     await db.commit()
+    await apply_confirmed_link(db, member_id, actor)  # M2: the roster values land only now
     return True
 
 

@@ -81,8 +81,7 @@ async def test_self_claim_match_links_provisionally(db, org):
     m = await mk_member(db, org.id, 1, "1001")
     with patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()) as sync:
         await claim_by_amc(db, request(), u, "1001", "profile_gate")
-    sync.assert_awaited_once()  # course groups follow at once: the member gets access right away
-    assert sync.await_args.args[1] == u.id
+    sync.assert_not_awaited()  # M2: nothing roster-derived (groups, enrolments) before the link is confirmed
     m = await fresh(db, MkaMember, m.id)
     assert (m.user_id, m.claim_method, m.link_status) == (u.id, "signup_amc", "provisional")
     assert timedelta(days=29, hours=23) < m.provisional_until - utcnow() <= timedelta(days=30)
@@ -290,8 +289,8 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     fake_rate_limit.side_effect = lambda *a, **k: (False, 99, 60)
     non_linking["limited"] = await put_me(db, limited, "1001")
     fake_rate_limit.side_effect = working_limiter
-    expected = {"complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None, "amc_id": None,
-                "tanzeem": None, "claim": "submitted"}
+    expected = {"complete": True, "majlis": None, "region": None, "mobile": None, "amc_id": None,
+                "tanzeem": None, "claim_status": "pending", "claim": "submitted"}  # M2: neutral for every outcome
     for name, out in non_linking.items():
         assert out == expected, name
     contested_user = await mk_user(db, org, 7)
@@ -302,9 +301,8 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
         assert out == expected
     held = (await db.execute(select(MkaMember.user_id).where(MkaMember.amc_id == "1001"))).scalar_one()
     assert held == match_id  # the linked case DID link (the response just does not show it)
-    assert "claim" not in await r.api_put_me(
-        body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db
-    )
+    again = await r.api_put_me(body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db)
+    assert "claim" not in again and again["claim_status"] == "pending"  # a later save stays neutral
 
 
 async def test_google_signup_claims_via_profile_put(db, org):
