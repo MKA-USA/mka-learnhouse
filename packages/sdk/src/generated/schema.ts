@@ -870,6 +870,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mka/attributes/office-accounts/{user_id}/handover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Office Handover
+         * @description Hand a role mailbox to the next officeholder (the Nov 1 handover). Org admins only, office accounts only.
+         *
+         *     1. the password becomes a fresh random value nobody knows, and ``password_changed_at`` is stamped: every earlier
+         *        access token AND refresh token of the old holder is rejected from now on (upstream ``get_current_user`` and the
+         *        refresh route both compare ``iat`` with that stamp), so this needs no upstream change;
+         *     2. extra belt: the Redis "revoked before" cutoff (``revoke_user_sessions_before``), best effort, and every
+         *        outstanding reset code of the account is deleted (``clear_reset_codes``); a Redis failure in either is a
+         *        PARTIAL handover and is reported (``sessions_revoked`` / ``reset_codes_cleared`` false);
+         *     3. the standard password-reset email goes to the office mailbox, so whoever now controls that inbox sets the
+         *        password. A Google-only domain (``MKA_GOOGLE_ONLY_DOMAINS``) has no password path: no email, Google decides.
+         *
+         *     Not touched (upstream tables): the old holder's enrolled MFA factors, passkeys and personal API tokens. The audit
+         *     row names the actor and the account, never a secret.
+         */
+        post: operations["api_office_handover_api_v1_mka_attributes_office_accounts__user_id__handover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mka/compliance/cycles": {
         parameters: {
             query?: never;
@@ -1305,6 +1337,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mka/members/{member_id}/claim-link/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Revoke Claim Links
+         * @description Kill every unredeemed claim link of a member (a link sent to the wrong person). Same authority as minting: an
+         *     admin or the Qaid whose scope covers the member; every refusal reads the same. Audited.
+         */
+        post: operations["api_revoke_claim_links_api_v1_mka_members__member_id__claim_link_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mka/members/claim/redeem": {
         parameters: {
             query?: never;
@@ -1663,7 +1716,7 @@ export interface paths {
         put?: never;
         /**
          * Api Ownership Check
-         * @description Is this link still good? Reads only.
+         * @description Is this link still good? Reads only. Names the linked account by masked email and first-name initial (M1).
          */
         post: operations["api_ownership_check_api_v1_mka_members_ownership__action__check_post"];
         delete?: never;
@@ -32501,6 +32554,44 @@ export interface operations {
             };
         };
     };
+    api_office_handover_api_v1_mka_attributes_office_accounts__user_id__handover_post: {
+        parameters: {
+            query?: {
+                org_id?: number | null;
+                org_slug?: string | null;
+                /** @description Hand over again within 24 hours of the last handover */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     api_upsert_cycle_api_v1_mka_compliance_cycles_post: {
         parameters: {
             query?: {
@@ -33382,6 +33473,39 @@ export interface operations {
         };
     };
     api_mint_claim_link_api_v1_mka_members__member_id__claim_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                member_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_revoke_claim_links_api_v1_mka_members__member_id__claim_link_revoke_post: {
         parameters: {
             query?: never;
             header?: never;

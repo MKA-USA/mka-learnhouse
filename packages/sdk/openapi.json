@@ -2889,6 +2889,95 @@
         }
       }
     },
+    "/api/v1/mka/attributes/office-accounts/{user_id}/handover": {
+      "post": {
+        "tags": [
+          "mka-attributes"
+        ],
+        "summary": "Api Office Handover",
+        "description": "Hand a role mailbox to the next officeholder (the Nov 1 handover). Org admins only, office accounts only.\n\n1. the password becomes a fresh random value nobody knows, and ``password_changed_at`` is stamped: every earlier\n   access token AND refresh token of the old holder is rejected from now on (upstream ``get_current_user`` and the\n   refresh route both compare ``iat`` with that stamp), so this needs no upstream change;\n2. extra belt: the Redis \"revoked before\" cutoff (``revoke_user_sessions_before``), best effort, and every\n   outstanding reset code of the account is deleted (``clear_reset_codes``); a Redis failure in either is a\n   PARTIAL handover and is reported (``sessions_revoked`` / ``reset_codes_cleared`` false);\n3. the standard password-reset email goes to the office mailbox, so whoever now controls that inbox sets the\n   password. A Google-only domain (``MKA_GOOGLE_ONLY_DOMAINS``) has no password path: no email, Google decides.\n\nNot touched (upstream tables): the old holder's enrolled MFA factors, passkeys and personal API tokens. The audit\nrow names the actor and the account, never a secret.",
+        "operationId": "api_office_handover_api_v1_mka_attributes_office_accounts__user_id__handover_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Org Id"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Org Slug"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Hand over again within 24 hours of the last handover",
+              "default": false,
+              "title": "Force"
+            },
+            "description": "Hand over again within 24 hours of the last handover"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Office Handover Api V1 Mka Attributes Office Accounts  User Id  Handover Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/compliance/cycles": {
       "post": {
         "tags": [
@@ -5035,6 +5124,51 @@
         }
       }
     },
+    "/api/v1/mka/members/{member_id}/claim-link/revoke": {
+      "post": {
+        "tags": [
+          "mka-members"
+        ],
+        "summary": "Api Revoke Claim Links",
+        "description": "Kill every unredeemed claim link of a member (a link sent to the wrong person). Same authority as minting: an\nadmin or the Qaid whose scope covers the member; every refusal reads the same. Audited.",
+        "operationId": "api_revoke_claim_links_api_v1_mka_members__member_id__claim_link_revoke_post",
+        "parameters": [
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Member Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Revoke Claim Links Api V1 Mka Members  Member Id  Claim Link Revoke Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/members/claim/redeem": {
       "post": {
         "tags": [
@@ -6516,7 +6650,7 @@
           "mka-members"
         ],
         "summary": "Api Ownership Check",
-        "description": "Is this link still good? Reads only.",
+        "description": "Is this link still good? Reads only. Names the linked account by masked email and first-name initial (M1).",
         "operationId": "api_ownership_check_api_v1_mka_members_ownership__action__check_post",
         "parameters": [
           {
