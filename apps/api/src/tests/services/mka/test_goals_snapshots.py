@@ -286,3 +286,16 @@ async def test_snapshot_without_scores_reads_as_not_recorded(db, org):
     # a normal snapshot (default) still reads as recorded
     _cells, normal = await cells_at(db, ALL(org), program, date(2027, 1, 31), [], [])
     assert normal["m5"] == "snapshot" and normal["m5p"] == "snapshot"
+
+
+async def test_backfill_without_scores_never_overwrites_recorded_scores(db, org):
+    program, day = await _snapshotted(db, org)  # scored snapshot for 2027-01-31
+    rows = (await db.execute(select(MkaGoalSnapshot).where(MkaGoalSnapshot.program_id == program.id))).scalars().all()
+    for r in rows:
+        r.scored_count, r.score_sum = 3, 210.0
+        db.add(r)
+    await db.commit()
+    result = await write_snapshots(db, org.id, day, dry_run=False, with_scores=False)
+    assert result["skipped"] == 1 and result["rows"] == 0
+    after = (await db.execute(select(MkaGoalSnapshot).where(MkaGoalSnapshot.program_id == program.id))).scalars().all()
+    assert after and all(r.scores_recorded and r.scored_count == 3 and r.score_sum == 210.0 for r in after)

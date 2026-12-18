@@ -35,6 +35,7 @@ async def write_snapshots(
 
     Idempotent: deletes existing rows for (program_id, snapshot_date) before inserting. ``dry_run`` counts but writes
     nothing (including skipping ``ensure_default_programs``).
+    A ``with_scores=False`` run skips (and counts in ``skipped``) any program whose day already has recorded scores.
     """
     if not dry_run:
         await ensure_default_programs(db, org_id, day)
@@ -49,8 +50,23 @@ async def write_snapshots(
     day_str = day.isoformat()
     c = cutoff(day)
     total_rows = 0
+    skipped = 0
 
     for program in programs:
+        if not with_scores:
+            # A backfill has no scores to offer: never replace a snapshot that already recorded them.
+            recorded = (
+                await db.execute(
+                    select(MkaGoalSnapshot.id).where(
+                        MkaGoalSnapshot.program_id == program.id,
+                        MkaGoalSnapshot.snapshot_date == day_str,
+                        MkaGoalSnapshot.scores_recorded.is_(True),  # type: ignore[attr-defined]
+                    ).limit(1)
+                )
+            ).first()
+            if recorded is not None:
+                skipped += 1
+                continue
         data = await reconstruct(db, scope, program, [c], with_scores=with_scores)
         cells = data[c]
 
@@ -95,7 +111,7 @@ async def write_snapshots(
         if not dry_run:
             await db.commit()
 
-    return {"programs": program_count, "rows": total_rows, "dry_run": dry_run}
+    return {"programs": program_count, "rows": total_rows, "skipped": skipped, "dry_run": dry_run}
 
 
 def _scope_rows(scope: Scope, rows: list[MkaGoalSnapshot]) -> list[MkaGoalSnapshot]:

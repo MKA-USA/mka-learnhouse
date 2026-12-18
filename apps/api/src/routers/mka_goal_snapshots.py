@@ -57,6 +57,7 @@ async def api_run_goal_snapshots(
 
     total_programs = 0
     total_rows = 0
+    total_skipped = 0
     errors = 0
     for org_id in org_ids:
         try:
@@ -68,6 +69,7 @@ async def api_run_goal_snapshots(
             continue
         total_programs += result["programs"]
         total_rows += result["rows"]
+        total_skipped += result.get("skipped", 0)
 
     if errors:
         response.status_code = 500
@@ -76,6 +78,7 @@ async def api_run_goal_snapshots(
         "orgs": len(org_ids),
         "programs": total_programs,
         "rows": total_rows,
+        "skipped": total_skipped,
         "dry_run": dry_run,
         "errors": errors,
     }

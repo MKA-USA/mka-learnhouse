@@ -106,6 +106,7 @@ run also does the other cron steps with their own `dry_run` input, which default
 - A backfilled day (anything other than yesterday) stores **no scores**. The snapshot is marked `scores_recorded=false`
   and the page shows scores for that date as "Not recorded", never as zero. Counts and lesson progress are rebuilt from
   lesson completion times as usual.
+- A backfill never overwrites a day whose scores were already recorded: that program is skipped and counted in `skipped` in the answer.
 - Run the endpoint on the **day after** a quarter end (the normal run does this), so that yesterday is the quarter end
   and its scores are kept. A backfill the day after that loses the scores for that quarter.
 
