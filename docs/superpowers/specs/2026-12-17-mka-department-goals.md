@@ -1,6 +1,6 @@
 # MKA Department goals: design
 
-Status: **DRAFT, awaiting approval.** Branch `feature/mka-department-goals`, worktree `../mka-learnhouse-dept-goals`, base `origin/dev` b5e61e86.
+Status: **Implemented on the branch; under final review (amended R11, R13, R14/R19).** Branch `feature/mka-department-goals`, worktree `../mka-learnhouse-dept-goals`, base `origin/dev` b5e61e86.
 Handoff: `~/Documents/mka-handoffs/2026-12-17-department-goals-reporting.md`.
 
 ## 1. Job
@@ -134,12 +134,15 @@ Caveats stated in the API and the UI:
 - **Timezone.** Cutoffs are interpreted in the API server's clock, which is assumed to be UTC (to verify on dev). See open question Q4.
 - **Snapshot table** `mka_goal_snapshot`. One row per (org, program, snapshot_date, region, majlis) with
   roster, claimed, unconfirmed, not_started, in_progress, completed, lessons_done_sum, progress_sum (a float sum of done/|L|),
-  `lesson_count` (|L| that day), and `milestones` (JSON: milestone_id → reached count).
+  `lesson_count` (|L| that day), `milestones` (JSON: milestone_id → reached count), the score fields and `scores_recorded`.
+  - **Scores are current-only (R6).** Only the run for **yesterday** stores them. A backfilled earlier day (`?day=`) stores
+    zero scores with `scores_recorded=false`, and readers show M5/M5p for that date as "not recorded", never as 0.
   - Size is about 52 majlis × programs × 365 rows per year, which is small.
   - Rows are aggregates only, with no member ids. That keeps PII out of the snapshot table and outside the retention question.
 - **Writer.** `POST /mka/automation/goal-snapshots/run`, authenticated with the cron secret and added to the existing daily cron
-  workflow. It is idempotent per (program, date), so re-running a day overwrites that day. It honours `MKA_AUTOMATION_CRON_DRY_RUN`
-  like the retention run.
+  workflow, on dev and on production (own secret). It writes **yesterday (UTC)** (R11) unless an optional `day` (before today, UTC;
+  422 otherwise) backfills a missed day. It is idempotent per (program, date), so re-running a day overwrites that day. It has its
+  own dry-run switch, `MKA_GOAL_SNAPSHOTS_DRY_RUN` (default dry), separate from the reminder switch.
 - **Reader rule.** If a snapshot exists for (program, as_of), the report uses it (`source: "snapshot"`). Otherwise it reconstructs
   (`source: "reconstructed"`).
   - **Milestones created after a snapshot.** If a milestone did not exist on a snapshot's date, that milestone's value for the date
@@ -152,9 +155,13 @@ Table `mka_goal_target`: (org_id, program_id, term, quarter 1-4, metric M1|M2|M3
 updated_by, updated_at). Targets are **national only in v1**.
 
 - **Who edits.** A department head edits their own department's targets. An admin edits any. Everyone else is read-only.
-- **Display.** Target-vs-actual shows the actual at the quarter end, an on-track flag (actual ≥ target), and the gap.
-  "Behind target" applies only once the quarter has ended. During the quarter the UI shows "pace", which is the straight-line
-  expected value at today's date.
+- **Display.** Target-vs-actual shows the actual, an on-track flag (actual ≥ target), and the gap.
+  - **Closed quarter (R14, amended by R19).** The verdict ("On track" / "Behind target") applies when the date evaluated is on or
+    after the quarter end **and** the quarter-end day has fully passed (`quarter_end < today UTC`). A report shows the targets of
+    the quarter that contains `as_of`, so a report at a past quarter end gives the verdict. `GET /departments` also returns, per
+    program, the term's most recently closed quarter with its targets judged from the snapshot at that end date (one query for all
+    programs, scope-filtered; no snapshot means `no_data`). The program card shows them as "Q<n> result".
+  - Otherwise the UI shows "pace", the straight-line expected value at the date evaluated.
 - **Independence.** Reports never depend on targets. With no targets set, every screen still works.
 
 ## 7. Endpoints
@@ -163,22 +170,24 @@ All live under `/mka/goals` in a new router, `routers/mka_goals.py`. Services go
 
 | Method & path | Purpose | Who |
 |---|---|---|
-| GET `/departments?org_slug` | departments the viewer can see, each with its programs and headline metrics as of today | report viewers |
+| GET `/departments?org_slug&term` | departments the viewer can see, each with its programs of the term (default current, validated) and headline (latest snapshot) plus last closed quarter targets | report viewers |
 | GET `/programs/{uuid}` | program, its courses, milestones, objective | viewers in scope |
 | POST `/programs`, PATCH/DELETE `/programs/{uuid}` | create or edit a program (courses must be member-wide and of the program's department) | department head (own department) or admin |
 | POST/PATCH/DELETE `/programs/{uuid}/milestones[/{id}]` | milestones | same |
-| GET `/programs/{uuid}/report?as_of&group=national\|region\|majlis` | M1-M4 plus state counts at `as_of`, grouped | viewers in scope |
+| GET `/programs/{uuid}/report?as_of&group=national\|region\|majlis` | M1-M5, M5p plus state counts at `as_of`, grouped | viewers in scope |
 | GET `/programs/{uuid}/series?term=2026-27` | values at Q1-Q4 ends (past quarters only) plus today, national and by region | viewers in scope |
 | GET/PUT `/programs/{uuid}/targets?term` | targets | read: viewers; write: department head (own) or admin |
 | GET `/programs/{uuid}/report.csv?as_of` | the same aggregates as CSV, for OKR write-ups | viewers in scope |
-| POST `/mka/automation/goal-snapshots/run` | nightly snapshot | cron secret only |
+| POST `/mka/automation/goal-snapshots/run?dry_run&day` | nightly snapshot (yesterday, or a backfilled day) | cron secret only |
 
-**Query budget.**
-- `report` makes 4 queries for any member count: the roster with its links, the program lessons, one grouped completion query, and the snapshot lookup.
-  The grouped completion query returns per linked user `COUNT(DISTINCT activity) WHERE creation_date < cutoff` plus one
-  `COUNT(DISTINCT CASE WHEN activity IN prefix(K) ...)` column per milestone.
-- `series` adds one `CASE` column per cutoff to the same query (5 cutoffs at most), so it is still 4 queries.
-- Tests assert the query count with synthetic rosters of 10 and 1,000 members.
+**Query budget (R13).** The number of statements is constant in roster size, asserted with synthetic rosters of 10 and 1,000 members.
+- `report` makes at most 11 queries: roster, milestones, program course ids and lessons (one lessons query per course),
+  completion, scores and the snapshot lookup, plus the audit row. The grouped completion query returns per linked user
+  `COUNT(DISTINCT activity) WHERE creation_date < cutoff` plus one `COUNT(DISTINCT CASE WHEN activity IN prefix(K) ...)`
+  column per milestone.
+- `series` adds one `CASE` column per cutoff to the same completion query (at most 15 queries in all).
+- `GET /departments` never reconstructs: latest snapshot, the snapshot at the last closed quarter end, and the targets are one
+  query each, however many programs are listed.
 
 ## 8. Scope, PII, audit
 
@@ -255,6 +264,9 @@ Visual and component choices follow the existing compliance dashboard and the Br
 - **Q4: quarter cutoffs are end of day UTC.**
 - **Q5: one-course programs are auto-created** when a course is marked member-wide.
 - **Q6: a program belongs to one term**, with "copy to next term" (courses and milestones carried, new targets).
+- **R11: the nightly snapshot is for yesterday (UTC)**, so its cutoff is already past. Scores are read at run time and stored only for yesterday; a `?day=` backfill stores none (`scores_recorded=false`).
+- **R13: the query count is constant in roster size** (report at most 11, series at most 15), not a fixed 4.
+- **R14/R19: a quarter is closed** when the date evaluated is on or after its end and that end day has passed in real time. Reports judge the quarter containing `as_of`; `/departments` adds the last closed quarter's verdict from the snapshot at its end date.
 
 ## 13. Open questions (original list, now answered in §12)
 
