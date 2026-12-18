@@ -38,6 +38,7 @@ export function SeriesChart({
   onRetry,
   milestoneId,
   hasMilestones,
+  totalLabel = 'Total',
 }: {
   series: ProgramSeries | undefined
   loading?: boolean
@@ -45,6 +46,8 @@ export function SeriesChart({
   onRetry?: () => void
   milestoneId: number | null
   hasMilestones: boolean
+  /** Legend and table name for the all-members line ("National" only for a national viewer). */
+  totalLabel?: string
 }) {
   const [metric, setMetric] = useState<Metric>('m2')
   const metrics = METRICS.filter((m) => m.id !== 'm1' || hasMilestones)
@@ -136,6 +139,7 @@ export function SeriesChart({
                     key={n}
                     type="monotone"
                     dataKey={n}
+                    name={n === 'National' ? totalLabel : n}
                     stroke={
                       n === 'National'
                         ? '#111827'
@@ -163,7 +167,7 @@ export function SeriesChart({
                 <th scope="col">Period</th>
                 {names.map((n) => (
                   <th key={n} scope="col">
-                    {n}
+                    {n === 'National' ? totalLabel : n}
                   </th>
                 ))}
               </tr>

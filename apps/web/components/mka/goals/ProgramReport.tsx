@@ -137,7 +137,7 @@ export default function ProgramReport({
 
   let body: React.ReactNode
   if (detail.isPending) body = <PageLoading />
-  else if (detail.error)
+  else if (detail.error && !detail.data)
     body = (
       <GoalsErrorState
         error={detail.error}
@@ -356,6 +356,7 @@ export default function ProgramReport({
 
             <SeriesChart
               series={seriesQ.data}
+              totalLabel={totalLabel}
               loading={seriesQ.isLoading}
               error={seriesQ.error}
               onRetry={() => void seriesQ.refetch()}
