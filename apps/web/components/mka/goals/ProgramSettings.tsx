@@ -1,0 +1,705 @@
+'use client'
+import React, { useMemo, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { useQueryClient } from '@tanstack/react-query'
+import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react'
+import { Alert, AlertDescription } from '@components/ui/alert'
+import { Button } from '@components/ui/button'
+import { Checkbox } from '@components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@components/ui/dialog'
+import { Input } from '@components/ui/input'
+import { Label } from '@components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@components/ui/select'
+import { Textarea } from '@components/ui/textarea'
+import { getUriWithOrg } from '@services/config/config'
+import {
+  addMilestone,
+  copyProgram,
+  deleteMilestone,
+  deleteProgram,
+  goalsKeys,
+  GoalsApiError,
+  putTargets,
+  renameMilestone,
+  updateProgram,
+  type ProgramDetail,
+  type TargetInput,
+} from '@services/mka/goals'
+import {
+  useDepartmentCourses,
+  useGoalsToken,
+  useProgramDetail,
+  useProgramTargets,
+} from './hooks'
+import { moveItem } from './logic'
+import {
+  GoalsErrorState,
+  GoalsFrame,
+  NotAllowedState,
+  PageLoading,
+} from './states'
+import { TargetsGrid } from './TargetsGrid'
+
+const MAX_MILESTONES = 10
+const NO_SCORES =
+  'Scores appear only for graded assignments (auto-graded quizzes). Quiz blocks inside lessons are not scored.'
+const bare = (u: string) => u.replace(/^course_/, '')
+
+const Card = ({
+  id,
+  title,
+  hint,
+  children,
+}: {
+  id: string
+  title: string
+  hint?: string
+  children: React.ReactNode
+}) => (
+  <section
+    aria-labelledby={id}
+    className="rounded-xl bg-white p-4 nice-shadow sm:p-5"
+  >
+    <h2 id={id} className="text-base font-bold text-gray-900">
+      {title}
+    </h2>
+    {hint ? (
+      <p className="mb-3 text-sm text-gray-500">{hint}</p>
+    ) : (
+      <div className="mb-3" />
+    )}
+    {children}
+  </section>
+)
+
+const msg = (e: unknown, fallback: string) =>
+  e instanceof GoalsApiError && e.detail ? e.detail : fallback
+
+export default function ProgramSettings({
+  orgslug,
+  programUuid,
+}: {
+  orgslug: string
+  programUuid: string
+}) {
+  const detail = useProgramDetail(orgslug, programUuid)
+  const p = detail.data
+  const writable = p?.can_write === true
+  const targetsQ = useProgramTargets(orgslug, programUuid, writable)
+  const courseOpts = useDepartmentCourses(
+    orgslug,
+    p?.department ?? null,
+    writable
+  )
+
+  let body: React.ReactNode
+  if (detail.isPending) body = <PageLoading label="Loading program settings" />
+  else if (detail.error)
+    body = (
+      <GoalsErrorState
+        error={detail.error}
+        onRetry={() => void detail.refetch()}
+      />
+    )
+  else if (!p || !p.can_write) body = <NotAllowedState />
+  else
+    body = (
+      <div className="space-y-5">
+        <DetailsCard
+          key={`d-${p.name}-${p.objective ?? ''}`}
+          orgslug={orgslug}
+          p={p}
+        />
+        <CoursesCard
+          key={`c-${p.courses.map((c) => c.course_uuid).join()}-${courseOpts.data?.length ?? 'x'}`}
+          orgslug={orgslug}
+          p={p}
+          options={courseOpts.data}
+          loading={courseOpts.isLoading}
+          failed={!!courseOpts.error}
+        />
+        <MilestonesCard orgslug={orgslug} p={p} options={courseOpts.data} />
+        <Card
+          id="assess"
+          title="Assessments"
+          hint="Graded assignments in this program's courses. Their pass marks are set on each assignment."
+        >
+          {p.assessments.length === 0 ? (
+            <p className="text-sm text-gray-600">{NO_SCORES}</p>
+          ) : (
+            <ul className="list-disc space-y-1 ps-5 text-sm text-gray-800">
+              {p.assessments.map((a) => (
+                <li key={a.id}>
+                  {a.name}{' '}
+                  <span className="text-gray-400">
+                    · pass mark {a.pass_threshold}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+        <Card
+          id="targets"
+          title="Targets"
+          hint="What you aim for at the end of each quarter. Leave a cell blank for no target."
+        >
+          {targetsQ.isPending ? (
+            <div
+              className="h-32 animate-pulse rounded-lg bg-gray-100"
+              role="status"
+              aria-label="Loading targets"
+            />
+          ) : targetsQ.error ? (
+            <GoalsErrorState
+              error={targetsQ.error}
+              onRetry={() => void targetsQ.refetch()}
+            />
+          ) : (
+            <TargetsSection
+              key={
+                JSON.stringify(targetsQ.data) +
+                p.milestones.map((m) => m.id).join() +
+                p.assessments.map((a) => a.id).join()
+              }
+              orgslug={orgslug}
+              p={p}
+              targets={targetsQ.data ?? []}
+            />
+          )}
+        </Card>
+        <NextTermCard orgslug={orgslug} p={p} />
+        <DangerCard orgslug={orgslug} p={p} />
+      </div>
+    )
+
+  return (
+    <GoalsFrame
+      crumbs={[
+        { label: 'Department goals', href: '/dash/goals' },
+        {
+          label: p?.name ?? 'Program',
+          href: `/dash/goals/${encodeURIComponent(programUuid)}`,
+        },
+        { label: 'Settings' },
+      ]}
+      title="Program settings"
+      subtitle={p ? `${p.name} · ${p.term.replace('-', '–')}` : undefined}
+      busy={detail.isFetching}
+    >
+      {body}
+    </GoalsFrame>
+  )
+}
+
+function useSave() {
+  const token = useGoalsToken()
+  const qc = useQueryClient()
+  return {
+    token: token as string,
+    done: () => qc.invalidateQueries({ queryKey: goalsKeys.all }),
+  }
+}
+
+function Feedback({ error, ok }: { error: string | null; ok?: string | null }) {
+  return error ? (
+    <Alert variant="destructive" className="mt-3">
+      <AlertDescription>{error}</AlertDescription>
+    </Alert>
+  ) : ok ? (
+    <p role="status" className="mt-3 text-sm text-gray-600">
+      {ok}
+    </p>
+  ) : null
+}
+
+function DetailsCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
+  const { token, done } = useSave()
+  const [name, setName] = useState(p.name)
+  const [objective, setObjective] = useState(p.objective ?? '')
+  const [error, setError] = useState<string | null>(null)
+  const [ok, setOk] = useState<string | null>(null)
+  const save = async () => {
+    setError(null)
+    setOk(null)
+    try {
+      await updateProgram(
+        orgslug,
+        p.program_uuid,
+        { name: name.trim(), objective: objective.trim() },
+        token
+      )
+      await done()
+      setOk('Details saved.')
+    } catch (e) {
+      setError(msg(e, "Couldn't save details."))
+    }
+  }
+  return (
+    <Card id="details" title="Details">
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="set-name">Name</Label>
+          <Input
+            id="set-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={200}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="set-objective">Objective</Label>
+          <Textarea
+            id="set-objective"
+            value={objective}
+            onChange={(e) => setObjective(e.target.value)}
+            rows={2}
+          />
+        </div>
+        <Button onClick={() => void save()} disabled={!name.trim()}>
+          Save details
+        </Button>
+      </div>
+      <Feedback error={error} ok={ok} />
+    </Card>
+  )
+}
+
+function CoursesCard({
+  orgslug,
+  p,
+  options,
+  loading,
+  failed,
+}: {
+  orgslug: string
+  p: ProgramDetail
+  options: { course_uuid: string; name: string; id: number }[] | undefined
+  loading: boolean
+  failed: boolean
+}) {
+  const { token, done } = useSave()
+  const [order, setOrder] = useState<string[]>(() =>
+    p.courses.map((c) => bare(c.course_uuid))
+  )
+  const [error, setError] = useState<string | null>(null)
+  const [ok, setOk] = useState<string | null>(null)
+  // `key` on this card remounts it when the saved course list changes; selected courses sort first, in program order.
+  const all = useMemo(() => {
+    const byUuid = new Map((options ?? []).map((o) => [bare(o.course_uuid), o]))
+    const picked = order
+      .map((u) => byUuid.get(u))
+      .filter((o): o is NonNullable<typeof o> => !!o)
+    const rest = (options ?? []).filter(
+      (o) => !order.includes(bare(o.course_uuid))
+    )
+    return { picked, rest }
+  }, [options, order])
+  const save = async () => {
+    setError(null)
+    setOk(null)
+    try {
+      await updateProgram(
+        orgslug,
+        p.program_uuid,
+        { course_ids: all.picked.map((o) => o.id) },
+        token
+      )
+      await done()
+      setOk('Courses saved.')
+    } catch (e) {
+      setError(msg(e, "Couldn't save courses."))
+    }
+  }
+  return (
+    <Card
+      id="courses"
+      title="Courses"
+      hint="Member-wide courses of this department. Their order sets the lesson order that milestones follow."
+    >
+      {loading ? (
+        <div
+          className="h-16 animate-pulse rounded-lg bg-gray-100"
+          role="status"
+          aria-label="Loading courses"
+        />
+      ) : failed ? (
+        <p className="text-sm text-gray-500">
+          Couldn&apos;t load the course list. Reload to try again.
+        </p>
+      ) : (options ?? []).length === 0 ? (
+        <p className="text-sm text-gray-500">
+          This department has no member-wide courses yet. An admin chooses them
+          in the member report, then they show up here.
+        </p>
+      ) : (
+        <>
+          <ul className="space-y-1.5">
+            {all.picked.map((o, i) => (
+              <li
+                key={o.course_uuid}
+                className="flex items-center gap-2 text-sm"
+              >
+                <Checkbox
+                  aria-label={`Include ${o.name}`}
+                  checked
+                  onCheckedChange={() =>
+                    setOrder((s) => s.filter((u) => u !== bare(o.course_uuid)))
+                  }
+                />
+                <span className="min-w-0 flex-1">{o.name}</span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Move ${o.name} up`}
+                  disabled={i === 0}
+                  onClick={() => setOrder((s) => moveItem(s, i, i - 1))}
+                >
+                  <ArrowUp aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Move ${o.name} down`}
+                  disabled={i === all.picked.length - 1}
+                  onClick={() => setOrder((s) => moveItem(s, i, i + 1))}
+                >
+                  <ArrowDown aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+            {all.rest.map((o) => (
+              <li
+                key={o.course_uuid}
+                className="flex items-center gap-2 text-sm text-gray-600"
+              >
+                <Checkbox
+                  aria-label={`Include ${o.name}`}
+                  checked={false}
+                  onCheckedChange={() =>
+                    setOrder((s) => [...s, bare(o.course_uuid)])
+                  }
+                />
+                <span>{o.name}</span>
+              </li>
+            ))}
+          </ul>
+          <Button className="mt-3" onClick={() => void save()}>
+            Save courses
+          </Button>
+        </>
+      )}
+      <Feedback error={error} ok={ok} />
+    </Card>
+  )
+}
+
+function MilestonesCard({
+  orgslug,
+  p,
+  options,
+}: {
+  orgslug: string
+  p: ProgramDetail
+  options:
+    | {
+        course_uuid: string
+        name: string
+        chapters: { chapter: string; lessons: { id: number; name: string }[] }[]
+      }[]
+    | undefined
+}) {
+  const { token, done } = useSave()
+  const [lesson, setLesson] = useState('')
+  const [name, setName] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const inProgram = new Set(p.courses.map((c) => bare(c.course_uuid)))
+  const groups = (options ?? []).filter((o) =>
+    inProgram.has(bare(o.course_uuid))
+  )
+  const lessonName = (id: string) =>
+    groups
+      .flatMap((g) => g.chapters.flatMap((c) => c.lessons))
+      .find((l) => String(l.id) === id)?.name ?? ''
+  const run = async (fn: () => Promise<unknown>, fallback: string) => {
+    setError(null)
+    try {
+      await fn()
+      await done()
+    } catch (e) {
+      setError(msg(e, fallback))
+    }
+  }
+  const full = p.milestones.length >= MAX_MILESTONES
+  return (
+    <Card
+      id="milestones"
+      title="Milestones"
+      hint={`A lesson members should reach. Up to ${MAX_MILESTONES} milestones.`}
+    >
+      {p.milestones.length === 0 ? (
+        <p className="mb-3 text-sm text-gray-500">
+          No milestones yet. Pick a lesson below to add the first one.
+        </p>
+      ) : (
+        <ul className="mb-4 space-y-2">
+          {p.milestones.map((m) => (
+            <MilestoneRow
+              key={`${m.id}-${m.name}`}
+              name={m.name}
+              note={
+                m.valid
+                  ? m.anchor_name
+                    ? `Lesson: ${m.anchor_name}`
+                    : ''
+                  : 'Lesson no longer in the program'
+              }
+              onRename={(n) =>
+                run(
+                  () =>
+                    renameMilestone(orgslug, p.program_uuid, m.id, n, token),
+                  "Couldn't rename the milestone."
+                )
+              }
+              onDelete={() =>
+                run(
+                  () => deleteMilestone(orgslug, p.program_uuid, m.id, token),
+                  "Couldn't delete the milestone."
+                )
+              }
+            />
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1.5">
+          <Label>Lesson</Label>
+          <Select
+            value={lesson}
+            onValueChange={(v) => {
+              setLesson(v)
+              if (!name) setName(lessonName(v))
+            }}
+          >
+            <SelectTrigger aria-label="Lesson" className="h-9 w-72 bg-white">
+              <SelectValue placeholder="Choose a lesson" />
+            </SelectTrigger>
+            <SelectContent>
+              {groups.flatMap((g) =>
+                g.chapters.map((c) => (
+                  <SelectGroup key={`${g.course_uuid}-${c.chapter}`}>
+                    <SelectLabel>{c.chapter || g.name}</SelectLabel>
+                    {c.lessons.map((l) => (
+                      <SelectItem key={l.id} value={String(l.id)}>
+                        {l.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ))
+              )}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="ms-name">Milestone name</Label>
+          <Input
+            id="ms-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={200}
+            className="w-64"
+          />
+        </div>
+        <Button
+          disabled={!lesson || !name.trim() || full}
+          onClick={() =>
+            void run(async () => {
+              await addMilestone(
+                orgslug,
+                p.program_uuid,
+                { name: name.trim(), anchor_activity_id: Number(lesson) },
+                token
+              )
+              setLesson('')
+              setName('')
+            }, "Couldn't add the milestone.")
+          }
+        >
+          Add milestone
+        </Button>
+      </div>
+      {full ? (
+        <p className="mt-2 text-sm text-gray-500">
+          Up to {MAX_MILESTONES} milestones. Delete one to add another.
+        </p>
+      ) : null}
+      <Feedback error={error} />
+    </Card>
+  )
+}
+
+function MilestoneRow({
+  name,
+  note,
+  onRename,
+  onDelete,
+}: {
+  name: string
+  note: string
+  onRename: (n: string) => void
+  onDelete: () => void
+}) {
+  const [v, setV] = useState(name)
+  return (
+    <li className="flex flex-wrap items-center gap-2">
+      <Input
+        aria-label="Milestone name"
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        className="h-8 w-64"
+        maxLength={200}
+      />
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={!v.trim() || v.trim() === name}
+        onClick={() => onRename(v.trim())}
+      >
+        Rename
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`Delete milestone ${name}`}
+        onClick={onDelete}
+      >
+        <Trash2 aria-hidden="true" />
+      </Button>
+      {note ? <span className="text-xs text-gray-500">{note}</span> : null}
+    </li>
+  )
+}
+
+function TargetsSection({
+  orgslug,
+  p,
+  targets,
+}: {
+  orgslug: string
+  p: ProgramDetail
+  targets: import('@services/mka/goals').GoalTarget[]
+}) {
+  const { token, done } = useSave()
+  return (
+    <TargetsGrid
+      targets={targets}
+      milestones={p.milestones.filter((m) => m.valid)}
+      assessments={p.assessments}
+      onSave={async (t: TargetInput[]) => {
+        await putTargets(orgslug, p.program_uuid, t, token)
+        await done()
+      }}
+    />
+  )
+}
+
+function NextTermCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
+  const { token, done } = useSave()
+  const router = useRouter()
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <Card
+      id="next"
+      title="Next term"
+      hint="Copies this program's courses and milestones into the next term. Targets are not copied."
+    >
+      <Button
+        variant="outline"
+        onClick={async () => {
+          setError(null)
+          try {
+            const next = await copyProgram(orgslug, p.program_uuid, token)
+            await done()
+            router.push(
+              getUriWithOrg(
+                orgslug,
+                `/dash/goals/${encodeURIComponent(next.program_uuid)}/settings`
+              )
+            )
+          } catch (e) {
+            setError(msg(e, "Couldn't copy the program."))
+          }
+        }}
+      >
+        Copy to next term
+      </Button>
+      <Feedback error={error} />
+    </Card>
+  )
+}
+
+function DangerCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
+  const { token, done } = useSave()
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <Card id="danger" title="Delete program">
+      <p className="mb-3 text-sm text-gray-600">
+        Deleting this program stops its reports. Members and course progress are
+        not affected.
+      </p>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>
+          <Button variant="destructive">Delete program</Button>
+        </DialogTrigger>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete {p.name}?</DialogTitle>
+            <DialogDescription>
+              Its reports, milestones and targets stop. This can&apos;t be
+              undone. Members and course progress are not affected.
+            </DialogDescription>
+          </DialogHeader>
+          <Feedback error={error} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Keep program
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={async () => {
+                setError(null)
+                try {
+                  await deleteProgram(orgslug, p.program_uuid, token)
+                  await done()
+                  router.push(getUriWithOrg(orgslug, '/dash/goals'))
+                } catch (e) {
+                  setError(msg(e, "Couldn't delete the program."))
+                }
+              }}
+            >
+              Delete program
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  )
+}
