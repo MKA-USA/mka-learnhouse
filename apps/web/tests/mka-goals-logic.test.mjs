@@ -470,28 +470,24 @@ describe('targets grid context render', () => {
     assessments: [],
     onSave: async () => {},
   }
-  test('shows context, Now, Result and the sign-up warning', () => {
+  test('shows context, Now, Result and the sign-up warning (no outside TooltipProvider, as on the settings page)', () => {
     const html = renderToStaticMarkup(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(TargetsGrid, {
-          ...props,
-          figures: {
-            national: sum({}),
-            points: [
-              {
-                label: 'Q1',
-                as_of: '2026-01-31',
-                sources: {},
-                national: sum({ m2: 5 }),
-                by_region: [],
-              },
-            ],
-            failed: false,
-          },
-        })
-      )
+      React.createElement(TargetsGrid, {
+        ...props,
+        figures: {
+          national: sum({}),
+          points: [
+            {
+              label: 'Q1',
+              as_of: '2026-01-31',
+              sources: {},
+              national: sum({ m2: 5 }),
+              by_region: [],
+            },
+          ],
+          failed: false,
+        },
+      })
     )
     expect(html).toContain('25 (62.5%) are signed up so far.')
     expect(html).toContain('Now:')
