@@ -497,3 +497,51 @@ async def test_an_unproven_inbox_never_redeems_even_with_the_roster_email(db, or
     with scope_returns(qaid_scope(org.id, qaid.id)):
         assert await mct.redeem(db, token, a) is False
     assert (await reload(db, m)).user_id is None
+
+
+# --- CodeRabbit review of PR 82 ---------------------------------------------------------------------------------------
+
+
+async def test_a_shared_roster_inbox_gets_no_ownership_email_even_for_a_different_account_email(db, org, mail):
+    """A family inbox proves nothing about WHICH member: whoever holds it must not be able to confirm (or auto-confirm)
+    a link, whatever address the redeeming account itself has."""
+    qaid = await mk_user(db, org.id, 1)
+    redeemer = await mk_user(db, org.id, 2, email="personal@test.invalid")
+    m = await mk_member(db, org.id, 1, email="family@test.invalid")
+    await mk_member(db, org.id, 2, email=" Family@Test.Invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, redeemer) is True
+    m = await reload(db, m)
+    assert (m.link_status, m.owner_notice) == ("provisional", None)
+    mail.assert_not_called()
+
+
+async def test_an_unshared_roster_inbox_still_gets_the_ownership_email(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    redeemer = await mk_user(db, org.id, 2, email="personal@test.invalid")
+    m = await mk_member(db, org.id, 1, email="owner@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, redeemer) is True
+    assert (await reload(db, m)).owner_notice == "required"
+    mail.assert_called_once()
+
+
+async def test_a_refused_provisional_link_does_not_use_up_the_token(db, org, mail):
+    """``_add_pending`` refuses an account whose earlier claim was rejected by the OWNER ("not me"); the rejection is
+    recoverable-by-design (the Qaid can still link), so the jti must NOT stay consumed."""
+    from src.db.mka_member import MkaMemberClaim
+
+    qaid = await mk_user(db, org.id, 1)
+    redeemer = await mk_user(db, org.id, 2, email="personal@test.invalid")
+    m = await mk_member(db, org.id, 1, email="owner@test.invalid")
+    mid, rid, oid = m.id, redeemer.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=rid, source="profile_gate", status="rejected", reason="owner_rejected"))
+    await db.commit()
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(oid, qaid.id)):
+        assert await mct.redeem(db, token, redeemer) is False
+    assert (await db.get(MkaMember, mid, populate_existing=True)).user_id is None
+    assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is None
+    assert len(await audits(db, "claim_link_rejected")) == 1

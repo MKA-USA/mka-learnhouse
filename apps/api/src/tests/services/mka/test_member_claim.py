@@ -517,3 +517,27 @@ async def test_run_import_automatch_failure_does_not_fail_import(db, org):
         report = await do_import(db, org, [row(1)], apply=True)
     assert report.automatch == {"error": "RuntimeError"} and report.created == 1
     assert len((await db.execute(select(MkaMember))).scalars().all()) == 1
+
+
+async def test_self_claim_on_a_shared_roster_inbox_sends_no_ownership_email(db, org):
+    """CodeRabbit (PR 82): a family inbox shared by several members must not get an ownership email, whatever the
+    claimant's own address is; only the Qaid confirms."""
+    u = await mk_user(db, org, 61, email="personal61@test.invalid")
+    m = await mk_member(db, org.id, 61, "6101", email="family61@test.invalid")
+    await mk_member(db, org.id, 62, "6102", email="Family61@test.invalid")
+    with patch("src.services.mka.member_claim._schedule_ownership_email") as scheduled, \
+            patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()):
+        await claim_by_amc(db, request(), u, "6101", "profile_gate")
+    scheduled.assert_not_called()
+    m = await fresh(db, MkaMember, m.id)
+    assert (m.link_status, m.owner_notice) == ("provisional", None)
+
+
+async def test_self_claim_on_an_unshared_roster_inbox_still_sends_the_ownership_email(db, org):
+    u = await mk_user(db, org, 63, email="personal63@test.invalid")
+    m = await mk_member(db, org.id, 63, "6301", email="owner63@test.invalid")
+    with patch("src.services.mka.member_claim._schedule_ownership_email") as scheduled, \
+            patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()):
+        await claim_by_amc(db, request(), u, "6301", "profile_gate")
+    scheduled.assert_called_once()
+    assert (await fresh(db, MkaMember, m.id)).owner_notice == "required"

@@ -279,12 +279,16 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
                 db, org_id=org_id, member_id=member_id, user_id=user_id, source="profile_gate", reason="provisional_link",
                 revive=("expired", "superseded"), refresh_pending=True,
             ):
-                await staged.rollback()
+                await db.rollback()  # the whole transaction: also undoes the jti consume above (the link stays usable)
                 return await finish("not_linked", burn=False)
             # Mirror self-claim (member_claim._link_provisionally): the owner email goes ONLY to a roster address that
             # is not the redeemer's own. Equal-but-shared (or unproven) means the "yes" would land in the redeemer's
             # inbox: no email, no notice, so neither a click nor the 30-day clock can confirm it; the Qaid does.
-            notify = bool(roster_email) and not member_claim._same_email(getattr(user, "email", None), roster_email)
+            notify = (
+                bool(roster_email)
+                and not member_claim._same_email(getattr(user, "email", None), roster_email)
+                and not await email_is_shared(db, int(org_id), roster_email)  # a family inbox must not confirm anything
+            )
             linked = await link_member(
                 db, member_id, user_id, "claim_link", row.issued_by, provisional=True,
                 owner_notice="required" if notify else None,
