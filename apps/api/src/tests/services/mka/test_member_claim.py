@@ -185,6 +185,20 @@ async def test_claim_name_mismatch_creates_pending(db, org):
     assert "claim_pending" in await audit_actions(db)
 
 
+async def test_a_partial_last_name_does_not_link(db, org):
+    """M2: "Khan" must not claim "Ali Khan" (no suffix rule); an exact name still does, diacritics aside."""
+    u = await mk_user(db, org, 1, last="Khan")
+    m = await mk_member(db, org.id, 1, "1001", last="Ali Khan")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    assert (await fresh(db, MkaMember, m.id)).user_id is None
+    (c,) = await claims(db)
+    assert (c.status, c.reason) == ("pending", "last_name_mismatch")
+    exact = await mk_user(db, org, 2, last="ALI  khan")
+    m2 = await mk_member(db, org.id, 2, "1002", last="Ali Khan")
+    await claim_by_amc(db, request(), exact, "1002", "profile_gate")
+    assert (await fresh(db, MkaMember, m2.id)).user_id == exact.id
+
+
 async def test_claim_already_linked_creates_no_link_and_is_silent(db, org):
     owner = await mk_user(db, org, 1)
     thief = await mk_user(db, org, 2)

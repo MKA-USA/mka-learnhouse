@@ -223,10 +223,12 @@ async def test_a_rejected_account_cannot_contest_either(db, org):
 # --- E3 + I1 -------------------------------------------------------------------------------------------------------
 
 
-async def stale_provisional(db, org, n=1, **kw):
+async def stale_provisional(db, org, n=1, sent=True, **kw):
+    """A provisional link past its 30 days. ``sent`` = the ownership email reached the roster address (M2: the clock
+    only hardens a link whose owner was actually told)."""
     u = await mk_user(db, org, n, last="Khan")
     m = await mk_member(db, org.id, n, f"10{n:02d}", last="Khan", **kw)
-    assert await link_member(db, m.id, u.id, "signup_amc", None, provisional=True)
+    assert await link_member(db, m.id, u.id, "signup_amc", None, provisional=True, owner_notice="sent" if sent else None)
     m = await fresh(db, MkaMember, m.id)
     m.provisional_until = utcnow() - timedelta(days=1)
     db.add(m)
@@ -378,7 +380,7 @@ async def test_an_unverified_claim_filed_before_the_link_does_not_block_auto_con
     mid, sid = m.id, squatter.id
     await claim_by_amc(db, request(), squatter, "1001", "signup_amc")  # pending email_unverified
     u = await mk_user(db, org, 2, last="Khan")
-    assert await link_member(db, mid, u.id, "signup_amc", None, provisional=True)
+    assert await link_member(db, mid, u.id, "signup_amc", None, provisional=True, owner_notice="sent")
     row = await claim_of(db, mid, sid)
     assert (row.status, row.reason) == ("pending", "email_unverified")  # NOT turned into a contest
     assert await queue.has_contest(db, mid) is False
@@ -612,3 +614,20 @@ async def test_the_ownership_token_parser_refuses_out_of_range_integers(monkeypa
     assert own._parse(forge()) is not None
     for bad in ({"m": 2**63}, {"u": 2**64}, {"m": 0}, {"u": -1}, {"e": -1}, {"x": 10**30}):
         assert own._parse(forge(**bad)) is None, bad
+
+
+async def test_auto_confirm_needs_an_ownership_email_that_was_actually_sent(db, org):
+    """M2: 30-day auto-confirm stays, but only for a link whose owner email was sent to the roster address. No roster
+    email at all (rule d), a notice still 'required', or a test-redirected mail: the link waits for the Qaid."""
+    unsent, _u = await stale_provisional(db, org, 1, sent=False)  # rule (d): there is no roster address to tell
+    required, _v = await stale_provisional(db, org, 2, sent=False)
+    required = await fresh(db, MkaMember, required.id)
+    required.owner_notice = "required"  # an email was due but never left
+    db.add(required)
+    sent, _w = await stale_provisional(db, org, 3, sent=True)
+    await db.commit()
+    unsent_id, required_id, sent_id = unsent.id, required.id, sent.id
+    assert await queue.confirm_stale_provisional(db, org.id) == 1
+    assert (await fresh(db, MkaMember, unsent_id)).link_status == "provisional"
+    assert (await fresh(db, MkaMember, required_id)).link_status == "provisional"
+    assert (await fresh(db, MkaMember, sent_id)).link_status == "confirmed"

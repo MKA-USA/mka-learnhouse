@@ -32,6 +32,7 @@ async def provisional(db, world, key="dallas", *, days_overdue=1, surname="Zebra
     holder = await mk_user(db, world.org.id, uid, surname)
     row = world.row(key)
     row.user_id, row.link_status, row.claim_method = holder.id, "provisional", "signup_amc"
+    row.owner_notice = "sent"  # the ownership email reached the roster address (M2)
     row.provisional_until = utcnow() - timedelta(days=days_overdue)
     await db.commit()
     holder_claim = await pending_claim(db, row, holder.id, reason="provisional_link")

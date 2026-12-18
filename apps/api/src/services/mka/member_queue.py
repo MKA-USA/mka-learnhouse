@@ -171,7 +171,9 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
     """Auto-confirm this org's provisional links past ``provisional_until`` and commit. Like :func:`expire_stale`, one
     ``UPDATE ... RETURNING`` decides which rows THIS call flipped, so concurrent readers never double-process. For
     each: the claimant's pending ``provisional_link`` claim becomes ``approved`` (``decided_by`` NULL, reason
-    ``auto_confirmed``) and one ``auto_confirmed`` audit row is written. A member with a pending claim from another
+    ``auto_confirmed``) and one ``auto_confirmed`` audit row is written. Only a link whose ownership email was actually
+    SENT to the roster address (``owner_notice = 'sent'``) is hardened by the clock (security review M2): no roster
+    email, a notice still due, or a test-redirected mail wait for the Qaid. A member with a pending claim from another
     account is skipped (and its contests are never superseded here). Returns the number of links confirmed."""
     now = utcnow()
     in_org = exists().where(UserOrganization.user_id == MkaMember.user_id, UserOrganization.org_id == MkaMember.org_id)
@@ -206,7 +208,7 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
                 MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
                 MkaMember.provisional_until < now,  # type: ignore[operator]
                 in_org,
-                ~_owner_not_notified(),
+                MkaMember.owner_notice == "sent",  # M2: only a link whose owner email actually reached the roster address
                 ~_owner_can_still_reject(now),  # a case-(b) link waits until the roster email owner's links expire
                 ~_other_pending_claim(),  # a dispute (or any rival claim) is the Qaid's to decide, never the clock's
             )
@@ -305,7 +307,8 @@ def _row(
             # live, not stored: an email_unverified / amc_conflict claim can still carry a matching name
             "last_name_matches": last_name_matches(user.last_name or "", member.last_name),
             "auto_confirms_at": (
-                member.provisional_until.isoformat() if c.reason == PROVISIONAL and member.provisional_until else None
+                member.provisional_until.isoformat()
+                if c.reason == PROVISIONAL and member.provisional_until and member.owner_notice == "sent" else None
             ),
         }
         if full_account_view(scope):

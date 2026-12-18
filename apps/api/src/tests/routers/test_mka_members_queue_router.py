@@ -466,6 +466,7 @@ async def test_admin_link_with_no_actor_still_approves_targets_claim(db, org):
 async def provisional(db, org, member, user, days_left=30, amc="1001"):
     """A provisionally linked member plus the claimant's pending ``provisional_link`` claim (what a self-claim leaves)."""
     member.user_id, member.link_status, member.amc_id = user.id, "provisional", amc
+    member.owner_notice = "sent"  # the ownership email reached the roster address (M2: the clock needs it)
     member.provisional_until = utcnow() + timedelta(days=days_left)
     db.add(MkaUserProfile(user_id=user.id, majlis="Dallas", region="Gulf", amc_id=amc,
                           created_at=str(datetime.now()), updated_at=str(datetime.now())))

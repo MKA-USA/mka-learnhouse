@@ -186,7 +186,7 @@ async def test_a_digest_dry_run_does_not_auto_confirm_stale_provisional_links(db
     holder = 95
     await add_user(db, org.id, holder, "holder@example.invalid")
     m = await member(db, org, 1, "Northeast")
-    m.user_id, m.link_status = holder, "provisional"
+    m.user_id, m.link_status, m.owner_notice = holder, "provisional", "sent"  # owner told (M2)
     m.provisional_until = utcnow() - timedelta(days=1)  # past its 30 days
     await db.commit()
     member_id = m.id

@@ -61,8 +61,13 @@ def test_last_name_match_variants():
     assert last_name_matches("Zoë", "ZOE")
     assert last_name_matches("O\u2019Brien", "O'Brien")
     assert last_name_matches("Ahmad.", "Ahmad")
-    assert last_name_matches("Khan", "Rana Khan")
-    assert last_name_matches("Rana Khan", "Khan")
+    assert not last_name_matches("Khan", "Rana Khan")  # M2: no suffix rule: the full normalised last name must be equal
+    assert not last_name_matches("Rana Khan", "Khan")
+    assert not last_name_matches("Khan", "Khan Rana")
+    assert not last_name_matches("Khan", "Khanzada")  # no substring
+    assert not last_name_matches("Ali Khan", "Khan Ali")  # no token-subset
+    assert last_name_matches("  Rana   KHAN ", "rana khan")  # casefold, strip, collapse whitespace
+    assert last_name_matches("Ünal", "Unal") and last_name_matches("Çelik", "CELIK")  # diacritics (NFKD)
     assert not last_name_matches("Ahmad", "Ahmed")
     assert not last_name_matches("Khan", "Khan Rana")  # prefix is not a suffix
     assert not last_name_matches("an", "Khan")  # whole words only

@@ -12,6 +12,7 @@ from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import is_admin
 from src.security.backoffice import is_user_backoffice_staff
 from src.services.mka.member_claim import claim_by_amc
+from src.services.mka.member_self_view import self_profile_status
 from src.services.users.mka_profile import (
     MkaProfileIn,
     options_payload,
@@ -44,7 +45,8 @@ async def api_get_me(
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    return await profile_status(db_session, _uid(current_user))
+    # M2: neutral while a self-claim is in flight, so the profile cannot be read back as a claim oracle
+    return await self_profile_status(db_session, _uid(current_user))
 
 
 @router.put("/me")

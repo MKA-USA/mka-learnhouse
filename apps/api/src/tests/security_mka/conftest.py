@@ -192,6 +192,7 @@ async def mk_member(db, org_id: int, n: int, *, majlis: str = "Dallas", region: 
         sf_email=email if email is not None else f"roster{n:02d}.secret@example.invalid",
         majlis=majlis, region=region, tanzeem="khuddam", sf_status="Active", active=active,
         user_id=user_id, link_status=link_status,
+        owner_notice="sent" if link_status == "provisional" else None,  # M2: only a notified owner lets the clock confirm
         provisional_until=utcnow() + timedelta(days=provisional_days) if provisional_days is not None else None,
     )
     db.add(m)

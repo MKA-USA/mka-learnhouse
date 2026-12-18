@@ -49,12 +49,11 @@ def _name_words(name: str) -> list[str]:
 
 
 def last_name_matches(a: str, b: str) -> bool:
-    """Accent/case/hyphen-insensitive: equal, or one is a whole-word suffix of the other. Empty never matches."""
+    """Full-name equality after normalising: casefold, strip, collapse whitespace, strip diacritics (NFKD) and fold
+    ``.``/``'``/hyphens. NO suffix, substring or token-subset rule: "Khan" does not match "Ali Khan" (security review M2:
+    the account's last name is typed by the account holder). Empty never matches."""
     wa, wb = _name_words(a), _name_words(b)
-    if not wa or not wb:
-        return False
-    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
-    return long_[len(long_) - len(short):] == short
+    return bool(wa) and bool(wb) and wa == wb
 
 
 async def _proven_users(db: AsyncSession, user_ids: list[int]) -> set[int]:

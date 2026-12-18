@@ -19,11 +19,14 @@ export type MkaProfileStatus =
   | { complete: false }
   | {
       complete: true
-      majlis: string
-      region: string
+      /** null while a membership claim is pending (`claim_status`): the API shows no roster-derived value then. */
+      majlis: string | null
+      region: string | null
       mobile: string | null
       amc_id: string | null
       tanzeem: string | null
+      /** `GET /mka/profile/me` only: "pending" while a membership claim is in flight (a link not yet confirmed, a claim awaiting the Qaid, or a recent attempt). Identical for every outcome. */
+      claim_status?: 'pending'
       /** Present only when the save sent an AMC ID; identical for every claim outcome. */
       claim?: 'submitted' | 'office_account'
     }
@@ -162,7 +165,7 @@ export async function putMyMkaProfile(
 export function profileToValues(p: MkaProfileStatus): MkaProfileValues {
   if (!p.complete) return { ...emptyMkaProfile }
   return {
-    majlis: p.majlis,
+    majlis: p.majlis ?? '',
     mobile: p.mobile ?? '',
     amc_id: p.amc_id ?? '',
     tanzeem: p.tanzeem ?? '',

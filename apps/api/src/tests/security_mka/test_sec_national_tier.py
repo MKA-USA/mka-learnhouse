@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from src.db.roles import Role, RoleTypeEnum
-from src.tests.security_mka.conftest import MEMBERS_BASE, members, mk_user, officeholder, session_client
+from src.tests.security_mka.conftest import members, mk_user, officeholder, session_client
 
 GOALS_BASE = "/api/v1/mka/goals"
 CUSTOM_ROLE_ID = 77
