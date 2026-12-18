@@ -46,7 +46,7 @@ LAYER_FIELDS = (
     "status", "is_officeholder", "level", "department", "role", "role_title", "majlis", "region",
 )
 PUBLIC_FIELDS = LAYER_FIELDS  # what /me returns (no source, no flags)
-AUDIT_ACTIONS = ("derive", "recompute", "override_set", "override_clear", "roster_apply", "preview_as")
+AUDIT_ACTIONS = ("derive", "recompute", "override_set", "override_clear", "roster_apply", "preview_as", "office_handover")
 
 _PRESERVE_FLAGS_DROP = {"needs_review", "ambiguous_slug", "unconfirmed_slug"}
 
@@ -336,6 +336,11 @@ def _add_audit(
             before=before, after=after, reason=reason, at=_now(),
         )
     )
+
+
+def add_handover_audit(db: AsyncSession, user_id: int, actor_user_id: Optional[int], reason: str) -> None:
+    """Office-account handover (security review M6). No commit. ``reason`` never carries a password or hash."""
+    _add_audit(db, user_id, "office_handover", None, None, actor_user_id=actor_user_id, reason=reason)
 
 
 def _snapshot(row: MkaUserAttributes) -> dict:

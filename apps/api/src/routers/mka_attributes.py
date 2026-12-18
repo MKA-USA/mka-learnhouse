@@ -26,6 +26,7 @@ Audience block routes (contract docs/superpowers/specs/2026-10-05-mka-audience-c
 """
 
 import json
+import secrets
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -39,12 +40,17 @@ from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
 from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.routers.mka_profile import _uid
-from src.security.auth import get_authenticated_user
+from src.security.auth import get_authenticated_user, revoke_user_sessions_before
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS, is_admin
 from src.security.backoffice import is_user_backoffice_staff
 from src.services.admin.admin import _require_api_token, _resolve_org_slug
+from src.security.security import security_hash_password
+from src.services.auth.mka_google_only import is_google_only_email
 from src.services.mka import attributes as svc
+from src.services.mka.member_office import is_office_account
+from src.services.users.password_reset import send_reset_password_code
+from src.services.users.users import _session_epoch_now
 from src.services.mka import audience as audience_svc
 from src.services.mka.audience_config import build_options
 from src.services.mka.counterparts import counterparts_for
@@ -573,3 +579,57 @@ async def api_recompute(
         db_session, org_id=admin.org_id,
         actor_user_id=admin.actor_user_id, dry_run=body.dry_run,
     )
+
+
+# ---------------------------------------------------------------------------
+# admin: office-account handover (security review M6)
+# ---------------------------------------------------------------------------
+
+@router.post("/office-accounts/{user_id}/handover")
+async def api_office_handover(
+    user_id: int,
+    request: Request,
+    response: Response,
+    org_id: Optional[int] = Query(None),
+    org_slug: Optional[str] = Query(None),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Hand a role mailbox to the next officeholder (the Nov 1 handover). Org admins only, office accounts only.
+
+    1. the password becomes a fresh random value nobody knows, and ``password_changed_at`` is stamped: every earlier
+       access token AND refresh token of the old holder is rejected from now on (upstream ``get_current_user`` and the
+       refresh route both compare ``iat`` with that stamp), so this needs no upstream change;
+    2. extra belt: the Redis "revoked before" cutoff (``revoke_user_sessions_before``), best effort;
+    3. the standard password-reset email goes to the office mailbox, so whoever now controls that inbox sets the
+       password. A Google-only domain (``MKA_GOOGLE_ONLY_DOMAINS``) has no password path: no email, Google decides.
+
+    Not touched (upstream tables): the old holder's enrolled MFA factors, passkeys and personal API tokens. The audit
+    row names the actor and the account, never a secret."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
+        raise HTTPException(status_code=403, detail="A user session is required")
+    admin = await _resolve_admin(current_user, org_id, org_slug, db_session)
+    user = await _target_user(admin, user_id, db_session)
+    if not await is_office_account(db_session, user.id):  # type: ignore[arg-type]
+        raise HTTPException(status_code=409, detail="Not an office account")
+    if await svc.is_shared_with_other_orgs(db_session, user.id, admin.org_id):  # type: ignore[arg-type]
+        raise HTTPException(status_code=409, detail="This account belongs to other organizations too")
+
+    uid, org, email = int(user.id), int(admin.org_id), user.email  # type: ignore[arg-type]
+    user.password = security_hash_password(secrets.token_urlsafe(32))
+    user.password_changed_at = _session_epoch_now()
+    db_session.add(user)
+    svc.add_handover_audit(db_session, uid, admin.actor_user_id, "office account handed over: password reset, sessions revoked")
+    await db_session.commit()
+    sessions_revoked = bool(revoke_user_sessions_before(uid))
+
+    if is_google_only_email(email):
+        reset_email = "skipped_google_only"
+    else:
+        try:
+            await send_reset_password_code(request, db_session, current_user, org, email)
+            reset_email = "sent"
+        except Exception:  # noqa: BLE001 - the lock-out already happened; say the email did not go so the admin can retry
+            reset_email = "failed"
+    return {"status": "handed_over", "sessions_revoked": sessions_revoked, "reset_email": reset_email}
