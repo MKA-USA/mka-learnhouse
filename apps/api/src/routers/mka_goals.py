@@ -156,6 +156,18 @@ def _finalize(summary: dict, sources: dict[str, str]) -> dict:
     return summary
 
 
+def _merge_late(cells: list[Cell], fresh: list[Cell], late_ids: list[int]) -> None:
+    """Copy milestones created after a snapshot from a fresh reconstruction into the snapshot's cells."""
+    by_key = {(x.region, x.majlis): x for x in fresh}
+    for cell in cells:
+        src = by_key.get((cell.region, cell.majlis))
+        if src is None:
+            continue
+        for mid in late_ids:
+            if mid in src.milestones:
+                cell.milestones[mid] = src.milestones[mid]
+
+
 async def _load_day(
     db: AsyncSession, scope: Scope, program: MkaGoalProgram, ctx: Ctx, day: date, today: date
 ) -> tuple[list[Cell], dict[str, str]]:
@@ -167,13 +179,7 @@ async def _load_day(
         late = [mid for mid in ctx.milestone_ids if sources.get(f"m1:{mid}") == "reconstructed"]
         if late:
             c = cutoff(day)
-            fresh = (await _reconstruct(db, scope, program, ctx, [c], False))[c]
-            by_key = {(x.region, x.majlis): x for x in fresh}
-            for cell in cells:
-                src = by_key.get((cell.region, cell.majlis))
-                for mid in late:
-                    if src is not None and mid in src.milestones:
-                        cell.milestones[mid] = src.milestones[mid]
+            _merge_late(cells, (await _reconstruct(db, scope, program, ctx, [c], False))[c], late)
         return cells, sources
     scored = day == today
     c = cutoff(day)
@@ -232,6 +238,8 @@ async def api_departments(
     """Departments the viewer can see with each current-term program's headline (latest snapshot, no reconstruct)."""
     _no_store(response)
     scope = await _scope(request, current_user, org_slug, db_session)
+    if scope.kind not in ("all", "filtered"):  # own / none read nothing, like every other goals route
+        raise HTTPException(status_code=403, detail="Not allowed")
     today = _today()
     term = term_of(today)
     plist = await programs.list_programs(db_session, scope, None, term)
@@ -525,7 +533,9 @@ async def api_report(
     mids, aids = ctx.milestone_ids, ctx.assessment_ids
     national = _finalize(summarize(cells, mids, aids), sources)
     groups = [_finalize(g, sources) for g in group(cells, group_by, milestone_ids=mids, assessment_ids=aids)]
-    target_rows = await targets.get_targets(db_session, program)
+    q_term, quarter = quarter_of(day)
+    # Only the quarter that contains as_of, judged as of that date (never today's clock).
+    target_rows = [t for t in await targets.get_targets(db_session, program) if q_term == program.term and t.quarter == quarter]
     body = {
         "program": _program_dict(program),
         "as_of": day.isoformat(),
@@ -536,7 +546,7 @@ async def api_report(
         "lessons_total": len(ctx.lessons),
         "milestones": [{"id": m.id, "name": m.name, "valid": ctx.valid[m.id]} for m in ctx.milestones],  # type: ignore[index]
         "assessments": ctx.assessments,
-        "targets": _target_status(program, target_rows, national, today),
+        "targets": _target_status(program, target_rows, national, day),
     }
     await _audit(db_session, scope, program, len(groups), as_of=day.isoformat(), group=group_by)
     return body
@@ -564,6 +574,8 @@ async def api_series(
         wanted = parse_term(term) if term else program.term
     except ValueError:
         raise HTTPException(status_code=422, detail="Invalid term") from None
+    if wanted != program.term:  # a program's series is for its own term only
+        raise HTTPException(status_code=422, detail="Term does not match the program")
     today = _today()
     ctx = await _ctx(db_session, program)
     mids, aids = ctx.milestone_ids, ctx.assessment_ids
@@ -590,23 +602,18 @@ async def api_series(
         recon = await _reconstruct(db_session, scope, program, ctx, cutoffs, False)
 
     points: list[dict] = []
-    row_count = 0
     for label, d in past:
         if label in loaded:
             cells, sources = loaded[label]
-            for m in late_ms.get(label, []):
-                by_key = {(x.region, x.majlis): x for x in recon[cutoff(d)]}
-                for cell in cells:
-                    src = by_key.get((cell.region, cell.majlis))
-                    if src is not None and m in src.milestones:
-                        cell.milestones[m] = src.milestones[m]
+            if label in late_ms:
+                _merge_late(cells, recon[cutoff(d)], late_ms[label])
         else:
             cells, sources = recon[cutoff(d)], _recon_sources(ctx, False)
         points.append(_series_point(label, d, cells, sources, mids, aids))
     today_cutoff = cutoff(today)
     now_cells = (await _reconstruct(db_session, scope, program, ctx, [today_cutoff], True))[today_cutoff]
     points.append(_series_point("Today", today, now_cells, _recon_sources(ctx, True), mids, aids))
-    row_count = len(points)
+    row_count = sum(len(p["by_region"]) for p in points)
     await _audit(db_session, scope, program, row_count, term=wanted, kind="series")
     return {"points": points}
 

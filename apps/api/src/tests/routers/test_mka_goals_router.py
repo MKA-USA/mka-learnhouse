@@ -296,7 +296,7 @@ async def test_departments_headline_comes_from_latest_snapshot_and_respects_scop
     await write_snapshots(db, org.id, date(2027, 2, 9), dry_run=False)
     r = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
     p = r.json()[0]["programs"][0]
-    assert p["headline"] == {"m2": 20.0, "m4": pytest.approx(p["headline"]["m4"]), "roster": 5, "snapshot_date": "2027-02-09"}
+    assert p["headline"] == {"m2": 20.0, "m4": 35.0, "roster": 5, "snapshot_date": "2027-02-09"}
     assert p["first_snapshot_pending"] is False and p["current_targets"] == []
     boston = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", {regular_user.id: MAJLIS(org, "Boston")})
     assert boston.json()[0]["programs"][0]["headline"]["roster"] == 1
@@ -434,3 +434,68 @@ async def test_query_budget_independent_of_roster_size(db, engine, org, admin_us
     assert small == big, (small, big)
     assert small["snapshot"] <= 8 and small["series"] <= 15, small
     assert small["today"] <= 11 and small["reconstructed_past"] <= 10, small
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------------
+
+
+async def test_report_targets_cover_only_the_as_of_quarter_evaluated_at_as_of(db, org, admin_user):
+    _ids, program = await world(db, org)
+    scopes = {admin_user.id: ALL(org)}
+    put = await call(db, admin_user.id, "put", f"/programs/{program.program_uuid}/targets?org_slug={org.slug}", scopes,
+                     json=[{"quarter": 1, "metric": "M2", "value": 50}, {"quarter": 2, "metric": "M2", "value": 5},
+                           {"quarter": 3, "metric": "M2", "value": 5}])
+    assert put.status_code == 200
+    r = await call(db, admin_user.id, "get", report(org, program, "&as_of=2027-01-20"), scopes)
+    [t] = r.json()["targets"]  # Q2 and Q3 targets are absent; today (2027-02-10) plays no part
+    assert (t["quarter"], t["metric"], t["target"], t["actual"]) == (1, "M2", 50.0, 20.0)
+    assert t["state"] == "pace_behind" and t["pace"] == pytest.approx(44.0, abs=0.1)
+    # a date in the next quarter sees only that quarter's target
+    later = await call(db, admin_user.id, "get", report(org, program), scopes)
+    assert [x["quarter"] for x in later.json()["targets"]] == [2]
+
+
+async def test_departments_refuses_own_and_none(db, org, regular_user):
+    await world(db, org)
+    for kind in ("own", "none"):
+        scopes = {regular_user.id: Scope(kind, org.id, "none", regular_user.id)}
+        r = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", scopes)
+        assert r.status_code == 403 and r.json() == NOT_ALLOWED
+
+
+async def test_another_orgs_program_uuid_gets_the_identical_403(db, org, other_org, admin_user):
+    _ids, program = await world(db, org)
+    now = "2026-12-17T00:00:00+00:00"
+    foreign = MkaGoalProgram(org_id=other_org.id, department="Tarbiyyat", term="2026-27", name="Foreign", auto=False,
+                             created_at=now, updated_at=now)
+    db.add(foreign)
+    await db.commit()
+    scopes = {admin_user.id: ALL(org)}
+    refused = await call(db, admin_user.id, "get", f"/programs/{foreign.program_uuid}/report?org_slug={org.slug}", scopes)
+    unknown = await call(db, admin_user.id, "get", f"/programs/goalprog_nope/report?org_slug={org.slug}", scopes)
+    assert refused.status_code == 403 and refused.text == unknown.text and refused.json() == NOT_ALLOWED
+
+
+async def test_region_viewer_series_csv_and_departments_are_scoped(db, org, regular_user):
+    _ids, program = await world(db, org)
+    await write_snapshots(db, org.id, date(2027, 2, 9), dry_run=False)
+    scopes = {regular_user.id: REGION(org, "Northeast")}
+    uuid, slug = program.program_uuid, org.slug
+    series = (await call(db, regular_user.id, "get", f"/programs/{uuid}/series?org_slug={slug}", scopes)).json()
+    assert all([g["region"] for g in pt["by_region"]] == ["Northeast"] and pt["national"]["roster"] == 1 for pt in series["points"])
+    csv = await call(db, regular_user.id, "get", f"/programs/{uuid}/report.csv?org_slug={slug}", scopes)
+    assert "Dallas" not in csv.text and "Boston" in csv.text
+    dept = await call(db, regular_user.id, "get", f"/departments?org_slug={slug}", scopes)
+    assert dept.json()[0]["programs"][0]["headline"]["roster"] == 1
+
+
+async def test_series_term_must_match_the_program_and_audit_counts_region_groups(db, org, admin_user):
+    _ids, program = await world(db, org)
+    scopes = {admin_user.id: ALL(org)}
+    uuid, slug = program.program_uuid, org.slug
+    other = await call(db, admin_user.id, "get", f"/programs/{uuid}/series?org_slug={slug}&term=2025-26", scopes)
+    assert other.status_code == 422
+    ok = await call(db, admin_user.id, "get", f"/programs/{uuid}/series?org_slug={slug}&term=2026-27", scopes)
+    assert ok.status_code == 200
+    row = (await db.execute(select(MkaMemberViewAudit).where(MkaMemberViewAudit.action == "view_goals"))).scalars().one()
+    assert row.row_count == 4  # Q1 and Today, two regions each
