@@ -209,3 +209,77 @@ def test_the_sweep_runs_before_the_reminders_and_the_job_has_room_for_the_loop()
     names = [s["name"] for s in doc["jobs"]["run"]["steps"]]
     assert names.index("Sweep receipts (seam B)") < names.index("Run reminders and digests")
     assert doc["jobs"]["run"]["timeout-minutes"] >= 30
+
+
+# --- M4: member retention runs on production, behind its own switch -----------------------------------------------
+
+
+def _job_step(job: str, name_starts: str) -> dict:
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    for s in doc["jobs"][job]["steps"]:
+        if s.get("name", "").startswith(name_starts):
+            return s
+    raise AssertionError((job, name_starts))
+
+
+def _params(job: str, tmp_path, **env) -> dict:
+    out = tmp_path / "gh_output"
+    out.write_text("")
+    base = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "GITHUB_OUTPUT": str(out)}
+    base.update(env)
+    proc = subprocess.run(["bash", "-c", _job_step(job, "Resolve parameters")["run"]], cwd=tmp_path,
+                          capture_output=True, text=True, timeout=30, env=base)
+    assert proc.returncode == 0, proc.stderr
+    return dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+
+
+@pytest.mark.parametrize("job", ["run", "retention-prod"])
+def test_retention_is_dry_run_unless_its_own_variable_is_exactly_false(job, tmp_path):
+    # unset / anything else = dry run, on schedule
+    assert _params(job, tmp_path, EVENT="schedule", VAR_RETENTION_DRY_RUN="")["retention_dry_run"] == "true"
+    assert _params(job, tmp_path, EVENT="schedule", VAR_RETENTION_DRY_RUN="False")["retention_dry_run"] == "true"
+    assert _params(job, tmp_path, EVENT="schedule", VAR_RETENTION_DRY_RUN="false")["retention_dry_run"] == "false"
+    # the reminder switch must NOT decide it (it also gates real e-mail)
+    assert _params(job, tmp_path, EVENT="schedule", VAR_DRY_RUN="false", VAR_RETENTION_DRY_RUN="")["retention_dry_run"] == "true"
+    # dispatch input
+    assert _params(job, tmp_path, EVENT="workflow_dispatch", INPUT_RETENTION_DRY_RUN="")["retention_dry_run"] == "true"
+    assert _params(job, tmp_path, EVENT="workflow_dispatch", INPUT_RETENTION_DRY_RUN="false",
+                   INPUT_DRY_RUN="true")["retention_dry_run"] == "false"
+
+
+def test_the_retention_switch_does_not_change_the_reminder_switch(tmp_path):
+    out = _params("run", tmp_path, EVENT="schedule", VAR_DRY_RUN="", VAR_RETENTION_DRY_RUN="false")
+    assert out["dry_run"] == "true" and out["retention_dry_run"] == "false"
+
+
+def test_the_dispatch_input_exists_and_defaults_to_dry_run():
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    inputs = (doc.get("on") or doc[True])["workflow_dispatch"]["inputs"]
+    assert inputs["retention_dry_run"]["default"] is True
+
+
+def test_both_retention_steps_use_the_retention_switch_and_the_right_secret():
+    dev = _job_step("run", "Purge expired roster audit rows")
+    assert dev["env"]["DRY_RUN"] == "${{ steps.params.outputs.retention_dry_run }}"
+    assert "$BASE_URL/member-retention/run" in dev["run"]
+    prod_job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["retention-prod"]
+    assert prod_job["environment"] == "production" and prod_job["if"] == "github.ref == 'refs/heads/dev'"
+    prod = _job_step("retention-prod", "Purge expired roster audit rows")
+    assert prod["env"]["MKA_AUTOMATION_CRON_SECRET"] == "${{ secrets.MKA_AUTOMATION_CRON_SECRET_PROD }}"
+    assert prod["env"]["DRY_RUN"] == "${{ steps.params.outputs.retention_dry_run }}"
+    assert "$PROD_BASE_URL/member-retention/run" in prod["run"]
+
+
+def test_the_production_retention_step_skips_with_a_notice_when_its_secret_is_unset(tmp_path):
+    script = _job_step("retention-prod", "Purge expired roster audit rows")["run"]
+    rc, out, calls = run(script, [(200, {})], tmp_path, secret="")
+    assert rc == 0 and calls == 0 and "::notice::" in out
+
+
+def test_the_production_retention_step_calls_production_and_fails_on_a_bad_answer(tmp_path):
+    script = _job_step("retention-prod", "Purge expired roster audit rows")["run"].replace("$PROD_BASE_URL", "$BASE_URL")
+    rc, out, calls = run(script, [(200, {"dry_run": True, "retention_days": 1095, "audit": 0, "imports": 0, "view_audit": 0})],
+                         tmp_path, dry="true")
+    assert rc == 0 and calls == 1 and "member-retention/run (production): HTTP 200" in out
+    rc, out, _ = run(script, [(500, {})], tmp_path)
+    assert rc == 1 and "HTTP 500" in out
