@@ -1,6 +1,5 @@
-"""Maintainer exclusion: an org Maintainer (role 2) resolves to scope ``all`` / ``admin_role`` and must still be
-refused on every member-management surface. Reports are the documented exception (they are not member management)
-— and even there a maintainer only gets the reduced org-wide identity tier.
+"""Maintainer exclusion: an org Maintainer (role 2) resolves to scope ``all`` / ``maintainer_role`` and must be
+refused on every member-management surface AND on whole-roster member reports and department goals (M5).
 
 The interesting actor is ``maintainer_qaid``: a maintainer who ALSO holds a real Majlis-Qaid identity attribute.
 ``resolve_scope`` answers ``admin_role`` for the role before it ever looks at attributes, and
@@ -97,21 +96,11 @@ async def test_a_maintainer_cannot_import_the_roster(db, world, name):
 
 
 @pytest.mark.parametrize("name", MAINTAINERS)
-async def test_a_maintainer_reads_reports_but_only_at_the_org_wide_tier(db, world, name):
-    """Documented exception: reports are not member management. The tier still is — a maintainer is an ``all``
-    viewer, so no surname, no roster mailbox and no claimant identity beyond first name + AMC ID."""
+async def test_a_maintainer_cannot_read_member_reports(db, world, name):
+    """Owner decision 2026-12-18 (M5): the whole-roster tier is org admins + national Sadr / Motamid / Aitmad only.
+    (Supersedes the earlier "documented exception" that let a maintainer read org-wide reports.)"""
     r = await members(db, world.uid(name), "get",
                       f"/report?org_slug={world.org.slug}&course_uuid=course_sec_general")
-    assert r.status_code == 200, r.text
-    rows = r.json()["rows"]
-    assert rows, "the maintainer must actually see rows, or the key assertions below prove nothing"
-    for row in rows:
-        assert set(row) == {"member_id", "state", "steps_done", "steps_total", "majlis", "region",
-                            "first_name", "amc_id"}
-    for forbidden in ("Zebraquill", "Yarrowmint", "Windrift", "Sunmarsh",
-                      "roster01.secret@example.invalid", "roster02.secret@example.invalid",
-                      "003SEC0000000001", '"last_name"', '"email"', '"user_id"', '"sf_contact_id"',
-                      '"last_initial"'):
-        assert forbidden not in r.text, forbidden
+    assert r.status_code == 403, r.text
     assert (await members(db, world.uid(name), "get",
-                          f"/report/courses?org_slug={world.org.slug}")).status_code == 200
+                          f"/report/courses?org_slug={world.org.slug}")).status_code == 403

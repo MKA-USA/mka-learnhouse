@@ -126,7 +126,7 @@ async def test_admin_queue_fails_closed_without_leaking(db, org, admin_user):
 
 
 async def test_redacted_tier_fails_open_and_logs_ids_only(db, org, regular_user, caplog):
-    nat = {regular_user.id: Scope("all", org.id, "org_update_right", regular_user.id)}
+    nat = {regular_user.id: Scope("all", org.id, "attributes", regular_user.id)}
     def boom(*a, **k):
         raise RuntimeError("db down F1 AMC0001")
     with patch.object(va.MkaMemberViewAudit, "__init__", side_effect=boom), caplog.at_level("WARNING"):
