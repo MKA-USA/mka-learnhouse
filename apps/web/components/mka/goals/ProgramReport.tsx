@@ -319,7 +319,7 @@ export default function ProgramReport({
               <MetricTile
                 label="Average progress"
                 value={fmtPct(national.m4)}
-                sub={`Members with an account: ${fmtPct(national.avg_progress_claimed)}`}
+                sub={`Among members signed up: ${fmtPct(national.avg_progress_claimed)}`}
                 target={findTarget(report.targets, 'M4')}
               />
               {hasAssessments ? (
@@ -337,14 +337,14 @@ export default function ProgramReport({
 
             <p className="text-sm text-gray-600">
               {fmtCount(national.roster)} members · {fmtCount(national.claimed)}{' '}
-              with an account ·{' '}
+              signed up ·{' '}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span
                     tabIndex={0}
                     className="cursor-help underline decoration-dotted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    {fmtCount(national.not_claimed)} not claimed yet
+                    {fmtCount(national.not_claimed)} not signed up yet
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>
