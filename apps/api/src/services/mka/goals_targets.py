@@ -7,6 +7,7 @@ replaces the program's whole target set in one transaction.
 
 from __future__ import annotations
 
+import math
 from datetime import date
 from typing import Optional
 
@@ -23,6 +24,7 @@ from src.services.mka.goals_programs import _now, _require_write, list_milestone
 
 METRICS = ("M1", "M2", "M3", "M4", "M5", "M5p")
 PERCENT_METRICS = ("M1", "M2", "M4", "M5", "M5p")
+MAX_TARGETS = 200  # 4 quarters x 6 metrics x (10 milestones or assessments) is about 240 in theory; 200 is generous
 
 
 class TargetIn(BaseModel):
@@ -51,6 +53,8 @@ async def put_targets(
 ) -> list[MkaGoalTarget]:
     """Replace the program's full target set. Validates every item before touching the database."""
     _require_write(scope, program.department)
+    if len(items) > MAX_TARGETS:
+        raise _unprocessable(f"At most {MAX_TARGETS} targets per program")
 
     milestone_ids = {m.id for m in await list_milestones(db, program)}
     m5p_ids = {i.assignment_id for i in items if i.metric == "M5p" and i.assignment_id is not None}
@@ -83,6 +87,8 @@ async def put_targets(
                 raise _unprocessable("M5p needs a graded assignment of this program's courses")
         elif it.assignment_id is not None:
             raise _unprocessable("Only M5p takes an assignment")
+        if not math.isfinite(it.value):  # inf would make every response that carries the target a 500
+            raise _unprocessable("A target must be a finite number")
         if it.metric in PERCENT_METRICS:
             if not (0 <= it.value <= 100):  # also rejects NaN
                 raise _unprocessable("A percentage target must be between 0 and 100")

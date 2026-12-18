@@ -127,3 +127,28 @@ async def test_m5p_requires_valid_assessment(db, org):
         assert e.value.status_code == 422, bad
     out = await put_targets(db, ALL(org), program, [T(metric="M5p", assignment_id=701, value=80)])
     assert out[0].assignment_id == 701
+
+
+# --- final review fixes (I3) ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("metric", ["M1", "M2", "M3", "M4", "M5"])
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+async def test_non_finite_targets_are_rejected_for_every_metric(db, org, metric, bad):
+    _ids, program = await _program(db, org)
+    ms = await gp.add_milestone(db, ALL(org), program, name="Half", anchor_activity_id=_ids[1]) if metric == "M1" else None
+    item = T(metric=metric, value=bad, milestone_id=ms.id if ms else None)
+    with pytest.raises(HTTPException) as e:
+        await put_targets(db, ALL(org), program, [item])
+    assert e.value.status_code == 422
+
+
+async def test_target_set_is_capped_at_200_rows(db, org):
+    _ids, program = await _program(db, org)
+    # 4 quarters x M2/M3/M4/M5 = 16 distinct rows; pad with unique-looking rows to cross the cap without hitting duplicates
+    items = [T(quarter=q, metric=m, value=1) for q in (1, 2, 3, 4) for m in ("M2", "M3", "M4", "M5")]
+    assert len(await put_targets(db, ALL(org), program, items)) == 16
+    too_many = [T(quarter=1, metric="M2", value=1)] * 201
+    with pytest.raises(HTTPException) as e:
+        await put_targets(db, ALL(org), program, too_many)
+    assert e.value.status_code == 422 and "200" in e.value.detail
