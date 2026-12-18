@@ -48,6 +48,7 @@ import {
   useProgramDetail,
   useProgramTargets,
 } from './hooks'
+import { fmtTerm, MEMBER_COURSES_HELP } from './format'
 import { moveItem } from './logic'
 import {
   GoalsErrorState,
@@ -215,7 +216,7 @@ export default function ProgramSettings({
         { label: 'Settings' },
       ]}
       title="Program settings"
-      subtitle={p ? `${p.name} · ${p.term.replace('-', '–')}` : undefined}
+      subtitle={p ? `${p.name} · ${fmtTerm(p.term)}` : undefined}
       busy={detail.isFetching}
     >
       {body}
@@ -367,8 +368,7 @@ function CoursesCard({
         </p>
       ) : (options ?? []).length === 0 ? (
         <p className="text-sm text-gray-500">
-          This department has no member-wide courses yet. An admin chooses them
-          in the member report, then they show up here.
+          This department has no member-wide courses yet. {MEMBER_COURSES_HELP}
         </p>
       ) : (
         <>
@@ -472,7 +472,7 @@ function MilestonesCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
     <Card
       id="milestones"
       title="Milestones"
-      hint={`A lesson members should reach. Up to ${MAX_MILESTONES} milestones.`}
+      hint={`A milestone is a lesson that marks real progress, for example the last lesson of Part 1. Reports show how many members reached each one. Up to ${MAX_MILESTONES} milestones.`}
     >
       {p.milestones.length === 0 ? (
         <p className="mb-3 text-sm text-gray-500">
@@ -569,6 +569,14 @@ function MilestonesCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
       {full ? (
         <p className="mt-2 text-sm text-gray-500">
           Up to {MAX_MILESTONES} milestones. Delete one to add another.
+        </p>
+      ) : !lesson || !name.trim() ? (
+        <p className="mt-2 text-sm text-gray-500">
+          {!lesson && !name.trim()
+            ? 'Choose a lesson and give the milestone a name to add it.'
+            : !lesson
+              ? 'Choose a lesson to add the milestone.'
+              : 'Give the milestone a name to add it.'}
         </p>
       ) : null}
       <Feedback error={error} />

@@ -18,6 +18,7 @@ import {
   type TargetInput,
   type TargetMetric,
 } from '@services/mka/goals'
+import { quarterMonths } from './format'
 import { cellKey, cellsToTargets, targetsToCells, type CellKey } from './logic'
 
 type Col = {
@@ -101,8 +102,10 @@ export function TargetsGrid({
       <div className="overflow-x-auto">
         <Table>
           <caption className="sr-only">
-            Targets by quarter. Percentages are 0–100; lessons completed is a
-            count. Leave a cell blank for no target.
+            Targets by quarter. Quarters follow the MKA year, which starts in
+            November: Q1 is Nov–Jan, Q2 is Feb–Apr, Q3 is May–Jul and Q4 is
+            Aug–Oct. Percentages are 0–100; lessons completed is a count. Leave
+            a cell blank for no target.
           </caption>
           <TableHeader>
             <TableRow>
@@ -126,6 +129,9 @@ export function TargetsGrid({
               <TableRow key={q}>
                 <TableHead scope="row" className="font-medium text-gray-900">
                   Q{q}
+                  <span className="block text-xs font-normal text-gray-500">
+                    {quarterMonths(q as 1 | 2 | 3 | 4)}
+                  </span>
                 </TableHead>
                 {cols.map((c) => {
                   const key = cellKey(q, c.metric, c.id)

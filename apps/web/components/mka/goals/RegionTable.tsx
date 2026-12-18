@@ -159,13 +159,13 @@ export function RegionTable({
           <Table>
             <caption className="sr-only">
               Progress by region, with each region&apos;s majalis underneath.
-              Not claimed means a roster member with no account yet.
+              Not signed up means a roster member with no account yet.
             </caption>
             <TableHeader>
               <TableRow>
                 {th('name', 'Region', false)}
                 {th('roster', 'Members')}
-                {th('not_claimed', 'Not claimed')}
+                {th('not_claimed', 'Not signed up')}
                 {milestoneId != null ? th('m1', 'Reached milestone') : null}
                 {th('m2', 'Completed')}
                 {th('m4', 'Average progress')}
