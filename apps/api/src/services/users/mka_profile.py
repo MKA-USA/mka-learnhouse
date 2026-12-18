@@ -290,10 +290,12 @@ def _locked_field_error(field: str, message: str) -> HTTPException:
     )
 
 
-async def _linked_member(db_session: AsyncSession, user_id: int):
+async def _linked_member(db_session: AsyncSession, user_id: int, *, for_update: bool = False):
     from src.db.mka_member import MkaMember  # lazy: keeps this module importable without the roster tables
 
     stmt = select(MkaMember).where(MkaMember.user_id == user_id)  # type: ignore[arg-type]
+    if for_update:  # serialize with a concurrent confirmation/unlink until this save commits
+        stmt = stmt.with_for_update()
     return (await db_session.execute(stmt)).scalars().first()
 
 
@@ -317,7 +319,7 @@ async def upsert_profile_with_claim(
     claim_amc_id: Optional[str] = None
     if actor == "self":
         stored_amc = row.amc_id if row is not None else None
-        member = await _linked_member(db_session, user_id)
+        member = await _linked_member(db_session, user_id, for_update=True)
         # M2: only a CONFIRMED link locks majlis/tanzeem. While the link is provisional the account must be
         # indistinguishable from one with a pending claim (no 422 only the hit would see).
         locked = member is not None and member.link_status != "provisional"

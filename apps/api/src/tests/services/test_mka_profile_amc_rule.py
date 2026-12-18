@@ -95,3 +95,20 @@ async def test_put_me_ignores_amc_but_admin_put_can_set(db, org, admin_user, reg
         current_user=admin_user, db_session=db,
     )
     assert out["amc_id"] == "222"
+
+
+@pytest.mark.asyncio
+async def test_self_save_locks_the_linked_member_row(db, org):
+    """CodeRabbit (PR 82): the self save reads the link status and then writes majlis/tanzeem; the member row is locked
+    so a concurrent confirmation (which applies the roster values) cannot be overwritten afterwards."""
+    from src.db.mka_member import MkaMember
+    from src.tests.lock_spy import watch_row_locks
+
+    u = await _mk_user(db, 70)
+    db.add(MkaMember(org_id=org.id, sf_contact_id="003000000000070", user_id=u.id, link_status="provisional",
+                     first_name="F", last_name="70", majlis="Dallas", region="Gulf", tanzeem="khuddam",
+                     sf_status="Active", active=True))
+    await db.commit()
+    log = watch_row_locks(db)
+    await upsert_profile(db, u.id, MkaProfileIn(majlis="Austin", tanzeem="khadim"), actor="self")
+    assert any("mka_member" in e[1] for e in log)
