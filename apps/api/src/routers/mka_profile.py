@@ -12,7 +12,6 @@ from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import is_admin
 from src.security.backoffice import is_user_backoffice_staff
 from src.services.mka.member_claim import claim_by_amc
-from src.services.mka.member_self_view import self_profile_status
 from src.services.users.mka_profile import (
     MkaProfileIn,
     options_payload,
@@ -45,8 +44,8 @@ async def api_get_me(
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    # M2: neutral while a self-claim is in flight, so the profile cannot be read back as a claim oracle
-    return await self_profile_status(db_session, _uid(current_user))
+    # M2: nothing roster-derived is written while a claim is provisional, so this is the same for hit and miss
+    return await profile_status(db_session, _uid(current_user))
 
 
 @router.put("/me")
@@ -66,10 +65,9 @@ async def api_put_me(
     outcome = None
     if claim_amc_id:
         outcome = await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
-    # M2: read AFTER the claim and through the same helper as GET /me. Every claim attempt leaves the account "in
-    # flight", so a hit, a miss, an unknown AMC, a contest and a rate limit all answer with the same blanked profile,
-    # on this save and on every later one while the claim is open.
-    out = await self_profile_status(db_session, uid)
+    # M2: a provisional link writes nothing to the profile, so the profile read after the claim is the account's own
+    # stored one for a hit, a miss, an unknown AMC, a contest and a rate limit alike (no blanking, no time window).
+    out = await profile_status(db_session, uid)
     if body.amc_id:
         # "office_account" is the one distinct answer: it depends only on the account, never on the AMC ID.
         out["claim"] = "office_account" if outcome == "office_account" else "submitted"

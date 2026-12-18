@@ -289,8 +289,8 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     fake_rate_limit.side_effect = lambda *a, **k: (False, 99, 60)
     non_linking["limited"] = await put_me(db, limited, "1001")
     fake_rate_limit.side_effect = working_limiter
-    expected = {"complete": True, "majlis": None, "region": None, "mobile": None, "amc_id": None,
-                "tanzeem": None, "claim_status": "pending", "claim": "submitted"}  # M2: neutral for every outcome
+    expected = {"complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None, "amc_id": None,
+                "tanzeem": None, "claim": "submitted"}  # M2: the account's own profile for every outcome
     for name, out in non_linking.items():
         assert out == expected, name
     contested_user = await mk_user(db, org, 7)
@@ -302,7 +302,7 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     held = (await db.execute(select(MkaMember.user_id).where(MkaMember.amc_id == "1001"))).scalar_one()
     assert held == match_id  # the linked case DID link (the response just does not show it)
     again = await r.api_put_me(body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db)
-    assert "claim" not in again and again["claim_status"] == "pending"  # a later save stays neutral
+    assert "claim" not in again and "claim_status" not in again
 
 
 async def test_google_signup_claims_via_profile_put(db, org):

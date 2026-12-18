@@ -166,8 +166,8 @@ async def test_a_broken_limiter_fails_closed_and_stays_neutral(db, world, broken
     caller = await mk_user(db, world.org.id, 420, "Zebraquill")
     r = await put_profile(db, caller.id, DALLAS_AMC)
     assert r.status_code == 200 and r.json() == {
-        "complete": True, "majlis": None, "region": None, "mobile": None,
-        "amc_id": None, "tanzeem": None, "claim_status": "pending", "claim": "submitted",
+        "complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None,
+        "amc_id": None, "tanzeem": None, "claim": "submitted",
     }
     assert (await reload(db, world.row("dallas"))).user_id is None
     assert [a.action for a in await audits(db)] == ["rate_limit_unavailable"]
@@ -180,8 +180,8 @@ async def test_a_limited_answer_names_neither_the_limit_nor_the_row(db, world, b
     limited = await put_profile(db, (await mk_user(db, world.org.id, 430, "Zebraquill")).id, DALLAS_AMC)
     assert limited.status_code == 200, limited.text
     assert limited.json() == {
-        "complete": True, "majlis": None, "region": None, "mobile": None,
-        "amc_id": None, "tanzeem": None, "claim_status": "pending", "claim": "submitted",
+        "complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None,
+        "amc_id": None, "tanzeem": None, "claim": "submitted",
     }
     for marker in ("rate", "limit", "unavailable", "error", "redis", "429"):
         assert marker not in limited.text.lower(), marker
@@ -198,5 +198,5 @@ async def test_the_audit_trail_keeps_the_masked_amc_but_never_reaches_the_caller
     assert rows and f"amc={mask_amc(DALLAS_AMC)}" in rows[0].reason
     assert DALLAS_AMC not in rows[0].reason  # only the masked tail is kept (issue #74)
     assert rows[0].member_id == world.mid("dallas")
-    assert set(response.json()) == {"complete", "majlis", "region", "mobile", "amc_id", "tanzeem", "claim_status", "claim"}
+    assert set(response.json()) == {"complete", "majlis", "region", "mobile", "amc_id", "tanzeem", "claim"}
     assert str(world.mid("dallas")) not in response.text
