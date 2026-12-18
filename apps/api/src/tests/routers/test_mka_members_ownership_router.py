@@ -470,3 +470,15 @@ async def test_a_confirm_writes_the_roster_values_in_the_same_commit(db, org):
     assert (await own.redeem(db, box.tokens()["confirm"], "confirm")) == "confirmed"
     profile = (await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == uid))).scalars().one()
     assert (profile.majlis, profile.amc_id) == ("Dallas", "1001")
+
+
+async def test_an_owner_confirm_succeeds_when_the_roster_majlis_is_no_longer_mapped(db, org):
+    """R2-I1: a renamed/merged majlis must not make the owner's "yes" a 500."""
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid = m.id, u.id
+    m.majlis = "Atlantis"
+    await db.commit()
+    assert (await own.redeem(db, box.tokens()["confirm"], "confirm")) == "confirmed"
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "confirmed"
+    audited = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "confirm_unknown_majlis"))).scalars().all()
+    assert [a.user_id for a in audited] == [uid]

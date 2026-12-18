@@ -147,10 +147,23 @@ async def _write_profile(db: AsyncSession, member: MkaMember, user_id: int, acto
     profile = (
         await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == user_id))  # type: ignore[arg-type]
     ).scalars().first()
+    try:
+        region: Optional[str] = region_for(member.majlis)
+    except KeyError:
+        # A stored roster majlis the code no longer maps (a renamed/merged majlis): never fail the confirmation over it.
+        # Keep the profile's current majlis/region, still write AMC + tanzeem, and leave a trail for the Qaid.
+        region = None
+        await audit(
+            db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member.id, user_id=user_id,
+            action="confirm_unknown_majlis", reason="roster majlis is not in the region map; profile majlis/region kept",
+        )
+        if profile is None:
+            return  # a profile row needs a majlis and a region: the member fills it in, nothing else to write
     if profile is None:
-        profile = MkaUserProfile(user_id=user_id, created_at=now, majlis=member.majlis, region=region_for(member.majlis))
-    profile.majlis = member.majlis
-    profile.region = region_for(member.majlis)
+        profile = MkaUserProfile(user_id=user_id, created_at=now, majlis=member.majlis, region=region)  # type: ignore[arg-type]
+    if region is not None:
+        profile.majlis = member.majlis
+        profile.region = region
     profile.tanzeem = profile_tanzeem(member.tanzeem)
     profile.amc_id = member.amc_id
     profile.updated_at = now
