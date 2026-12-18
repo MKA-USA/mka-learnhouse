@@ -34,6 +34,8 @@ export default function MkaMemberImportCard({ orgslug, token }: { orgslug: strin
         setApplied(report)
         setLast(null)
         queryClient.invalidateQueries({ queryKey: ['mka-members', orgslug] })
+        queryClient.invalidateQueries({ queryKey: ['mka-member-report', orgslug] })
+        queryClient.invalidateQueries({ queryKey: ['mka-member-report-courses', orgslug] })
       } else {
         setApplied(null)
         setLast({ file: v.file, partial: v.partial, report })
