@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   buildChartData,
   ceilingWarning,
+  ceilingWarningShort,
   columnLabel,
   fmtMetricValue,
   setupChecklist,
@@ -392,6 +393,7 @@ describe('targets context', () => {
     // average score divides by scored members, lessons completed is a count
     expect(ceilingWarning('M5', '99', 25, 40)).toBeNull()
     expect(ceilingWarning('M3', '999', 25, 40)).toBeNull()
+    expect(ceilingWarningShort(25, 40)).toBe('Above the 62.5% signed up')
   })
 })
 
@@ -470,27 +472,32 @@ describe('targets grid context render', () => {
   }
   test('shows context, Now, Result and the sign-up warning', () => {
     const html = renderToStaticMarkup(
-      React.createElement(TargetsGrid, {
-        ...props,
-        figures: {
-          national: sum({}),
-          points: [
-            {
-              label: 'Q1',
-              as_of: '2026-01-31',
-              sources: {},
-              national: sum({ m2: 5 }),
-              by_region: [],
-            },
-          ],
-          failed: false,
-        },
-      })
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(TargetsGrid, {
+          ...props,
+          figures: {
+            national: sum({}),
+            points: [
+              {
+                label: 'Q1',
+                as_of: '2026-01-31',
+                sources: {},
+                national: sum({ m2: 5 }),
+                by_region: [],
+              },
+            ],
+            failed: false,
+          },
+        })
+      )
     )
     expect(html).toContain('25 (62.5%) are signed up so far.')
     expect(html).toContain('Now:')
     expect(html).toContain('Result: 5.0%')
     expect(html).toContain('Above the 62.5% who are signed up today.')
+    expect(html).toContain('Above the 62.5% signed up')
     expect(html).not.toContain('couldn&#x27;t load')
   })
   test('without figures the grid still renders; failed figures show one muted line', () => {

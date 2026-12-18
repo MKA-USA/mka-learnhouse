@@ -21,8 +21,10 @@ import {
   type TargetMetric,
 } from '@services/mka/goals'
 import { quarterMonths } from './format'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@components/ui/tooltip'
 import {
   ceilingWarning,
+  ceilingWarningShort,
   cellKey,
   cellsToTargets,
   columnLabel,
@@ -221,13 +223,28 @@ export function TargetsGrid({
                           Result: {fmtMetricValue(c.metric, result)}
                         </span>
                       ) : null}
-                      {warning ? (
-                        <span
-                          id={warnId}
-                          className="mt-1 block max-w-40 text-xs text-amber-700"
-                        >
-                          {warning}
-                        </span>
+                      {warning && national ? (
+                        <>
+                          <span id={warnId} className="sr-only">
+                            {warning}
+                          </span>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span
+                                tabIndex={0}
+                                className="mt-1 block w-fit cursor-help rounded-sm text-xs text-amber-700 underline decoration-dotted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                {ceilingWarningShort(
+                                  national.claimed,
+                                  national.roster
+                                )}
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-xs">
+                              {warning}
+                            </TooltipContent>
+                          </Tooltip>
+                        </>
                       ) : null}
                     </TableCell>
                   )
