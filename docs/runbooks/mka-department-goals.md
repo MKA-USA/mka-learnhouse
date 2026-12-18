@@ -65,33 +65,59 @@ Quarter ends (MKA term year): Q1 31 Jan, Q2 30 Apr, Q3 31 Jul, Q4 31 Oct. Cutoff
 
 ## The nightly snapshot
 
-The workflow `.github/workflows/mka-automation-cron.yaml` runs daily at 14:00 UTC. Its step **Write nightly goal
-snapshots** calls `POST /api/v1/mka/automation/goal-snapshots/run?dry_run=<true|false>` with the header
-`X-MKA-Cron-Secret`. The step is skipped with a notice if the secret is not set.
+The workflow `.github/workflows/mka-automation-cron.yaml` runs daily at 14:00 UTC. Two steps, **Write nightly goal
+snapshots (dev)** and **(production)**, call `POST <base>/api/v1/mka/automation/goal-snapshots/run?dry_run=<true|false>`
+with the header `X-MKA-Cron-Secret`. Dev is `https://ilm-dev.mkausa.org`, production is `https://ilm.mkausa.org`.
+Production is the real site, so its step must be on before the feature is promoted, or reports there stay "Rebuilt from
+history" for good and scores are never recorded.
+
+Settings (GitHub, repository or the `development` environment the job runs in):
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `MKA_AUTOMATION_CRON_SECRET` | secret | Dev. Step skipped with a notice when unset. |
+| `MKA_AUTOMATION_CRON_SECRET_PROD` | secret | Production. Same value as `MKA_AUTOMATION_CRON_SECRET` on the production API. Step skipped with a notice when unset. |
+| `MKA_GOAL_SNAPSHOTS_DRY_RUN` | variable | Dry-run switch for BOTH snapshot steps. Scheduled runs are dry unless it is exactly `false` (unset = dry). |
+| `MKA_AUTOMATION_CRON_DRY_RUN` | variable | The switch for the other cron steps (receipts, retention, reminders). It no longer affects snapshots, so snapshots can be on while mail is still off. |
 
 - It writes one row per program, region and majlis for the **previous UTC day**. Running twice for the same day just
   overwrites that day.
 - Rows are counts and sums only, no member ids.
-- **Dry-run.** The workflow uses the same switch as the rest of the cron: the repository variable
-  `MKA_AUTOMATION_CRON_DRY_RUN`. Scheduled runs are dry unless it is exactly `false`. A dry run counts what it would
-  write and **writes nothing**, so no snapshots exist until the variable is `false`.
+- A dry run counts what it would write and **writes nothing**, so no snapshots exist until `MKA_GOAL_SNAPSHOTS_DRY_RUN`
+  is `false`.
 - The log shows counts only: `goal-snapshots/run: HTTP 200 {dry_run, orgs, programs, rows}`. HTTP 500 means at least one
   org failed (`errors` in the answer); the others were still written. Check the API log for `goal snapshot failed`.
 - The endpoint also needs `MKA_AUTOMATION_CRON_SECRET` set on the API (503 if unset, 401 if it differs from the GitHub secret).
+- Scores are read at run time, so they describe **yesterday only**. Only the run for yesterday stores them.
+
+### Backfill a missed day
+
+GitHub sometimes drops or delays a scheduled run. A missed snapshot cannot be rebuilt later, except without scores, so
+fill the gap as soon as you notice (most important for a quarter end: 31 Jan, 30 Apr, 31 Jul, 31 Oct).
+
+From GitHub: Actions > "MKA Automation Cron" > Run workflow. Set `goal_snapshot_day` to the missed day (YYYY-MM-DD,
+before today UTC) and untick `goal_snapshots_dry_run`. Dispatch inputs are separate from the scheduled variable. The
+run also does the other cron steps with their own `dry_run` input, which defaults to a dry run. Directly: add
+`&day=YYYY-MM-DD` to the URL below.
+
+- The day must be before today (UTC), or the answer is 422.
+- A backfilled day (anything other than yesterday) stores **no scores**. The snapshot is marked `scores_recorded=false`
+  and the page shows scores for that date as "Not recorded", never as zero. Counts and lesson progress are rebuilt from
+  lesson completion times as usual.
+- Run the endpoint on the **day after** a quarter end (the normal run does this), so that yesterday is the quarter end
+  and its scores are kept. A backfill the day after that loses the scores for that quarter.
 
 ### Run it by hand
 
-From GitHub: Actions > "MKA Automation Cron" > Run workflow. Untick `dry_run` to write for real. This also runs the
-other cron steps, so keep `kind` on a harmless choice if mail is switched on.
-
-Directly (secret kept out of shell history; this example is a dry run):
+Directly (secret kept out of shell history; this example is a dry run against dev):
 
 ```
 read -rs S; printf 'header = "X-MKA-Cron-Secret: %s"\n' "$S" | curl --config - -X POST \
   "https://ilm-dev.mkausa.org/api/v1/mka/automation/goal-snapshots/run?dry_run=true"
 ```
 
-Use `dry_run=false` to write. Without the parameter the endpoint defaults to dry run.
+Use `dry_run=false` to write, and `&day=YYYY-MM-DD` to backfill. Without `dry_run` the endpoint defaults to dry run.
+For production use `https://ilm.mkausa.org` and the production secret.
 
 ## Set up a program (department head or admin)
 
@@ -105,9 +131,11 @@ Use `dry_run=false` to write. Without the parameter the endpoint defaults to dry
    progress, average score, % passed for one assignment). Targets are national only. Reports work without targets.
 5. Next term: **Copy to next term** carries over courses and milestones, with new targets.
 
-**On track vs pace.** After a quarter ends the page says **On track** (actual at or above target) or **Behind target**,
-with the gap. During the quarter it shows **Ahead of / Behind pace**: the straight-line value expected by today's date.
-Pace is a guide, not a result.
+**On track vs pace.** Once a quarter has ended (its last day has passed) the page says **On track** (actual at or above
+target) or **Behind target**, with the gap. A report dated at a past quarter end gives that verdict, and each program card
+on the department home shows the last closed quarter as "Q<n> result". During the quarter (and on its last day) it shows
+**Ahead of / Behind pace**: the straight-line value expected by that date. Pace is a guide, not a result. The home page
+lists the current term; use the term picker for the previous one (for example to read last year's Q4 result after 1 November).
 
 ## CSV export
 
@@ -118,8 +146,8 @@ region or majlis), for write-ups. Totals only, and only for your scope. If it fa
 
 | You see | Meaning and fix |
 |---|---|
-| "Figures appear after the first nightly update." | No snapshot yet. Check the variable `MKA_AUTOMATION_CRON_DRY_RUN` is `false` and the cron step ran. Run it by hand. |
-| Scores say "Not recorded" for old quarters | Expected. Scores exist only from the first snapshot. |
+| "Figures appear after the first nightly update." | No snapshot yet. Check the variable `MKA_GOAL_SNAPSHOTS_DRY_RUN` is `false`, the secret for that site is set, and the cron step ran. Run it by hand. |
+| Scores say "Not recorded" for old quarters | Expected. Scores exist only from the first snapshot, and a backfilled day stores none. |
 | Average score covers only a few members | Few have a graded result. The coverage count beside it says how many. |
 | Percentages look low | Check "not claimed". Unclaimed members count as not started. |
 | Rebuilt numbers changed after lessons were added | Rebuilt history uses today's lessons. Recorded figures do not change. |
