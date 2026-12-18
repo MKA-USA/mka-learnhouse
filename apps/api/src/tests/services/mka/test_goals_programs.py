@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import delete
 from sqlmodel import select
 
 from src.db.courses.activities import Activity
@@ -211,3 +212,21 @@ async def test_copy_to_next_term_copies_milestones_not_targets(db, org):
     with pytest.raises(HTTPException) as e:
         await gp.copy_to_next_term(db, ALL(org), program)
     assert e.value.status_code == 409
+
+
+# --- final review fixes (I2) ---------------------------------------------------------------------------------------
+
+
+async def test_update_keeps_a_course_that_stopped_being_member_wide(db, org):
+    await member_course(db, org, 1)
+    await member_course(db, org, 2)
+    program = await make(db, org, (1, 2))
+    await db.execute(delete(MkaMemberCourse).where(MkaMemberCourse.course_id == 1))  # course 1 leaves the member-wide list
+    await db.commit()
+    updated = await gp.update_program(db, ALL(org), program, course_ids=[2, 1])  # reorder only: no 422
+    assert await gp.program_course_ids(db, updated) == [2, 1]
+    # it may also be removed, but a NEW non-member-wide course is still refused
+    await gp.update_program(db, ALL(org), program, course_ids=[2])
+    with pytest.raises(HTTPException) as e:
+        await gp.update_program(db, ALL(org), program, course_ids=[2, 1])  # 1 is new to the program again
+    assert e.value.status_code == 422

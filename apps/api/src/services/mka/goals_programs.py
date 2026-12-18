@@ -77,7 +77,11 @@ def _require_write(scope: Scope, department: str) -> None:
 # --- helpers -------------------------------------------------------------------------------------------------------
 
 
-async def _validate_courses(db: AsyncSession, org_id: int, department: str, course_ids: list[int]) -> list[int]:
+async def _validate_courses(
+    db: AsyncSession, org_id: int, department: str, course_ids: list[int], keep: frozenset[int] = frozenset()
+) -> list[int]:
+    """``keep`` are ids already linked to the program: they stay even when no longer member-wide (a program links by
+    ``course_id`` precisely so that it survives member-wide edits); only ids new to the program are validated."""
     ids = list(dict.fromkeys(course_ids))  # dedupe, keep order
     if not ids:
         raise _unprocessable("A program needs at least one course")
@@ -90,6 +94,8 @@ async def _validate_courses(db: AsyncSession, org_id: int, department: str, cour
     ).all()
     dept_by_course = {cid: dept for cid, dept in rows}
     for cid in ids:
+        if cid in keep:
+            continue
         if cid not in dept_by_course or not _same(dept_by_course[cid], department):
             raise _unprocessable(f"Course {cid} is not a member-wide course of this department")
     return ids
@@ -224,13 +230,13 @@ async def update_program(
     if objective is not None:
         program.objective = objective
     if course_ids is not None:
-        ids = await _validate_courses(db, program.org_id, program.department, course_ids)
         existing = {
             c.course_id: c
             for c in (
                 await db.execute(select(MkaGoalProgramCourse).where(MkaGoalProgramCourse.program_id == program.id))
             ).scalars().all()
         }
+        ids = await _validate_courses(db, program.org_id, program.department, course_ids, frozenset(existing))
         for cid, row in existing.items():
             if cid not in ids:
                 await db.delete(row)
