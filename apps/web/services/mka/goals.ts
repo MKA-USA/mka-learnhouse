@@ -9,7 +9,12 @@ import { RequestBodyWithAuthHeader } from '@services/utils/ts/requests'
 export type GoalGroup = 'national' | 'region' | 'majlis'
 export type SourceKind = 'snapshot' | 'reconstructed' | 'not_recorded'
 export type TargetMetric = 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M5p'
-export type TargetState = 'on_track' | 'behind' | 'pace_ahead' | 'pace_behind' | 'no_data'
+export type TargetState =
+  | 'on_track'
+  | 'behind'
+  | 'pace_ahead'
+  | 'pace_behind'
+  | 'no_data'
 
 export type GoalProgram = {
   program_uuid: string
@@ -63,19 +68,35 @@ export type GoalTarget = {
   value: number
 }
 
-export type GoalMilestone = { id: number; name: string; anchor_activity_id: number | null }
-export type GoalAssessment = { id: number; name: string; pass_threshold: number }
+export type GoalMilestone = {
+  id: number
+  name: string
+  anchor_activity_id: number | null
+}
+export type GoalAssessment = {
+  id: number
+  name: string
+  pass_threshold: number
+}
 
 export type DepartmentProgram = {
   program_uuid: string
   name: string
   term: string
   objective: string | null
-  headline: { m2: number | null; m4: number | null; roster: number; snapshot_date: string } | null
+  headline: {
+    m2: number | null
+    m4: number | null
+    roster: number
+    snapshot_date: string
+  } | null
   first_snapshot_pending: boolean
   current_targets: TargetStatus[]
 }
-export type GoalDepartment = { department: string; programs: DepartmentProgram[] }
+export type GoalDepartment = {
+  department: string
+  programs: DepartmentProgram[]
+}
 
 export type ProgramDetail = GoalProgram & {
   courses: { course_uuid: string; name: string }[]
@@ -117,7 +138,11 @@ export type ProgramInput = {
   /** Course ids (numbers) of member-wide courses of the program's department. */
   course_ids: number[]
 }
-export type ProgramPatch = { name?: string; objective?: string; course_ids?: number[] }
+export type ProgramPatch = {
+  name?: string
+  objective?: string
+  course_ids?: number[]
+}
 export type TargetInput = {
   quarter: number
   metric: TargetMetric
@@ -128,108 +153,240 @@ export type TargetInput = {
 
 export class GoalsApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** The API's `detail` text (e.g. a copy-name clash or the milestone cap), when it sent one. */
+  detail: string | null
+  constructor(status: number, message: string, detail: string | null = null) {
     super(message)
     this.name = 'GoalsApiError'
     this.status = status
+    this.detail = detail
   }
 }
 
 export const goalsKeys = {
   all: ['mka-goals'] as const,
-  departments: (orgSlug: string) => ['mka-goals', 'departments', orgSlug] as const,
-  program: (orgSlug: string, uuid: string) => ['mka-goals', 'program', orgSlug, uuid] as const,
-  report: (orgSlug: string, uuid: string, asOf: string | null, group: GoalGroup) =>
-    ['mka-goals', 'report', orgSlug, uuid, asOf, group] as const,
-  series: (orgSlug: string, uuid: string, term: string | null) => ['mka-goals', 'series', orgSlug, uuid, term] as const,
-  targets: (orgSlug: string, uuid: string) => ['mka-goals', 'targets', orgSlug, uuid] as const,
+  departments: (orgSlug: string) =>
+    ['mka-goals', 'departments', orgSlug] as const,
+  program: (orgSlug: string, uuid: string) =>
+    ['mka-goals', 'program', orgSlug, uuid] as const,
+  report: (
+    orgSlug: string,
+    uuid: string,
+    asOf: string | null,
+    group: GoalGroup
+  ) => ['mka-goals', 'report', orgSlug, uuid, asOf, group] as const,
+  series: (orgSlug: string, uuid: string, term: string | null) =>
+    ['mka-goals', 'series', orgSlug, uuid, term] as const,
+  targets: (orgSlug: string, uuid: string) =>
+    ['mka-goals', 'targets', orgSlug, uuid] as const,
 }
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 const base = () => `${getAPIUrl()}mka/goals`
 const seg = (uuid: string) => encodeURIComponent(uuid)
-const qs = (orgSlug: string, extra: Record<string, string | null | undefined> = {}) => {
+const qs = (
+  orgSlug: string,
+  extra: Record<string, string | null | undefined> = {}
+) => {
   const p = new URLSearchParams({ org_slug: orgSlug })
   for (const [k, v] of Object.entries(extra)) if (v) p.set(k, v)
   return p.toString()
 }
 
-async function send<T>(method: Method, url: string, body: unknown, token: string): Promise<T> {
-  const res = await fetch(url, RequestBodyWithAuthHeader(method, body, method === 'GET' ? { revalidate: 0 } : null, token))
-  if (!res.ok) throw new GoalsApiError(res.status, `Goals request failed (${res.status})`)
+async function send<T>(
+  method: Method,
+  url: string,
+  body: unknown,
+  token: string
+): Promise<T> {
+  const init = RequestBodyWithAuthHeader(
+    method,
+    body,
+    method === 'GET' ? { revalidate: 0 } : null,
+    token
+  )
+  // The shared helper only serialises POST/PUT/DELETE bodies; PATCH needs its body too.
+  if (method === 'PATCH' && body !== null) init.body = JSON.stringify(body)
+  const res = await fetch(url, init)
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null)
+    const detail = typeof payload?.detail === 'string' ? payload.detail : null
+    throw new GoalsApiError(
+      res.status,
+      `Goals request failed (${res.status})`,
+      detail
+    )
+  }
   return (await res.json()) as T
 }
 
 // ---- reads ----------------------------------------------------------------------------------
 export const getGoalDepartments = (orgSlug: string, token: string) =>
-  send<GoalDepartment[]>('GET', `${base()}/departments?${qs(orgSlug)}`, null, token)
+  send<GoalDepartment[]>(
+    'GET',
+    `${base()}/departments?${qs(orgSlug)}`,
+    null,
+    token
+  )
 
 export const getProgram = (orgSlug: string, uuid: string, token: string) =>
-  send<ProgramDetail>('GET', `${base()}/programs/${seg(uuid)}?${qs(orgSlug)}`, null, token)
+  send<ProgramDetail>(
+    'GET',
+    `${base()}/programs/${seg(uuid)}?${qs(orgSlug)}`,
+    null,
+    token
+  )
 
 /** `asOf` is YYYY-MM-DD (defaults to today on the server; a future date is a 422). `group` defaults to region. */
 export const getProgramReport = (
   orgSlug: string,
   uuid: string,
   opts: { asOf?: string | null; group?: GoalGroup },
-  token: string,
+  token: string
 ) =>
   send<ProgramReport>(
     'GET',
     `${base()}/programs/${seg(uuid)}/report?${qs(orgSlug, { as_of: opts.asOf, group: opts.group })}`,
     null,
-    token,
+    token
   )
 
 /** `term` must be the program's own term (422 otherwise); omit it to use the program's. */
-export const getProgramSeries = (orgSlug: string, uuid: string, term: string | null, token: string) =>
-  send<ProgramSeries>('GET', `${base()}/programs/${seg(uuid)}/series?${qs(orgSlug, { term })}`, null, token)
+export const getProgramSeries = (
+  orgSlug: string,
+  uuid: string,
+  term: string | null,
+  token: string
+) =>
+  send<ProgramSeries>(
+    'GET',
+    `${base()}/programs/${seg(uuid)}/series?${qs(orgSlug, { term })}`,
+    null,
+    token
+  )
 
 export const getTargets = (orgSlug: string, uuid: string, token: string) =>
-  send<GoalTarget[]>('GET', `${base()}/programs/${seg(uuid)}/targets?${qs(orgSlug)}`, null, token)
+  send<GoalTarget[]>(
+    'GET',
+    `${base()}/programs/${seg(uuid)}/targets?${qs(orgSlug)}`,
+    null,
+    token
+  )
 
 /**
  * The CSV endpoint needs the bearer token, so a bare link will not authenticate: use `fetchProgramCsv` to download.
  * This only builds the URL (no request is made).
  */
-export const programCsvUrl = (orgSlug: string, uuid: string, opts: { asOf?: string | null; group?: GoalGroup } = {}) =>
+export const programCsvUrl = (
+  orgSlug: string,
+  uuid: string,
+  opts: { asOf?: string | null; group?: GoalGroup } = {}
+) =>
   `${base()}/programs/${seg(uuid)}/report.csv?${qs(orgSlug, { as_of: opts.asOf, group: opts.group })}`
 
 export async function fetchProgramCsv(
   orgSlug: string,
   uuid: string,
   opts: { asOf?: string | null; group?: GoalGroup },
-  token: string,
+  token: string
 ): Promise<Blob> {
-  const res = await fetch(programCsvUrl(orgSlug, uuid, opts), RequestBodyWithAuthHeader('GET', null, { revalidate: 0 }, token))
-  if (!res.ok) throw new GoalsApiError(res.status, `Goals CSV failed (${res.status})`)
+  const res = await fetch(
+    programCsvUrl(orgSlug, uuid, opts),
+    RequestBodyWithAuthHeader('GET', null, { revalidate: 0 }, token)
+  )
+  if (!res.ok)
+    throw new GoalsApiError(res.status, `Goals CSV failed (${res.status})`)
   return res.blob()
 }
 
 // ---- writes (department head of the program's department, or an admin; everyone else gets 403) ----
-export const createProgram = (orgSlug: string, body: ProgramInput, token: string) =>
-  send<GoalProgram>('POST', `${base()}/programs?${qs(orgSlug)}`, body, token)
+export const createProgram = (
+  orgSlug: string,
+  body: ProgramInput,
+  token: string
+) => send<GoalProgram>('POST', `${base()}/programs?${qs(orgSlug)}`, body, token)
 
-export const updateProgram = (orgSlug: string, uuid: string, body: ProgramPatch, token: string) =>
-  send<GoalProgram>('PATCH', `${base()}/programs/${seg(uuid)}?${qs(orgSlug)}`, body, token)
+export const updateProgram = (
+  orgSlug: string,
+  uuid: string,
+  body: ProgramPatch,
+  token: string
+) =>
+  send<GoalProgram>(
+    'PATCH',
+    `${base()}/programs/${seg(uuid)}?${qs(orgSlug)}`,
+    body,
+    token
+  )
 
 export const deleteProgram = (orgSlug: string, uuid: string, token: string) =>
-  send<{ status: string }>('DELETE', `${base()}/programs/${seg(uuid)}?${qs(orgSlug)}`, null, token)
+  send<{ status: string }>(
+    'DELETE',
+    `${base()}/programs/${seg(uuid)}?${qs(orgSlug)}`,
+    null,
+    token
+  )
 
 /** Copies courses and milestones (not targets) into the next term. 409 when the name already exists there. */
 export const copyProgram = (orgSlug: string, uuid: string, token: string) =>
-  send<GoalProgram>('POST', `${base()}/programs/${seg(uuid)}/copy?${qs(orgSlug)}`, null, token)
+  send<GoalProgram>(
+    'POST',
+    `${base()}/programs/${seg(uuid)}/copy?${qs(orgSlug)}`,
+    null,
+    token
+  )
 
-export const addMilestone = (orgSlug: string, uuid: string, body: { name: string; anchor_activity_id: number }, token: string) =>
-  send<GoalMilestone>('POST', `${base()}/programs/${seg(uuid)}/milestones?${qs(orgSlug)}`, body, token)
+export const addMilestone = (
+  orgSlug: string,
+  uuid: string,
+  body: { name: string; anchor_activity_id: number },
+  token: string
+) =>
+  send<GoalMilestone>(
+    'POST',
+    `${base()}/programs/${seg(uuid)}/milestones?${qs(orgSlug)}`,
+    body,
+    token
+  )
 
-export const renameMilestone = (orgSlug: string, uuid: string, milestoneId: number, name: string, token: string) =>
-  send<GoalMilestone>('PATCH', `${base()}/programs/${seg(uuid)}/milestones/${milestoneId}?${qs(orgSlug)}`, { name }, token)
+export const renameMilestone = (
+  orgSlug: string,
+  uuid: string,
+  milestoneId: number,
+  name: string,
+  token: string
+) =>
+  send<GoalMilestone>(
+    'PATCH',
+    `${base()}/programs/${seg(uuid)}/milestones/${milestoneId}?${qs(orgSlug)}`,
+    { name },
+    token
+  )
 
-export const deleteMilestone = (orgSlug: string, uuid: string, milestoneId: number, token: string) =>
-  send<{ status: string }>('DELETE', `${base()}/programs/${seg(uuid)}/milestones/${milestoneId}?${qs(orgSlug)}`, null, token)
+export const deleteMilestone = (
+  orgSlug: string,
+  uuid: string,
+  milestoneId: number,
+  token: string
+) =>
+  send<{ status: string }>(
+    'DELETE',
+    `${base()}/programs/${seg(uuid)}/milestones/${milestoneId}?${qs(orgSlug)}`,
+    null,
+    token
+  )
 
 /** Replaces the program's whole target set. */
-export const putTargets = (orgSlug: string, uuid: string, body: TargetInput[], token: string) =>
-  send<GoalTarget[]>('PUT', `${base()}/programs/${seg(uuid)}/targets?${qs(orgSlug)}`, body, token)
+export const putTargets = (
+  orgSlug: string,
+  uuid: string,
+  body: TargetInput[],
+  token: string
+) =>
+  send<GoalTarget[]>(
+    'PUT',
+    `${base()}/programs/${seg(uuid)}/targets?${qs(orgSlug)}`,
+    body,
+    token
+  )
