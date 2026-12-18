@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   buildChartData,
   ceilingWarning,
+  ceilingWarningShort,
   columnLabel,
   fmtMetricValue,
   setupChecklist,
@@ -392,6 +393,7 @@ describe('targets context', () => {
     // average score divides by scored members, lessons completed is a count
     expect(ceilingWarning('M5', '99', 25, 40)).toBeNull()
     expect(ceilingWarning('M3', '999', 25, 40)).toBeNull()
+    expect(ceilingWarningShort(25, 40)).toBe('Above the 62.5% signed up')
   })
 })
 
@@ -468,7 +470,7 @@ describe('targets grid context render', () => {
     assessments: [],
     onSave: async () => {},
   }
-  test('shows context, Now, Result and the sign-up warning', () => {
+  test('shows context, Now, Result and the sign-up warning (no outside TooltipProvider, as on the settings page)', () => {
     const html = renderToStaticMarkup(
       React.createElement(TargetsGrid, {
         ...props,
@@ -491,6 +493,7 @@ describe('targets grid context render', () => {
     expect(html).toContain('Now:')
     expect(html).toContain('Result: 5.0%')
     expect(html).toContain('Above the 62.5% who are signed up today.')
+    expect(html).toContain('Above the 62.5% signed up')
     expect(html).not.toContain('couldn&#x27;t load')
   })
   test('without figures the grid still renders; failed figures show one muted line', () => {

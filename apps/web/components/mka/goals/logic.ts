@@ -389,6 +389,12 @@ export function ceilingWarning(
   return `Above the ${fmtPct(share)} who are signed up today. Reaching it needs more members to sign up.`
 }
 
+/** Short inline form of the sign-up warning (the full sentence goes in a tooltip and the accessible description). */
+export function ceilingWarningShort(claimed: number, roster: number): string {
+  const share = signedUpShare(claimed, roster)
+  return share == null ? '' : `Above the ${fmtPct(share)} signed up`
+}
+
 // ---- setup checklist ---------------------------------------------------------------------------
 
 export type SetupStep = {
