@@ -14,6 +14,7 @@ import type { GoalDepartment } from '@services/mka/goals'
 import { useDepartments } from './hooks'
 import { fmtTerm, MEMBER_COURSES_HELP, quarterOfDate } from './format'
 import { termChoices, todayLocal } from './logic'
+import { MemberCoursesLink } from './MemberCoursesLink'
 import { NewProgramDialog } from './NewProgramDialog'
 import { ProgramCard } from './ProgramCard'
 import { GoalsErrorState, GoalsFrame, PageLoading } from './states'
@@ -65,6 +66,7 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
                   orgslug={orgslug}
                   department={s.department}
                   departmentName={s.department_name}
+                  canManageMemberCourses={s.can_manage_member_courses}
                 />
               ) : null}
             </div>
@@ -74,6 +76,10 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
                 {s.can_write
                   ? ' You can also use New program to start one.'
                   : ''}
+                <MemberCoursesLink
+                  orgslug={orgslug}
+                  show={s.can_manage_member_courses}
+                />
               </p>
             ) : (
               <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

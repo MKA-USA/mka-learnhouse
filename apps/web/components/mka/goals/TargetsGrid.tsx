@@ -14,12 +14,32 @@ import {
 import {
   GoalsApiError,
   type GoalAssessment,
+  type GoalSummary,
   type GoalTarget,
+  type SeriesPoint,
   type TargetInput,
   type TargetMetric,
 } from '@services/mka/goals'
 import { quarterMonths } from './format'
-import { cellKey, cellsToTargets, targetsToCells, type CellKey } from './logic'
+import {
+  ceilingWarning,
+  cellKey,
+  cellsToTargets,
+  columnLabel,
+  fmtMetricValue,
+  summaryValue,
+  targetsContextLine,
+  quarterClosed,
+  targetsToCells,
+  type CellKey,
+} from './logic'
+
+/** Current figures that give the grid context. `failed` shows one muted line; the grid works without them. */
+export type TargetsFigures = {
+  national: GoalSummary | null
+  points: SeriesPoint[]
+  failed: boolean
+}
 
 type Col = {
   metric: TargetMetric
@@ -32,11 +52,13 @@ export function TargetsGrid({
   targets,
   milestones,
   assessments,
+  figures,
   onSave,
 }: {
   targets: GoalTarget[]
   milestones: { id: number; name: string }[]
   assessments: GoalAssessment[]
+  figures?: TargetsFigures
   onSave: (_targets: TargetInput[]) => Promise<void>
 }) {
   const [cells, setCells] = useState<Record<CellKey, string>>(() =>
@@ -50,24 +72,24 @@ export function TargetsGrid({
     ...milestones.map((m) => ({
       metric: 'M1' as const,
       id: m.id,
-      label: `Reached: ${m.name}`,
+      label: columnLabel('M1', m.name),
       unit: '%' as const,
     })),
-    { metric: 'M2', id: null, label: 'Completed', unit: '%' },
-    { metric: 'M3', id: null, label: 'Lessons completed', unit: 'lessons' },
-    { metric: 'M4', id: null, label: 'Average progress', unit: '%' },
+    { metric: 'M2', id: null, label: columnLabel('M2'), unit: '%' },
+    { metric: 'M3', id: null, label: columnLabel('M3'), unit: 'lessons' },
+    { metric: 'M4', id: null, label: columnLabel('M4'), unit: '%' },
     ...(assessments.length > 0
       ? [
           {
             metric: 'M5' as const,
             id: null,
-            label: 'Average score',
+            label: columnLabel('M5'),
             unit: '%' as const,
           },
           ...assessments.map((a) => ({
             metric: 'M5p' as const,
             id: a.id,
-            label: `Passed: ${a.name}`,
+            label: columnLabel('M5p', a.name),
             unit: '%' as const,
           })),
         ]
@@ -97,8 +119,31 @@ export function TargetsGrid({
     }
   }
 
+  const national = figures?.national ?? null
+  const contextLine = national
+    ? targetsContextLine(
+        national.claimed,
+        national.roster,
+        cols.some((c) => c.metric === 'M5')
+      )
+    : null
+  // /series includes a quarter point on its last day; show a result only once the quarter has closed (server rule).
+  const todayUtc = new Date().toISOString().slice(0, 10)
+  const closed = (q: number) => {
+    const p = figures?.points.find((x) => x.label === `Q${q}`)
+    return p && quarterClosed(p.as_of, todayUtc) ? p.national : null
+  }
+
   return (
     <div className="space-y-3">
+      {contextLine ? (
+        <p className="text-sm text-gray-600">{contextLine}</p>
+      ) : null}
+      {figures?.failed ? (
+        <p className="text-sm text-gray-500">
+          Current figures couldn&apos;t load.
+        </p>
+      ) : null}
       <div className="overflow-x-auto">
         <Table>
           <caption className="sr-only">
@@ -120,6 +165,15 @@ export function TargetsGrid({
                   <span className="block text-xs font-normal text-gray-400">
                     {c.unit === '%' ? '%' : 'lessons'}
                   </span>
+                  {national ? (
+                    <span className="block text-xs font-normal text-gray-500">
+                      Now:{' '}
+                      {fmtMetricValue(
+                        c.metric,
+                        summaryValue(national, c.metric, c.id)
+                      )}
+                    </span>
+                  ) : null}
                 </TableHead>
               ))}
             </TableRow>
@@ -135,6 +189,16 @@ export function TargetsGrid({
                 </TableHead>
                 {cols.map((c) => {
                   const key = cellKey(q, c.metric, c.id)
+                  const warnId = `warn-${q}-${c.metric}-${c.id ?? 'all'}`
+                  const warning = national
+                    ? ceilingWarning(
+                        c.metric,
+                        cells[key] ?? '',
+                        national.claimed,
+                        national.roster
+                      )
+                    : null
+                  const result = summaryValue(closed(q), c.metric, c.id)
                   return (
                     <TableCell key={key}>
                       <Input
@@ -149,8 +213,22 @@ export function TargetsGrid({
                           setSaved(false)
                           setCells((s) => ({ ...s, [key]: e.target.value }))
                         }}
+                        aria-describedby={warning ? warnId : undefined}
                         className="h-8 w-24"
                       />
+                      {result != null ? (
+                        <span className="mt-1 block text-xs text-gray-500">
+                          Result: {fmtMetricValue(c.metric, result)}
+                        </span>
+                      ) : null}
+                      {warning ? (
+                        <span
+                          id={warnId}
+                          className="mt-1 block max-w-40 text-xs text-amber-700"
+                        >
+                          {warning}
+                        </span>
+                      ) : null}
                     </TableCell>
                   )
                 })}

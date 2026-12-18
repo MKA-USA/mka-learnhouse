@@ -22,17 +22,21 @@ import { getUriWithOrg } from '@services/config/config'
 import { createProgram, goalsKeys, GoalsApiError } from '@services/mka/goals'
 import { useDepartmentCourses, useGoalsToken } from './hooks'
 import { MEMBER_COURSES_HELP } from './format'
+import { MemberCoursesLink } from './MemberCoursesLink'
 import { termOf } from './logic'
 
 export function NewProgramDialog({
   orgslug,
   department,
   departmentName,
+  canManageMemberCourses = false,
 }: {
   orgslug: string
   /** Department key the program is created in. */
   department: string
   departmentName: string
+  /** From the departments response: shows the link to where member-wide courses are set. */
+  canManageMemberCourses?: boolean
 }) {
   const token = useGoalsToken()
   const router = useRouter()
@@ -130,6 +134,10 @@ export function NewProgramDialog({
               <p className="text-sm text-gray-500">
                 No member-wide courses for {departmentName} yet.{' '}
                 {MEMBER_COURSES_HELP}
+                <MemberCoursesLink
+                  orgslug={orgslug}
+                  show={canManageMemberCourses}
+                />
               </p>
             ) : (
               (courses.data ?? []).map((c) => (
