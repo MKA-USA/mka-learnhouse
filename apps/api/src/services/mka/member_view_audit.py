@@ -2,7 +2,7 @@
 
 One ``mka_member_view_audit`` row per request: actor user id, org id, action, scope/filters, the identity tier served and
 the row count. NEVER a name, email or AMC id. Failure policy: a read that serves full PII (``majlis``; ``admin`` queue) fails
-CLOSED (the read answers 503 and no data leaves); other reads (incl. admin reports: first name + AMC id) fail OPEN with a warning that carries ids only.
+CLOSED (the read answers 503 and no data leaves); other reads (incl. admin reports: first name + AMC id, and every ``view_goals`` aggregate read) fail OPEN with a warning that carries ids only.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ FAIL_CLOSED_TIERS = frozenset({"majlis", "admin"})
 # Admin member REPORTS carry first name + AMC id only, so they may fail open; the admin QUEUE shows claimant names and
 # emails and stays fail-closed.
 FAIL_OPEN_EXCEPTIONS = frozenset({("admin", "view_report")})
+# Department goals reads return aggregates only (no member rows), so they fail open for every tier (user decision Q3).
+FAIL_OPEN_ACTIONS = frozenset({"view_goals"})
 
 
 def serving_tier(scope: Scope) -> str:
@@ -66,5 +68,5 @@ async def record_view(
             "MKA view audit write failed (%s) action=%s org=%s actor=%s tier=%s",
             type(exc).__name__, action, scope.org_id, scope.user_id, tier,
         )
-        if tier in FAIL_CLOSED_TIERS and (tier, action) not in FAIL_OPEN_EXCEPTIONS:
+        if tier in FAIL_CLOSED_TIERS and (tier, action) not in FAIL_OPEN_EXCEPTIONS and action not in FAIL_OPEN_ACTIONS:
             raise HTTPException(status_code=503, detail="Audit unavailable") from None

@@ -5,12 +5,12 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-_TERM_RE = re.compile(r"^(\d{4})-(\d{2})$")
+_TERM_RE = re.compile(r"([0-9]{4})-([0-9]{2})")
 
 
 def parse_term(s: str) -> str:
     """Return the normalized term string or raise ValueError."""
-    m = _TERM_RE.match(s)
+    m = _TERM_RE.fullmatch(s)
     if not m:
         raise ValueError(f"invalid term format: {s!r}")
     year = int(m.group(1))

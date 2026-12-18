@@ -2141,3 +2141,17 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 - `apps/e2e/features/assignments/pages/student.ts`: take upstream's new structure (autosave, `confirmHandIn` with `waitForResponse`), but selectors stay on the fork's relabelled buttons: submit button `getByRole('button', { name: 'Submit', exact: true })`, confirm `getByRole('dialog').getByRole('button', { name: 'Submit', exact: true })` (en.json relabel in "Learner activity navigation and submit labels" above). Upstream's "Submit for grading" / "Submit Assignment" labels do not exist on this fork.
 - `packages/sdk/openapi.json`, `packages/sdk/src/generated/schema.ts`: take upstream's, then `cd packages/sdk && LEARNHOUSE_AUTH_JWT_SECRET_KEY=dummy node scripts/generate.mjs` (the fork's `mka_*` routes are part of the snapshot). `generate.mjs --check` must report up to date.
 - Alembic: upstream added `r3p0b1k5m8c2` (content_report, user_block: new tables) and `m7c9o1r3g5s2` (MCP grant orgs). Two heads appeared (`m7c9o1r3g5s2` and `mka_20261216_member_roster`); fork merge migration `mka_20261217_merge_sync` joins them. No schema change in the merge revision.
+
+## Department goals router mount
+
+- **Date**: 2026-12-17
+- **File**: `apps/api/src/router.py` (upstream-owned)
+- **Reason**: mount the fork's `/mka/goals` router (`apps/api/src/routers/mka_goals.py`). No extension point exists for mounting a router; the change is two pure-addition lines beside the `mka_members` mount. All logic is fork-only.
+- **Re-apply after pulling upstream**: `grep -n "mka_goals" apps/api/src/router.py` must show both lines; then `cd apps/api && uv run --no-sync python -m pytest src/tests/routers/test_mka_goals_router.py -q`.
+
+```diff
+ from src.routers import mka_members as mka_members_router_module  # MKA fork
++from src.routers import mka_goals as mka_goals_router_module  # MKA fork
+@@ after the mka_members include_router(...) block
++v1_router.include_router(mka_goals_router_module.router, prefix="/mka/goals", tags=["mka-goals"], dependencies=[Depends(require_authenticated_user_or_api_token)])  # MKA fork: department goals (aggregates only); gated per handler
+```

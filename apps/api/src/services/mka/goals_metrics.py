@@ -180,17 +180,25 @@ async def reconstruct(
     cutoffs: list[str],
     *,
     with_scores: bool,
+    course_ids: list[int] | None = None,
+    lessons: list[dict] | None = None,
+    milestones: list | None = None,
 ) -> dict[str, list[Cell]]:
     """Per-cutoff lists of per-(region, majlis) cells. Fixed query count regardless of roster size.
 
     Scores are current values, not as-of values: pass ``with_scores=True`` only for today's cutoff.
+    A caller that already loaded the program's ``course_ids``, ``lessons`` and ``milestones`` passes them in to skip
+    those reads (the router does, so a report never loads them twice).
     """
     if len(cutoffs) > MAX_CUTOFFS:
         raise HTTPException(status_code=422, detail=f"Too many cutoffs (max {MAX_CUTOFFS})")
 
-    course_ids = await program_course_ids(db, program)
-    lessons = await program_lessons(db, program, course_ids)
-    milestones = await list_milestones(db, program)
+    if course_ids is None:
+        course_ids = await program_course_ids(db, program)
+    if lessons is None:
+        lessons = await program_lessons(db, program, course_ids)
+    if milestones is None:
+        milestones = await list_milestones(db, program)
 
     valid_ms: list[tuple[int, list[int]]] = []
     for m in milestones:

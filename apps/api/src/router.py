@@ -21,6 +21,7 @@ from src.routers import mka_identity as mka_identity_router_module  # MKA fork
 from src.routers import mka_course_audience as mka_course_audience_router_module  # MKA fork
 from src.routers import mka_health as mka_health_router_module  # MKA fork
 from src.routers import mka_members as mka_members_router_module  # MKA fork
+from src.routers import mka_goals as mka_goals_router_module  # MKA fork
 from src.routers import mka_ownership as mka_ownership_router_module  # MKA fork
 from src.routers import monitoring
 from src.routers import nudges as nudges_router_module
@@ -136,6 +137,7 @@ v1_router.include_router(  # MKA fork: member roster (import, Qaid queue, claim 
     tags=["mka-members"],
     dependencies=[Depends(require_authenticated_user_or_api_token)],
 )
+v1_router.include_router(mka_goals_router_module.router, prefix="/mka/goals", tags=["mka-goals"], dependencies=[Depends(require_authenticated_user_or_api_token)])  # MKA fork: department goals (aggregates only); gated per handler
 v1_router.include_router(  # MKA fork: roster-email ownership confirm / reject; deliberately unauthenticated (the emailed token is the proof)
     mka_ownership_router_module.router,
     prefix="/mka/members/ownership",

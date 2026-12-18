@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import delete
+from sqlalchemy import and_, delete, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -93,6 +93,68 @@ async def write_snapshots(
     return {"programs": program_count, "rows": total_rows, "dry_run": dry_run}
 
 
+def _scope_rows(scope: Scope, rows: list[MkaGoalSnapshot]) -> list[MkaGoalSnapshot]:
+    """Row scoping mirrors member_reports._scope_clauses: ``filtered`` + region/majlis keeps matching rows; a department
+    filter keeps all rows; an unknown field or an empty value fails closed (no rows)."""
+    if scope.kind == "filtered" and scope.filter_field != "department":
+        wanted = (scope.filter_value or "").strip().casefold()
+        if scope.filter_field in ("region", "majlis") and wanted:
+            col = scope.filter_field
+            return [r for r in rows if (getattr(r, col) or "").strip().casefold() == wanted]
+        return []
+    return rows
+
+
+def _row_cell(r: MkaGoalSnapshot) -> Cell:
+    return Cell(
+        region=r.region,
+        majlis=r.majlis,
+        roster=r.roster,
+        claimed=r.claimed,
+        unconfirmed=r.unconfirmed,
+        not_started=r.not_started,
+        in_progress=r.in_progress,
+        completed=r.completed,
+        lessons_done_sum=r.lessons_done_sum,
+        progress_sum=r.progress_sum,
+        lesson_count=r.lesson_count,
+        milestones={int(k): v for k, v in (r.milestones or {}).items()},
+        scored_count=r.scored_count,
+        score_sum=r.score_sum,
+        passed={int(k): v for k, v in (r.passed or {}).items()},
+    )
+
+
+async def latest_cells(
+    db: AsyncSession, scope: Scope, programs: list[MkaGoalProgram]
+) -> dict[int, tuple[str, list[Cell]]]:
+    """Each readable program's LATEST snapshot as ``{program_id: (snapshot_date, scoped cells)}``, in ONE query.
+
+    Programs without a snapshot are absent. Foreign-org or unreadable programs are skipped (fail closed), and the rows
+    pass through the same scope filter as :func:`cells_at`.
+    """
+    ids = [p.id for p in programs if p.id is not None and p.org_id == scope.org_id and can_read(scope, p)]
+    if not ids:
+        return {}
+    latest = (
+        select(MkaGoalSnapshot.program_id, func.max(MkaGoalSnapshot.snapshot_date).label("d"))
+        .where(MkaGoalSnapshot.org_id == scope.org_id, MkaGoalSnapshot.program_id.in_(ids))  # type: ignore[attr-defined]
+        .group_by(MkaGoalSnapshot.program_id)
+        .subquery()
+    )
+    rows = (
+        await db.execute(
+            select(MkaGoalSnapshot).join(
+                latest, and_(MkaGoalSnapshot.program_id == latest.c.program_id, MkaGoalSnapshot.snapshot_date == latest.c.d)
+            )
+        )
+    ).scalars().all()
+    by_program: dict[int, list[MkaGoalSnapshot]] = {}
+    for r in rows:
+        by_program.setdefault(r.program_id, []).append(r)
+    return {pid: (rs[0].snapshot_date, [_row_cell(r) for r in _scope_rows(scope, rs)]) for pid, rs in by_program.items()}
+
+
 async def cells_at(
     db: AsyncSession,
     scope: Scope,
@@ -126,37 +188,7 @@ async def cells_at(
     if not rows:
         return None
 
-    # Row scoping mirrors member_reports._scope_clauses: fails closed on an unknown field or empty value.
-    filtered_rows = list(rows)
-    if scope.kind == "filtered" and scope.filter_field != "department":
-        wanted = (scope.filter_value or "").strip().casefold()
-        if scope.filter_field in ("region", "majlis") and wanted:
-            col = scope.filter_field
-            filtered_rows = [r for r in rows if (getattr(r, col) or "").strip().casefold() == wanted]
-        else:
-            filtered_rows = []
-
-    cells: list[Cell] = []
-    for r in filtered_rows:
-        ms = {int(k): v for k, v in (r.milestones or {}).items()}
-        pa = {int(k): v for k, v in (r.passed or {}).items()}
-        cells.append(Cell(
-            region=r.region,
-            majlis=r.majlis,
-            roster=r.roster,
-            claimed=r.claimed,
-            unconfirmed=r.unconfirmed,
-            not_started=r.not_started,
-            in_progress=r.in_progress,
-            completed=r.completed,
-            lessons_done_sum=r.lessons_done_sum,
-            progress_sum=r.progress_sum,
-            lesson_count=r.lesson_count,
-            milestones=ms,
-            scored_count=r.scored_count,
-            score_sum=r.score_sum,
-            passed=pa,
-        ))
+    cells = [_row_cell(r) for r in _scope_rows(scope, list(rows))]
 
     # Build source map
     snapshot_ms_ids = set()

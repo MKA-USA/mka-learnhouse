@@ -76,3 +76,9 @@ def test_quarter_of_every_month():
     for month, quarter in expected.items():
         year = 2026 if month >= 11 else 2027
         assert quarter_of(date(year, month, 15)) == ("2026-27", quarter)
+
+
+def test_parse_term_rejects_trailing_newline_and_unicode_digits():
+    for bad in ("2026-27\n", "٢٠٢٦-٢٧", " 2026-27"):
+        with pytest.raises(ValueError):
+            parse_term(bad)
