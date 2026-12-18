@@ -8,6 +8,8 @@ import { Breadcrumbs } from '@components/Objects/Breadcrumbs/Breadcrumbs'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import { ErrorState, StateCard } from '@components/mka/compliance/states'
 import MkaMemberReport from '@components/mka/members/MkaMemberReport'
+import MkaMemberImportCard from '@components/mka/members/MkaMemberImportCard'
+import useAdminStatus from '@components/Hooks/useAdminStatus'
 import {
   approveClaim,
   formatDay,
@@ -38,6 +40,8 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
   const [search, setSearch] = useState('')
   const [queueDenied, setQueueDenied] = useState(false)
   const queryClient = useQueryClient()
+  // Org admins only (the import endpoint answers 403 to everyone else, so this only decides whether the card shows).
+  const { canManageOrg } = useAdminStatus()
   const key = ['mka-members', orgslug, tab]
 
   const { data, isPending, error, refetch } = useQuery({
@@ -66,6 +70,8 @@ export default function MkaMembersPage({ orgslug }: { orgslug: string }) {
       <Breadcrumbs items={[{ label: 'Compliance', href: '/dash/compliance' }, { label: 'Members' }]} />
       <h1 className="mt-3 text-2xl font-bold text-gray-900">Members</h1>
       <p className="mb-4 text-sm text-gray-500">Share claim links with members who have not claimed their membership, and decide waiting claims.</p>
+
+      {canManageOrg && token ? <MkaMemberImportCard orgslug={orgslug} token={token} /> : null}
 
       <div role="tablist" aria-label="Member lists" className="mb-4 flex gap-1 border-b border-gray-200">
         {tabs.map((t) => (
