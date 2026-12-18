@@ -91,7 +91,7 @@ function ReportBody({ orgslug, token, courseUuid }: { orgslug: string; token: st
       <section aria-label="Overall">
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <Stat label="Active members" value={String(overall.total)} />
-          <Stat label="Claimed" value={pct(overall.claim_rate)} />
+          <Stat label="Signed up" value={pct(overall.claim_rate)} />
           {REPORT_STATES.map((s) => (
             <Stat key={s.id} label={s.label} value={String(overall[s.id])} />
           ))}
@@ -266,7 +266,7 @@ function RollupTable({
             <tr>
               <th scope="col" className="p-3 font-medium">{first}</th>
               <th scope="col" className="p-3 font-medium">Members</th>
-              <th scope="col" className="p-3 font-medium">Claimed</th>
+              <th scope="col" className="p-3 font-medium">Signed up</th>
               {REPORT_STATES.map((s) => (
                 <th key={s.id} scope="col" className="p-3 font-medium">{s.label}</th>
               ))}

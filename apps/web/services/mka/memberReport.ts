@@ -5,7 +5,7 @@ import { RequestBodyWithAuthHeader } from '@services/utils/ts/requests'
 
 export type MemberReportState = 'not_claimed' | 'not_started' | 'in_progress' | 'completed'
 export const REPORT_STATES: { id: MemberReportState; label: string }[] = [
-  { id: 'not_claimed', label: 'Not claimed' },
+  { id: 'not_claimed', label: 'Not signed up' },
   { id: 'not_started', label: 'Not started' },
   { id: 'in_progress', label: 'In progress' },
   { id: 'completed', label: 'Completed' },
