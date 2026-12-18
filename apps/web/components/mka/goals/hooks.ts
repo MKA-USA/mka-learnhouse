@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { getAllOrgCourses } from '@services/courses/courses'
 import { listReportCourses } from '@services/mka/memberReport'
 import { sameDepartment } from './logic'
@@ -65,6 +65,8 @@ export function useProgramReport(
     queryFn: () =>
       getProgramReport(orgSlug, uuid, { asOf, group }, token as string),
     enabled: !!token && enabled,
+    // Changing the as-of date or tab keeps the previous figures on screen (dimmed) while the new ones load.
+    placeholderData: keepPreviousData,
     retry,
   })
 }

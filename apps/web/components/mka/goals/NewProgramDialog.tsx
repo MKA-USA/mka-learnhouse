@@ -21,7 +21,7 @@ import { Textarea } from '@components/ui/textarea'
 import { getUriWithOrg } from '@services/config/config'
 import { createProgram, goalsKeys, GoalsApiError } from '@services/mka/goals'
 import { useDepartmentCourses, useGoalsToken } from './hooks'
-import { termOf, todayLocal } from './logic'
+import { termOf } from './logic'
 
 export function NewProgramDialog({
   orgslug,
@@ -54,7 +54,7 @@ export function NewProgramDialog({
         orgslug,
         {
           department,
-          term: termOf(todayLocal()),
+          term: termOf(new Date().toISOString().slice(0, 10)), // UTC, like the server's term_of
           name: name.trim(),
           objective: objective.trim() || null,
           course_ids: picked,
@@ -83,7 +83,7 @@ export function NewProgramDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm">
+        <Button variant="outline" size="sm" disabled={!token}>
           <Plus aria-hidden="true" />
           New program
         </Button>

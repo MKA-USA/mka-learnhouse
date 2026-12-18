@@ -79,11 +79,8 @@ describe('goals logic', () => {
     expect(findTarget(ts, 'M2').target).toBe(3)
     expect(findTarget(ts, 'M4')).toBeUndefined()
     expect(
-      targetChipLabel(
-        { metric: 'M1', milestone_id: 7, state: 'behind' },
-        { milestone: () => 'Lesson 5' }
-      )
-    ).toBe('Lesson 5: Behind target')
+      targetChipLabel({ metric: 'M1', milestone_id: 7, state: 'behind' })
+    ).toBe('Reached milestone: Behind target')
   })
   test('region tree attaches majalis by region; sort puts empty values last either way', () => {
     const tree = buildRegionTree(

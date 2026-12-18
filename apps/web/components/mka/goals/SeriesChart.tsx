@@ -33,10 +33,16 @@ const COLORS = [
 
 export function SeriesChart({
   series,
+  loading = false,
+  error = null,
+  onRetry,
   milestoneId,
   hasMilestones,
 }: {
   series: ProgramSeries | undefined
+  loading?: boolean
+  error?: unknown
+  onRetry?: () => void
   milestoneId: number | null
   hasMilestones: boolean
 }) {
@@ -82,7 +88,26 @@ export function SeriesChart({
           ))}
         </div>
       </div>
-      {!hasValues ? (
+      {loading ? (
+        <div
+          className="mt-4 h-72 animate-pulse rounded-lg bg-gray-100"
+          role="status"
+          aria-label="Loading chart"
+        />
+      ) : error ? (
+        <div role="alert" className="py-10 text-center text-sm text-gray-600">
+          <p>Couldn&apos;t load the chart. Try again.</p>
+          {onRetry ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-3 rounded-md bg-gray-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-gray-800 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            >
+              Try again
+            </button>
+          ) : null}
+        </div>
+      ) : !hasValues ? (
         <p className="py-10 text-center text-sm text-gray-500">
           The chart fills in as quarters close.
         </p>

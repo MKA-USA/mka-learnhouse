@@ -29,6 +29,7 @@ export function RegionTable({
   m2Target,
   showScores,
   expandAll,
+  totalLabel = 'Total',
 }: {
   regions: GoalSummary[]
   majalis: GoalSummary[]
@@ -38,6 +39,8 @@ export function RegionTable({
   showScores: boolean
   /** Majalis tab: every region starts open. */
   expandAll: boolean
+  /** "National" only when the viewer sees the whole country; a scoped viewer's total is just "Total". */
+  totalLabel?: string
 }) {
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({
     key: 'name',
@@ -124,7 +127,9 @@ export function RegionTable({
       <TableCell className="text-end tabular-nums">
         {fmtCount(s.not_claimed)}
       </TableCell>
-      <TableCell className="text-end tabular-nums">{fmtPct(m1(s))}</TableCell>
+      {milestoneId != null ? (
+        <TableCell className="text-end tabular-nums">{fmtPct(m1(s))}</TableCell>
+      ) : null}
       <TableCell className="text-end tabular-nums">{fmtPct(s.m2)}</TableCell>
       <TableCell className="text-end tabular-nums">{fmtPct(s.m4)}</TableCell>
       {showScores ? (
@@ -161,7 +166,7 @@ export function RegionTable({
                 {th('name', 'Region', false)}
                 {th('roster', 'Members')}
                 {th('not_claimed', 'Not claimed')}
-                {th('m1', 'Reached milestone')}
+                {milestoneId != null ? th('m1', 'Reached milestone') : null}
                 {th('m2', 'Completed')}
                 {th('m4', 'Average progress')}
                 {showScores ? th('m5', 'Average score') : null}
@@ -232,7 +237,7 @@ export function RegionTable({
             <TableFooter>
               <TableRow>
                 <TableHead scope="row" className="font-bold text-gray-900">
-                  National
+                  {totalLabel}
                 </TableHead>
                 {cells(national)}
               </TableRow>

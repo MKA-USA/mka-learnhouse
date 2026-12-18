@@ -36,7 +36,7 @@ export function TargetsGrid({
   targets: GoalTarget[]
   milestones: { id: number; name: string }[]
   assessments: GoalAssessment[]
-  onSave: (targets: TargetInput[]) => Promise<void>
+  onSave: (_targets: TargetInput[]) => Promise<void>
 }) {
   const [cells, setCells] = useState<Record<CellKey, string>>(() =>
     targetsToCells(targets)

@@ -111,6 +111,7 @@ export default function ProgramSettings({
   orgslug: string
   programUuid: string
 }) {
+  const token = useGoalsToken()
   const detail = useProgramDetail(orgslug, programUuid)
   const p = detail.data
   const writable = p?.can_write === true
@@ -122,7 +123,8 @@ export default function ProgramSettings({
   )
 
   let body: React.ReactNode
-  if (detail.isPending) body = <PageLoading label="Loading program settings" />
+  if (!token || detail.isPending)
+    body = <PageLoading label="Loading program settings" />
   else if (detail.error)
     body = (
       <GoalsErrorState
@@ -322,8 +324,15 @@ function CoursesCard({
     const rest = (options ?? []).filter(
       (o) => !order.includes(bare(o.course_uuid))
     )
-    return { picked, rest }
-  }, [options, order])
+    // Courses already in the program that the list can't resolve (no longer member-wide, or hidden from this viewer)
+    // stay in the program on save instead of silently dropping out.
+    const known = new Set((options ?? []).map((o) => o.id))
+    const keepIds = p.course_ids.filter((id) => !known.has(id))
+    const keepNames = p.courses
+      .filter((c) => !byUuid.has(bare(c.course_uuid)))
+      .map((c) => c.name)
+    return { picked, rest, keepIds, keepNames }
+  }, [options, order, p.course_ids, p.courses])
   const save = async () => {
     setError(null)
     setOk(null)
@@ -331,7 +340,7 @@ function CoursesCard({
       await updateProgram(
         orgslug,
         p.program_uuid,
-        { course_ids: all.picked.map((o) => o.id) },
+        { course_ids: [...all.picked.map((o) => o.id), ...all.keepIds] },
         token
       )
       await done()
@@ -395,6 +404,24 @@ function CoursesCard({
                 >
                   <ArrowDown aria-hidden="true" />
                 </Button>
+              </li>
+            ))}
+            {all.keepNames.map((n) => (
+              <li
+                key={`keep-${n}`}
+                className="flex items-center gap-2 text-sm text-gray-600"
+              >
+                <Checkbox
+                  aria-label={`${n} stays in the program`}
+                  checked
+                  disabled
+                />
+                <span>
+                  {n}{' '}
+                  <span className="text-xs text-gray-400">
+                    (not in the member-wide list; stays in the program)
+                  </span>
+                </span>
               </li>
             ))}
             {all.rest.map((o) => (
@@ -483,7 +510,7 @@ function MilestonesCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
       )}
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1.5">
-          <Label>Lesson</Label>
+          <Label htmlFor="ms-lesson">Lesson</Label>
           <Select
             value={lesson}
             onValueChange={(v) => {
@@ -491,7 +518,7 @@ function MilestonesCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
               if (!name) setName(lessonName(v))
             }}
           >
-            <SelectTrigger aria-label="Lesson" className="h-9 w-72 bg-white">
+            <SelectTrigger id="ms-lesson" className="h-9 w-72 bg-white">
               <SelectValue placeholder="Choose a lesson" />
             </SelectTrigger>
             <SelectContent>
@@ -557,7 +584,7 @@ function MilestoneRow({
 }: {
   name: string
   note: string
-  onRename: (n: string) => void
+  onRename: (_name: string) => void
   onDelete: () => void
 }) {
   const [v, setV] = useState(name)

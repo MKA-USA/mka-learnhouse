@@ -56,6 +56,11 @@ def can_read(scope: Scope, program: MkaGoalProgram) -> bool:
     return False  # own / none
 
 
+def same_department(a: str, b: str) -> bool:
+    """Case- and punctuation-folded department comparison (public wrapper of the scope helper)."""
+    return _same(a, b)
+
+
 def can_write(scope: Scope, department: str) -> bool:
     if scope.kind == "all":
         return scope.source != "token"

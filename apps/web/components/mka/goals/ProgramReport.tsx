@@ -18,6 +18,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@components/ui/tooltip'
+import { scopeKind } from '@components/mka/compliance/format'
+import { useComplianceScopeQuery } from '@services/mka/compliance'
 import { getUriWithOrg } from '@services/config/config'
 import { fetchProgramCsv, type GoalGroup } from '@services/mka/goals'
 import { AssessmentTable } from './AssessmentTable'
@@ -60,6 +62,9 @@ export default function ProgramReport({
   const token = useGoalsToken()
   const today = todayLocal()
   const detail = useProgramDetail(orgslug, programUuid)
+  const scopeQ = useComplianceScopeQuery(null)
+  // A region or majlis viewer's "national" figures are their own scoped total.
+  const totalLabel = scopeKind(scopeQ.data) === 'all' ? 'National' : 'Total'
   const [group, setGroup] = useState<GoalGroup>('region')
   const [choice, setChoice] = useState<string>(TODAY)
   const [custom, setCustom] = useState('')
@@ -124,24 +129,19 @@ export default function ProgramReport({
       document.body.appendChild(a)
       a.click()
       a.remove()
-      URL.revokeObjectURL(url)
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch {
       setCsvError("Couldn't download the CSV. Try again in a moment.")
     }
   }
 
-  const err =
-    detail.error ??
-    (regionQ.error && !(choice === CUSTOM) ? regionQ.error : null)
   let body: React.ReactNode
-  if (detail.isPending || regionQ.isLoading) body = <PageLoading />
-  else if (err)
+  if (detail.isPending) body = <PageLoading />
+  else if (detail.error)
     body = (
       <GoalsErrorState
-        error={err}
-        onRetry={() =>
-          void (detail.error ? detail.refetch() : regionQ.refetch())
-        }
+        error={detail.error}
+        onRetry={() => void detail.refetch()}
       />
     )
   else if (!detail.data) body = null
@@ -191,7 +191,7 @@ export default function ProgramReport({
             <TabsList aria-label="Group by">
               {(['national', 'region', 'majlis'] as GoalGroup[]).map((g) => (
                 <TabsTrigger key={g} value={g}>
-                  {GROUP_LABELS[g]}
+                  {g === 'national' ? totalLabel : GROUP_LABELS[g]}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -203,15 +203,32 @@ export default function ProgramReport({
             Pick a date to see how the program looked then. Dates in the future
             aren&apos;t available.
           </p>
-        ) : regionQ.error || !report || !national ? (
+        ) : regionQ.error ? (
           <Alert variant="destructive">
-            <AlertDescription>
-              {(regionQ.error as { detail?: string | null } | null)?.detail ??
-                "Couldn't load this date. Choose another as-of date."}
+            <AlertDescription className="flex flex-wrap items-center gap-3">
+              <span>
+                {(regionQ.error as { detail?: string | null }).detail ??
+                  "Couldn't load this date. Try again or choose another as-of date."}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void regionQ.refetch()}
+              >
+                Try again
+              </Button>
             </AlertDescription>
           </Alert>
+        ) : !report || !national ? (
+          <PageLoading />
         ) : (
-          <>
+          <div
+            className={
+              'space-y-5 transition-opacity ' +
+              (regionQ.isPlaceholderData ? 'opacity-60' : '')
+            }
+            aria-busy={regionQ.isPlaceholderData}
+          >
             <div
               className="flex flex-wrap items-center gap-2"
               aria-label="Where these figures come from"
@@ -339,6 +356,9 @@ export default function ProgramReport({
 
             <SeriesChart
               series={seriesQ.data}
+              loading={seriesQ.isLoading}
+              error={seriesQ.error}
+              onRetry={() => void seriesQ.refetch()}
               milestoneId={milestoneId}
               hasMilestones={validMilestones.length > 0}
             />
@@ -351,15 +371,33 @@ export default function ProgramReport({
                   aria-label="Loading regions"
                 />
               ) : (
-                <RegionTable
-                  regions={report.groups}
-                  majalis={majlisQ.data?.groups ?? []}
-                  national={national}
-                  milestoneId={milestoneId}
-                  m2Target={m2Target}
-                  showScores={hasAssessments}
-                  expandAll={group === 'majlis'}
-                />
+                <>
+                  {majlisQ.error ? (
+                    <Alert variant="destructive" className="mb-3">
+                      <AlertDescription className="flex flex-wrap items-center gap-3">
+                        <span>Couldn&apos;t load the majalis. Try again.</span>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void majlisQ.refetch()}
+                        >
+                          Try again
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+                  <RegionTable
+                    key={String(group === 'majlis')}
+                    totalLabel={totalLabel}
+                    regions={report.groups}
+                    majalis={majlisQ.data?.groups ?? []}
+                    national={national}
+                    milestoneId={milestoneId}
+                    m2Target={m2Target}
+                    showScores={hasAssessments}
+                    expandAll={group === 'majlis'}
+                  />
+                </>
               )
             ) : null}
 
@@ -400,7 +438,7 @@ export default function ProgramReport({
                 Open the member report
               </Link>
             </section>
-          </>
+          </div>
         )}
       </div>
     )

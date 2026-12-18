@@ -37,7 +37,7 @@ from src.services.mka import attributes as attrs
 from src.services.mka.compliance import dept_name
 from src.services.mka.identity_sync import EXCLUDED_DEPARTMENTS
 from src.services.mka import member_view_audit as view_audit
-from src.services.mka.compliance_scope import Scope, _same, resolve_scope
+from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.goals_calendar import cutoff, parse_term, quarter_ends, quarter_of, term_bounds, term_of
 from src.services.mka.goals_metrics import MAX_CUTOFFS, Cell, group, reconstruct, summarize
 from src.services.mka.goals_snapshots import cells_at, latest_cells
@@ -249,13 +249,18 @@ async def api_departments(
     latest = await latest_cells(db_session, scope, plist) if plist else {}
     target_rows: dict[int, list[MkaGoalTarget]] = {}
     quarter = quarter_of(today)[1]
-    for t in (
-        await db_session.execute(
-            select(MkaGoalTarget)
-            .where(MkaGoalTarget.program_id.in_([p.id for p in plist]), MkaGoalTarget.quarter == quarter)  # type: ignore[attr-defined]
-            .order_by(MkaGoalTarget.metric, MkaGoalTarget.id)  # type: ignore[arg-type]
-        )
-    ).scalars().all():
+    target_rows_all = (
+        (
+            await db_session.execute(
+                select(MkaGoalTarget)
+                .where(MkaGoalTarget.program_id.in_([p.id for p in plist]), MkaGoalTarget.quarter == quarter)  # type: ignore[attr-defined]
+                .order_by(MkaGoalTarget.metric, MkaGoalTarget.id)  # type: ignore[arg-type]
+            )
+        ).scalars().all()
+        if plist
+        else []
+    )
+    for t in target_rows_all:
         target_rows.setdefault(t.program_id, []).append(t)
 
     by_dept: dict[str, list[dict]] = {}
@@ -284,7 +289,7 @@ async def api_departments(
     elif scope.kind == "filtered" and scope.filter_field == "department" and scope.filter_value:
         wanted = [scope.filter_value]
     for slug in wanted:
-        if not any(_same(d, slug) for d in by_dept):
+        if not any(programs.same_department(d, slug) for d in by_dept):
             by_dept[slug] = []
     return [
         {"department": d, "department_name": dept_name(d), "can_write": programs.can_write(scope, d), "programs": items}

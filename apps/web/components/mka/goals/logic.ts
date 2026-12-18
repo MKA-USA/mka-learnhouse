@@ -39,16 +39,8 @@ export function targetLine(t: TargetStatus): string {
 }
 
 /** Chip text for a current-quarter target on a program card. */
-export function targetChipLabel(
-  t: TargetStatus,
-  names: { milestone?: (id: number) => string | undefined } = {}
-): string {
-  const what =
-    t.metric === 'M1'
-      ? (t.milestone_id != null && names.milestone?.(t.milestone_id)) ||
-        'Milestone'
-      : METRIC_NAMES[t.metric]
-  return `${what}: ${statusLabel(t.state)}`
+export function targetChipLabel(t: TargetStatus): string {
+  return `${METRIC_NAMES[t.metric]}: ${statusLabel(t.state)}`
 }
 
 export const METRIC_NAMES: Record<TargetMetric, string> = {
