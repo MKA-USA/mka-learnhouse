@@ -34,7 +34,7 @@ from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.member_claim_token import scope_manages_member
 from src.services.mka.member_identity import full_account_view, tier_identity
 from src.services.users.users import inbox_proven
-from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, apply_confirmed_link, audit, last_name_matches
+from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, apply_confirmed_values, audit, last_name_matches, resync_groups
 
 logger = logging.getLogger(__name__)
 
@@ -226,9 +226,10 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
             .values(status="approved", decided_by=None, decided_at=now, reason="auto_confirmed")
         )
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="auto_confirmed")
+    holders = [await apply_confirmed_values(db, member_id) for member_id, _user_id in flipped]  # M2: same commit
     await db.commit()
-    for member_id, _user_id in flipped:
-        await apply_confirmed_link(db, member_id)  # M2: the roster values land only now
+    for holder in holders:
+        await resync_groups(db, holder)  # best effort, after the commit (never raises)
     return len(flipped)
 
 
@@ -267,8 +268,9 @@ async def confirm_provisional(
         await db.rollback()
         return False
     await audit(db, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="link_confirmed")
+    holder = await apply_confirmed_values(db, member_id, actor)  # M2: the roster values land only now, in the SAME commit
     await db.commit()
-    await apply_confirmed_link(db, member_id, actor)  # M2: the roster values land only now
+    await resync_groups(db, holder)  # best effort, after the commit (never raises)
     return True
 
 

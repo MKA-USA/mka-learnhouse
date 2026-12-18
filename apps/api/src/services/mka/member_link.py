@@ -166,21 +166,25 @@ async def apply_member_to_profile(db: AsyncSession, member: MkaMember, user_id: 
     await db.commit()
 
 
-async def apply_confirmed_link(db: AsyncSession, member_id: int, actor_user_id: Optional[int] = None) -> None:
-    """A provisional link just became confirmed (Qaid, ownership email or the 30-day clock): NOW the roster values go
-    onto the holder's profile and the managed groups sync. Runs in its OWN session so the caller's objects are not
-    expired by an extra commit. Never raises (the confirmation is already committed)."""
-    try:
-        async with AsyncSession(bind=db.bind, expire_on_commit=False) as own:
-            member = (await own.execute(select(MkaMember).where(MkaMember.id == member_id))).scalars().first()
-            if member is None or member.user_id is None or member.link_status != "confirmed":
-                return
-            user_id = int(member.user_id)
-            await _write_profile(own, member, user_id, actor_user_id)
-            await own.commit()
-        await sync_member_groups_after_save(db, user_id)
-    except Exception:  # noqa: BLE001
-        logger.exception("MKA roster values not applied after confirming member %s", member_id)
+async def apply_confirmed_values(db: AsyncSession, member_id: int, actor_user_id: Optional[int] = None) -> Optional[int]:
+    """A provisional link is being confirmed (Qaid, ownership email or the 30-day clock): put the roster values on the
+    holder's profile INSIDE the caller's transaction, so the confirmation and the values commit together or not at
+    all (a failure propagates and the caller's rollback keeps the link provisional and any token usable). No commit.
+    The caller has already flipped ``link_status`` to ``confirmed`` (that UPDATE also holds the member row lock until
+    the commit, so a concurrent unlink/relink cannot move the holder under this write). Returns the holder's user id,
+    for the post-commit group sync (:func:`resync_groups`), or ``None`` when there is nothing to apply."""
+    # plain column values, not an ORM instance: nothing is added to the caller's identity map for its commit to expire
+    row = (
+        await db.execute(
+            select(MkaMember.id, MkaMember.org_id, MkaMember.user_id, MkaMember.link_status, MkaMember.amc_id,
+                   MkaMember.majlis, MkaMember.tanzeem).where(MkaMember.id == member_id)
+        )
+    ).first()
+    if row is None or row.user_id is None or row.link_status != "confirmed":
+        return None
+    user_id = int(row.user_id)
+    await _write_profile(db, row, user_id, actor_user_id)  # type: ignore[arg-type]  # reads id/org_id/amc_id/majlis/tanzeem
+    return user_id
 
 
 async def link_member(

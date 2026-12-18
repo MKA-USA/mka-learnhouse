@@ -429,3 +429,44 @@ async def test_a_case_b_link_only_auto_confirms_after_the_owner_tokens_expire(db
     # and after the auto-confirm the (expired) reject link is dead
     async with client(db) as c:
         assert (await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})).status_code == 400
+
+
+# --- CodeRabbit review of PR 82: confirmation and roster values commit together --------------------------------------
+
+
+WRITE = "src.services.mka.member_link._write_profile"
+
+
+async def test_an_owner_confirm_whose_roster_write_fails_confirms_nothing_and_keeps_the_token(db, org):
+    """The link must never end up confirmed without its roster values: both commit together or neither does."""
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid = m.id, u.id
+    token = box.tokens()["confirm"]
+    with patch(WRITE, side_effect=RuntimeError("profile write failed")), pytest.raises(RuntimeError):
+        await own.redeem(db, token, "confirm")
+    await db.rollback()
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (uid, "provisional")
+    assert (await own.redeem(db, token, "confirm")) == "confirmed"  # the same email link still works afterwards
+
+
+async def test_a_qaid_confirm_whose_roster_write_fails_confirms_nothing(db, org):
+    u, m, _box = await provisional_with_email(db, org)
+    mid, uid, oid = m.id, u.id, org.id
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid))).scalars().one()
+    cid = claim.id
+    with patch(WRITE, side_effect=RuntimeError("profile write failed")), pytest.raises(RuntimeError):
+        await queue.confirm_provisional(db, claim_id=cid, member_id=mid, org_id=oid, claimant=uid, actor=99)
+    await db.rollback()
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "provisional"
+    assert (await db.get(MkaMemberClaim, cid, populate_existing=True)).status == "pending"
+
+
+async def test_a_confirm_writes_the_roster_values_in_the_same_commit(db, org):
+    from src.db.mka_user_profile import MkaUserProfile
+
+    u, m, box = await provisional_with_email(db, org)
+    uid = u.id
+    assert (await own.redeem(db, box.tokens()["confirm"], "confirm")) == "confirmed"
+    profile = (await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == uid))).scalars().one()
+    assert (profile.majlis, profile.amc_id) == ("Dallas", "1001")

@@ -18,7 +18,7 @@ SCOPE_PATCH = "src.services.mka.member_queue.resolve_scope"
 
 
 async def member(db, org, n, region):
-    m = MkaMember(org_id=org.id, sf_contact_id=f"003{n:015d}", first_name="F", last_name="L", majlis=f"M{n}",
+    m = MkaMember(org_id=org.id, sf_contact_id=f"003{n:015d}", first_name="F", last_name="L", majlis="Dallas",  # a real majlis: confirming now writes the profile region
                   region=region, tanzeem="khuddam", sf_status="Active", active=True)
     db.add(m)
     await db.commit()

@@ -45,7 +45,7 @@ from src.services.mka import automation_config as cfg
 from src.services.mka.automation_send import _is_suppressed
 from src.services.mka.automation_templates import _esc, _plain, _url
 from src.services.mka.member_claim_token import ClaimSecretMissing, _b64, _secret, _ts, _unb64
-from src.services.mka.member_link import _proven_users, apply_confirmed_link, audit, resync_groups, unlink_in_transaction
+from src.services.mka.member_link import _proven_users, apply_confirmed_values, audit, resync_groups, unlink_in_transaction
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 
@@ -442,8 +442,9 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
             .values(status="approved", reason="email_confirmed", decided_by=None, decided_at=now)
         )
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_confirmed")
+        holder = await apply_confirmed_values(db, member_id)  # M2: the roster values land only now, in the SAME commit
         await db.commit()
-        await apply_confirmed_link(db, member_id)  # M2: the roster values land only now
+        await resync_groups(db, holder)  # best effort, after the commit (never raises)
         return "confirmed"
 
     if not await _burn_pair(db, member_id, user_id, epoch, jti):
