@@ -138,6 +138,7 @@ def upgrade() -> None:
         _count("scored_count"),
         sa.Column("score_sum", sa.Float(), nullable=False, server_default="0"),
         sa.Column("passed", _JSON, nullable=False),
+        sa.Column("scores_recorded", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("created_at", sa.String(), nullable=False),
         sa.UniqueConstraint("program_id", "snapshot_date", "region", "majlis", name="uq_mka_goal_snapshot_key"),
     )

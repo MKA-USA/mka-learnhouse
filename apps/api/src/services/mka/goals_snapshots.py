@@ -25,9 +25,13 @@ def _now() -> str:
 
 
 async def write_snapshots(
-    db: AsyncSession, org_id: int, day: date, *, dry_run: bool
+    db: AsyncSession, org_id: int, day: date, *, dry_run: bool, with_scores: bool = True
 ) -> dict:
-    """Reconstruct today's cells for every program of this org/term and persist them as snapshot rows.
+    """Reconstruct the cells at ``day``'s cutoff for every program of this org/term and persist them as snapshot rows.
+
+    Scores are current-only values, so they are stored only when ``with_scores`` (the nightly run for yesterday). A
+    backfill of an earlier day passes ``with_scores=False``: it stores zero scores and ``scores_recorded=False``, and
+    readers show the scores for that date as "not recorded".
 
     Idempotent: deletes existing rows for (program_id, snapshot_date) before inserting. ``dry_run`` counts but writes
     nothing (including skipping ``ensure_default_programs``).
@@ -47,7 +51,7 @@ async def write_snapshots(
     total_rows = 0
 
     for program in programs:
-        data = await reconstruct(db, scope, program, [c], with_scores=True)
+        data = await reconstruct(db, scope, program, [c], with_scores=with_scores)
         cells = data[c]
 
         if not dry_run:
@@ -61,7 +65,7 @@ async def write_snapshots(
         for cell in cells:
             # Valid milestones only (reconstruct seeds them with 0); invalid ones stay absent so M1 reports None.
             ms_json = {str(mid): cnt for mid, cnt in cell.milestones.items()}
-            passed_json = {str(aid): cnt for aid, cnt in cell.passed.items()}
+            passed_json = {str(aid): cnt for aid, cnt in cell.passed.items()} if with_scores else {}
             row = MkaGoalSnapshot(
                 org_id=org_id,
                 program_id=program.id,
@@ -78,9 +82,10 @@ async def write_snapshots(
                 progress_sum=cell.progress_sum,
                 lesson_count=cell.lesson_count,
                 milestones=ms_json,
-                scored_count=cell.scored_count,
-                score_sum=cell.score_sum,
+                scored_count=cell.scored_count if with_scores else 0,
+                score_sum=cell.score_sum if with_scores else 0.0,
                 passed=passed_json,
+                scores_recorded=with_scores,
                 created_at=_now(),
             )
             if not dry_run:
@@ -195,12 +200,13 @@ async def cells_at(
     for r in rows:
         snapshot_ms_ids.update(int(k) for k in (r.milestones or {}))
 
+    score_src = "snapshot" if all(r.scores_recorded is not False for r in rows) else "not_recorded"
     sources: dict[str, str] = {
         "m2": "snapshot",
         "m3": "snapshot",
         "m4": "snapshot",
-        "m5": "snapshot",
-        "m5p": "snapshot",
+        "m5": score_src,
+        "m5p": score_src,
     }
     for mid in milestone_ids:
         key = f"m1:{mid}"

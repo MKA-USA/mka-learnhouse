@@ -25,6 +25,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     func,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
@@ -151,4 +152,6 @@ class MkaGoalSnapshot(SQLModel, table=True):
     scored_count: int = _int0("scored_count")
     score_sum: float = Field(default=0.0, sa_column=Column("score_sum", Float, nullable=False, server_default="0"))
     passed: dict = Field(default_factory=dict, sa_column=Column("passed", _JSON, nullable=False))  # {assignment_id: n}
+    # False for a backfilled day: scores are current-only, so a backfill stores none and reads as "not recorded"
+    scores_recorded: bool = Field(default=True, sa_column=Column("scores_recorded", Boolean, nullable=False, server_default=true()))
     created_at: str = Field(sa_column=Column(String, nullable=False))

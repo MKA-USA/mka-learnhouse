@@ -270,3 +270,19 @@ async def test_cells_at_own_scope_follows_can_read(db, org):
     assert can_read(own, program) is False
     result = await cells_at(db, own, program, day, [], [])
     assert result is not None and result[0] == []
+
+
+# --- final review fixes (I5: scores_recorded) ----------------------------------------------------------------------
+
+
+async def test_snapshot_without_scores_reads_as_not_recorded(db, org):
+    program, _day = await _snapshotted(db, org)
+    day = date(2027, 1, 30)
+    await write_snapshots(db, org.id, day, dry_run=False, with_scores=False)
+    rows = (await db.execute(select(MkaGoalSnapshot).where(MkaGoalSnapshot.snapshot_date == "2027-01-30"))).scalars().all()
+    assert rows and all(r.scores_recorded is False and r.scored_count == 0 and r.score_sum == 0 and r.passed == {} for r in rows)
+    cells, sources = await cells_at(db, ALL(org), program, day, [], [])
+    assert sources["m5"] == "not_recorded" and sources["m5p"] == "not_recorded" and sources["m2"] == "snapshot"
+    # a normal snapshot (default) still reads as recorded
+    _cells, normal = await cells_at(db, ALL(org), program, date(2027, 1, 31), [], [])
+    assert normal["m5"] == "snapshot" and normal["m5p"] == "snapshot"

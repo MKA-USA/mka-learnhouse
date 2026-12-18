@@ -79,10 +79,10 @@ async def test_one_failing_org_does_not_stop_the_others(client, db, org, monkeyp
 
     real = router_mod.write_snapshots
 
-    async def flaky(session, org_id, day, *, dry_run):
+    async def flaky(session, org_id, day, *, dry_run, with_scores=True):
         if org_id == bad_org:
             raise RuntimeError("boom")
-        return await real(session, org_id, day, dry_run=dry_run)
+        return await real(session, org_id, day, dry_run=dry_run, with_scores=with_scores)
 
     monkeypatch.setattr(router_mod, "write_snapshots", flaky)
     r = await client.post(RUN + "?dry_run=false", headers={"X-MKA-Cron-Secret": SECRET})
@@ -91,3 +91,34 @@ async def test_one_failing_org_does_not_stop_the_others(client, db, org, monkeyp
     assert body["errors"] == 1 and body["orgs"] == 2 and body["rows"] >= 1
     rows = (await db.execute(select(MkaGoalSnapshot))).scalars().all()
     assert rows and all(row.org_id == org.id for row in rows)
+
+
+# --- final review fixes (I5: ?day=) --------------------------------------------------------------------------------
+
+
+def _iso(days_ago: int) -> str:
+    return (datetime.now(UTC).date() - timedelta(days=days_ago)).isoformat()
+
+
+async def test_explicit_yesterday_stores_scores(client, db, org):
+    await _seed_org_with_member(db, org)
+    r = await client.post(f"{RUN}?dry_run=false&day={_iso(1)}", headers={"X-MKA-Cron-Secret": SECRET})
+    assert r.status_code == 200
+    rows = (await db.execute(select(MkaGoalSnapshot))).scalars().all()
+    assert rows and {x.snapshot_date for x in rows} == {_iso(1)} and all(x.scores_recorded for x in rows)
+
+
+async def test_earlier_day_is_a_backfill_without_scores(client, db, org):
+    await _seed_org_with_member(db, org)
+    r = await client.post(f"{RUN}?dry_run=false&day={_iso(3)}", headers={"X-MKA-Cron-Secret": SECRET})
+    assert r.status_code == 200
+    rows = (await db.execute(select(MkaGoalSnapshot))).scalars().all()
+    assert rows and {x.snapshot_date for x in rows} == {_iso(3)}
+    assert all(not x.scores_recorded and x.scored_count == 0 and x.score_sum == 0 and x.passed == {} for x in rows)
+
+
+@pytest.mark.parametrize("days_ago", [0, -1])
+async def test_today_or_future_day_is_422(client, db, org, days_ago):
+    r = await client.post(f"{RUN}?dry_run=false&day={_iso(days_ago)}", headers={"X-MKA-Cron-Secret": SECRET})
+    assert r.status_code == 422
+    assert (await client.post(f"{RUN}?day=not-a-date", headers={"X-MKA-Cron-Secret": SECRET})).status_code == 422

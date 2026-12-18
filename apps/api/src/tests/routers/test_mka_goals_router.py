@@ -528,3 +528,15 @@ async def test_program_detail_carries_course_ids_and_lessons(db, org, admin_user
     assert body["course_ids"] == [1] and body["lessons_total"] == 4
     assert [(x["activity_id"], x["course_id"], x["index"]) for x in body["lessons"]] == [(101, 1, 0), (102, 1, 1), (103, 1, 2), (104, 1, 3)]
     assert set(body["lessons"][0]) == {"activity_id", "name", "chapter_name", "course_id", "index"}
+
+
+# --- final review fixes --------------------------------------------------------------------------------------------
+
+
+async def test_backfilled_snapshot_reports_scores_as_not_recorded(db, org, admin_user):
+    _ids, program = await world(db, org)
+    await write_snapshots(db, org.id, date(2027, 1, 31), dry_run=False, with_scores=False)
+    r = await call(db, admin_user.id, "get", report(org, program, "&as_of=2027-01-31"), {admin_user.id: ALL(org)})
+    body = r.json()
+    assert body["sources"]["m2"] == "snapshot" and body["sources"]["m5"] == "not_recorded"
+    assert body["national"]["m5"] is None
