@@ -23,6 +23,7 @@ from src.services.mka import attributes as svc
 BASE = "/api/v1/mka/attributes/office-accounts"
 RESET = "src.routers.mka_attributes.send_reset_password_code"
 REVOKE = "src.routers.mka_attributes.revoke_user_sessions_before"
+CLEAR = "src.routers.mka_attributes.clear_reset_codes"
 OLD_HASH = "old-holder-password-hash"
 
 OFFICE_ID, PERSONAL_ID, MAINTAINER_ID, OTHER_ORG_OFFICE_ID = 10, 14, 20, 30
@@ -65,9 +66,11 @@ def _client(db, user):
 async def handover(db, caller, user_id, org, **kw):
     reset = kw.pop("reset", AsyncMock(return_value="ok"))
     revoke = kw.pop("revoke", MagicMock(return_value=True))
+    clear = kw.pop("clear", MagicMock(return_value=True))
     async with _client(db, caller) as c:
-        with patch(RESET, reset), patch(REVOKE, revoke):
+        with patch(RESET, reset), patch(REVOKE, revoke), patch(CLEAR, clear):
             r = await c.post(f"{BASE}/{user_id}/handover", params={"org_slug": org.slug})
+    handover.clear = clear
     return r, reset, revoke
 
 
@@ -79,7 +82,7 @@ async def test_admin_hands_over_an_office_account(db, org, world, admin_user):
     r, reset, revoke = await handover(db, admin_user, OFFICE_ID, org)
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "private, no-store"
-    assert r.json() == {"status": "handed_over", "sessions_revoked": True, "reset_email": "sent"}
+    assert r.json() == {"status": "handed_over", "sessions_revoked": True, "reset_codes_cleared": True, "reset_email": "sent"}
     office = await stored(db, OFFICE_ID)
     assert office.password != OLD_HASH and office.password.startswith("$argon2")  # random, unknown to anyone
     assert office.password_changed_at is not None  # every earlier session and refresh token dies on this stamp
@@ -168,3 +171,139 @@ async def test_google_only_mailbox_skips_the_reset_email(db, org, world, admin_u
     assert r.json()["reset_email"] == "skipped_google_only"  # password sign-in is blocked for this domain anyway
     reset.assert_not_awaited()
     assert (await stored(db, OFFICE_ID)).password != OLD_HASH
+
+
+# --- round 2: who may be handed over ---------------------------------------------------------------------------------
+
+
+async def refused_audits(db):
+    rows = (await db.execute(select(MkaUserAttributesAudit).where(MkaUserAttributesAudit.action == "office_handover_refused"))).scalars().all()
+    return [(r.user_id, r.actor_user_id, r.reason) for r in rows]
+
+
+async def test_an_admin_overridden_effective_flag_does_not_make_an_office_account(db, org, world, admin_user):
+    """Only the identity parser's view of the EMAIL decides: an override on a personal account must not unlock it."""
+    from src.db.mka_user_attributes import MkaUserAttributes
+
+    row = (await db.execute(select(MkaUserAttributes).where(MkaUserAttributes.user_id == PERSONAL_ID))).scalars().first()
+    assert row is not None
+    row.eff_is_officeholder = True
+    db.add(row)
+    await db.commit()
+    r, reset, revoke = await handover(db, admin_user, PERSONAL_ID, org)
+    assert r.status_code == 409
+    reset.assert_not_awaited()
+    assert (await stored(db, PERSONAL_ID)).password == OLD_HASH
+
+
+async def test_an_office_email_with_a_cleared_effective_flag_is_still_an_office_account(db, org, world, admin_user):
+    """The converse: the parser says role mailbox, an override says no: the parser wins (the handover is a safety
+    action, an override must not make a mailbox un-handoverable)."""
+    from src.db.mka_user_attributes import MkaUserAttributes
+
+    row = (await db.execute(select(MkaUserAttributes).where(MkaUserAttributes.user_id == OFFICE_ID))).scalars().first()
+    row.eff_is_officeholder = False
+    db.add(row)
+    await db.commit()
+    r, _reset, _revoke = await handover(db, admin_user, OFFICE_ID, org)
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize("role_id", [1, 2])  # admin, maintainer
+async def test_an_account_holding_admin_or_maintainer_anywhere_is_refused_and_audited(db, org, other_org, world, admin_user, role_id):
+    now = str(datetime.now())
+    db.add(UserOrganization(user_id=OFFICE_ID, org_id=other_org.id, role_id=role_id, creation_date=now, update_date=now))
+    await db.commit()
+    r, reset, revoke = await handover(db, admin_user, OFFICE_ID, org)
+    assert r.status_code == 403
+    reset.assert_not_awaited()
+    revoke.assert_not_called()
+    assert (await stored(db, OFFICE_ID)).password == OLD_HASH
+    assert len(await refused_audits(db)) == 1 and (await refused_audits(db))[0][:2] == (OFFICE_ID, admin_user.id)
+
+
+async def test_an_admin_role_in_this_org_is_refused(db, org, world, admin_user):
+    row = (await db.execute(select(UserOrganization).where(UserOrganization.user_id == OFFICE_ID, UserOrganization.org_id == org.id))).scalars().one()
+    row.role_id = 1
+    db.add(row)
+    await db.commit()
+    r, _reset, _revoke = await handover(db, admin_user, OFFICE_ID, org)
+    assert r.status_code == 403
+    assert (await stored(db, OFFICE_ID)).password == OLD_HASH
+
+
+async def test_backoffice_staff_is_refused(db, org, world, admin_user):
+    user = await stored(db, OFFICE_ID)
+    user.is_backoffice_staff = True
+    db.add(user)
+    await db.commit()
+    r, reset, _revoke = await handover(db, admin_user, OFFICE_ID, org)
+    assert r.status_code == 403
+    reset.assert_not_awaited()
+    assert (await stored(db, OFFICE_ID)).password == OLD_HASH
+    assert len(await refused_audits(db)) == 1
+
+
+async def test_the_caller_cannot_hand_over_their_own_account(db, org, world, admin_user):
+    r, reset, revoke = await handover(db, admin_user, admin_user.id, org)
+    assert r.status_code == 403
+    reset.assert_not_awaited()
+    revoke.assert_not_called()
+    assert [(u, a) for u, a, _ in await refused_audits(db)] == [(admin_user.id, admin_user.id)]
+
+
+# --- round 2: outstanding reset codes -------------------------------------------------------------------------------
+
+
+async def test_outstanding_reset_codes_are_deleted_before_the_new_one_goes_out(db, org, world, admin_user):
+    order = MagicMock()
+    clear = MagicMock(return_value=True)
+    reset = AsyncMock(return_value="ok")
+    order.attach_mock(clear, "clear")
+    order.attach_mock(reset, "reset")
+    r, _reset, _revoke = await handover(db, admin_user, OFFICE_ID, org, clear=clear, reset=reset)
+    assert r.json()["reset_codes_cleared"] is True
+    clear.assert_called_once_with("user_10")  # the account's user_uuid: org-scoped and platform-scoped codes alike
+    assert [c[0] for c in order.mock_calls] == ["clear", "reset"]  # a code the old holder asked for dies first
+
+
+async def test_a_redis_failure_clearing_codes_is_a_partial_handover_and_says_so(db, org, world, admin_user):
+    r, reset, _revoke = await handover(db, admin_user, OFFICE_ID, org, clear=MagicMock(return_value=False))
+    assert r.status_code == 200
+    assert r.json()["reset_codes_cleared"] is False and r.json()["sessions_revoked"] is True
+    assert (await stored(db, OFFICE_ID)).password != OLD_HASH  # the lock-out itself still happened
+
+
+def test_clear_reset_codes_removes_org_and_platform_keys_of_that_user_only():
+    from src.services.mka.office_handover import clear_reset_codes
+
+    class FakeRedis:
+        def __init__(self):
+            self.keys = {
+                "pwd_reset:user:user_10:org:org_x:code:AAAA1111": 1,
+                "pwd_reset:user:user_10:platform:code:BBBB2222": 1,
+                "pwd_reset:user:user_11:org:org_x:code:CCCC3333": 1,
+                "pwd_reset_ip:1.2.3.4": 1,
+            }
+
+        def scan_iter(self, match, count=100):
+            prefix = match.rstrip("*")
+            return [k for k in list(self.keys) if k.startswith(prefix)]
+
+        def delete(self, *keys):
+            for k in keys:
+                self.keys.pop(k, None)
+
+    fake = FakeRedis()
+    assert clear_reset_codes("user_10", redis_client=fake) is True
+    assert sorted(fake.keys) == ["pwd_reset:user:user_11:org:org_x:code:CCCC3333", "pwd_reset_ip:1.2.3.4"]
+
+
+def test_clear_reset_codes_reports_a_redis_error_instead_of_hiding_it():
+    from src.services.mka.office_handover import clear_reset_codes
+
+    class Broken:
+        def scan_iter(self, match, count=100):
+            raise ConnectionError("redis down")
+
+    assert clear_reset_codes("user_10", redis_client=Broken()) is False

@@ -43,12 +43,13 @@ from src.routers.mka_profile import _uid
 from src.security.auth import get_authenticated_user, revoke_user_sessions_before
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS, is_admin
-from src.security.backoffice import is_user_backoffice_staff
+from src.security.backoffice import is_backoffice_staff_account, is_user_backoffice_staff
 from src.services.admin.admin import _require_api_token, _resolve_org_slug
 from src.security.security import security_hash_password
 from src.services.auth.mka_google_only import is_google_only_email
 from src.services.mka import attributes as svc
-from src.services.mka.member_office import is_office_account
+from src.services.mka.member_office import is_office_mailbox
+from src.services.mka.office_handover import clear_reset_codes
 from src.services.users.password_reset import send_reset_password_code
 from src.services.users.users import _session_epoch_now
 from src.services.mka import audience as audience_svc
@@ -585,6 +586,19 @@ async def api_recompute(
 # admin: office-account handover (security review M6)
 # ---------------------------------------------------------------------------
 
+async def _handover_refusal(db: AsyncSession, admin: _Admin, target_id: int) -> Optional[str]:
+    """Why this account must never be handed over (the reset would be a takeover tool), or None. The caller, any
+    account holding an admin or maintainer role in ANY org, and backoffice staff / superadmins are out."""
+    if admin.actor_user_id is not None and target_id == admin.actor_user_id:
+        return "refused: the caller's own account"
+    roles = (await db.execute(select(UserOrganization.role_id).where(UserOrganization.user_id == target_id))).scalars().all()
+    if any(role in ADMIN_OR_MAINTAINER_ROLE_IDS for role in roles):
+        return "refused: holds an admin or maintainer role"
+    if await is_backoffice_staff_account(target_id, db):
+        return "refused: backoffice staff"
+    return None
+
+
 @router.post("/office-accounts/{user_id}/handover")
 async def api_office_handover(
     user_id: int,
@@ -600,7 +614,9 @@ async def api_office_handover(
     1. the password becomes a fresh random value nobody knows, and ``password_changed_at`` is stamped: every earlier
        access token AND refresh token of the old holder is rejected from now on (upstream ``get_current_user`` and the
        refresh route both compare ``iat`` with that stamp), so this needs no upstream change;
-    2. extra belt: the Redis "revoked before" cutoff (``revoke_user_sessions_before``), best effort;
+    2. extra belt: the Redis "revoked before" cutoff (``revoke_user_sessions_before``), best effort, and every
+       outstanding reset code of the account is deleted (``clear_reset_codes``); a Redis failure in either is a
+       PARTIAL handover and is reported (``sessions_revoked`` / ``reset_codes_cleared`` false);
     3. the standard password-reset email goes to the office mailbox, so whoever now controls that inbox sets the
        password. A Google-only domain (``MKA_GOOGLE_ONLY_DOMAINS``) has no password path: no email, Google decides.
 
@@ -611,7 +627,13 @@ async def api_office_handover(
         raise HTTPException(status_code=403, detail="A user session is required")
     admin = await _resolve_admin(current_user, org_id, org_slug, db_session)
     user = await _target_user(admin, user_id, db_session)
-    if not await is_office_account(db_session, user.id):  # type: ignore[arg-type]
+    refusal = await _handover_refusal(db_session, admin, int(user.id))  # type: ignore[arg-type]
+    if refusal is not None:
+        svc.add_handover_refused_audit(db_session, int(user.id), admin.actor_user_id, refusal)  # type: ignore[arg-type]
+        await db_session.commit()
+        raise HTTPException(status_code=403, detail="This account cannot be handed over")
+    # the PARSER's view of the email decides, never the admin-overridable effective flag
+    if not await is_office_mailbox(db_session, user.id):  # type: ignore[arg-type]
         raise HTTPException(status_code=409, detail="Not an office account")
     if await svc.is_shared_with_other_orgs(db_session, user.id, admin.org_id):  # type: ignore[arg-type]
         raise HTTPException(status_code=409, detail="This account belongs to other organizations too")
@@ -623,6 +645,8 @@ async def api_office_handover(
     svc.add_handover_audit(db_session, uid, admin.actor_user_id, "office account handed over: password reset, sessions revoked")
     await db_session.commit()
     sessions_revoked = bool(revoke_user_sessions_before(uid))
+    # every code the old holder (or anyone) asked for before now dies BEFORE the new one is issued
+    codes_cleared = bool(clear_reset_codes(user.user_uuid))
 
     if is_google_only_email(email):
         reset_email = "skipped_google_only"
@@ -632,4 +656,7 @@ async def api_office_handover(
             reset_email = "sent"
         except Exception:  # noqa: BLE001 - the lock-out already happened; say the email did not go so the admin can retry
             reset_email = "failed"
-    return {"status": "handed_over", "sessions_revoked": sessions_revoked, "reset_email": reset_email}
+    return {
+        "status": "handed_over", "sessions_revoked": sessions_revoked, "reset_codes_cleared": codes_cleared,
+        "reset_email": reset_email,
+    }
