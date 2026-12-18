@@ -10,11 +10,7 @@ export type GoalGroup = 'national' | 'region' | 'majlis'
 export type SourceKind = 'snapshot' | 'reconstructed' | 'not_recorded'
 export type TargetMetric = 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M5p'
 export type TargetState =
-  | 'on_track'
-  | 'behind'
-  | 'pace_ahead'
-  | 'pace_behind'
-  | 'no_data'
+  'on_track' | 'behind' | 'pace_ahead' | 'pace_behind' | 'no_data'
 
 export type GoalProgram = {
   program_uuid: string
@@ -96,6 +92,8 @@ export type DepartmentProgram = {
   last_quarter: number | null
   /** That quarter's targets judged from the snapshot at its end date (closed verdicts; no_data without one). */
   last_quarter_targets: TargetStatus[]
+  /** The program's courses in program order. */
+  courses: { course_uuid: string; name: string }[]
 }
 export type GoalDepartment = {
   department: string
@@ -103,6 +101,8 @@ export type GoalDepartment = {
   department_name: string
   /** Whether the viewer may create programs here (`goals_programs.can_write`). */
   can_write: boolean
+  /** Whether the viewer may set member-wide courses (the same check as saving them under Compliance, Members). */
+  can_manage_member_courses: boolean
   programs: DepartmentProgram[]
 }
 
@@ -124,6 +124,8 @@ export type ProgramDetail = GoalProgram & {
   milestones: (GoalMilestone & { valid: boolean; anchor_name: string | null })[]
   assessments: GoalAssessment[]
   can_write: boolean
+  /** Same flag as on the department section. */
+  can_manage_member_courses: boolean
 }
 
 export type ProgramReport = {

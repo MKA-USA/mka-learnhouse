@@ -5,6 +5,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import {
   buildChartData,
+  ceilingWarning,
+  ceilingWarningShort,
+  columnLabel,
+  fmtMetricValue,
+  setupChecklist,
+  signedUpShare,
+  summaryValue,
+  targetsContextLine,
+  quarterClosed,
   buildRegionTree,
   cellKey,
   cellsToTargets,
@@ -21,6 +30,7 @@ import {
   todayLocal,
 } from '../components/mka/goals/logic.ts'
 import { TooltipProvider } from '../components/ui/tooltip.tsx'
+import { TargetsGrid } from '../components/mka/goals/TargetsGrid.tsx'
 import { ProgramCard } from '../components/mka/goals/ProgramCard.tsx'
 import { RegionTable } from '../components/mka/goals/RegionTable.tsx'
 
@@ -171,6 +181,7 @@ describe('goals components render', () => {
     current_targets: [],
     last_quarter: null,
     last_quarter_targets: [],
+    courses: [],
   }
   test('card with no snapshot never shows zeros, no objective is muted text', () => {
     const html = renderToStaticMarkup(
@@ -327,5 +338,174 @@ describe('goals components render', () => {
     )
     expect(collapsed).not.toContain('Boston')
     expect(collapsed).not.toContain('Gap to target')
+  })
+})
+
+describe('targets context', () => {
+  test('column headers say what is counted', () => {
+    expect(columnLabel('M2')).toBe('Completed the program')
+    expect(columnLabel('M3')).toBe('Lessons completed (total)')
+    expect(columnLabel('M4')).toBe('Average progress')
+    expect(columnLabel('M1', 'Part 1')).toBe('Reached: Part 1')
+    expect(columnLabel('M5')).toBe('Average score')
+    expect(columnLabel('M5p', 'Quiz')).toBe('Passed: Quiz')
+  })
+  test('figures format like the report and fall back to an en dash', () => {
+    expect(fmtMetricValue('M2', 12.34)).toBe('12.3%')
+    expect(fmtMetricValue('M3', 1234)).toBe('1,234')
+    expect(fmtMetricValue('M4', null)).toBe('–')
+    const s = {
+      m1: { 7: 40 },
+      m5p: { 3: null },
+      m2: 5,
+      m3: 9,
+      m4: null,
+      m5: 70,
+    }
+    expect(summaryValue(s, 'M1', 7)).toBe(40)
+    expect(summaryValue(s, 'M5p', 3)).toBeNull()
+    expect(summaryValue(s, 'M3', null)).toBe(9)
+    expect(summaryValue(null, 'M2', null)).toBeNull()
+  })
+  test('context line uses the report numbers', () => {
+    expect(signedUpShare(25, 40)).toBe(62.5)
+    expect(signedUpShare(0, 0)).toBeNull()
+    expect(targetsContextLine(25, 40)).toBe(
+      'Percentages count all 40 members in your area, signed up or not. 25 (62.5%) are signed up so far.'
+    )
+    expect(targetsContextLine(0, 0)).toBeNull()
+    expect(targetsContextLine(25, 40, true)).toContain(
+      'Average score is the exception: it counts only members with a score.'
+    )
+  })
+  test('a quarter result shows only after its end date has passed (UTC)', () => {
+    expect(quarterClosed('2027-01-31', '2027-01-31')).toBe(false)
+    expect(quarterClosed('2027-01-31', '2027-02-01')).toBe(true)
+  })
+  test('ceiling warning only for roster-based metrics above the signed-up share', () => {
+    const msg =
+      'Above the 62.5% who are signed up today. Reaching it needs more members to sign up.'
+    for (const m of ['M1', 'M2', 'M4', 'M5p'])
+      expect(ceilingWarning(m, '70', 25, 40)).toBe(msg)
+    expect(ceilingWarning('M2', '62.5', 25, 40)).toBeNull()
+    expect(ceilingWarning('M2', '', 25, 40)).toBeNull()
+    expect(ceilingWarning('M2', '70', 0, 0)).toBeNull()
+    // average score divides by scored members, lessons completed is a count
+    expect(ceilingWarning('M5', '99', 25, 40)).toBeNull()
+    expect(ceilingWarning('M3', '999', 25, 40)).toBeNull()
+    expect(ceilingWarningShort(25, 40)).toBe('Above the 62.5% signed up')
+  })
+})
+
+describe('setup checklist', () => {
+  const base = {
+    objective: 'Teach it',
+    courseCount: 1,
+    milestoneCount: 0,
+    targets: [],
+    term: '2026-27',
+    today: '2027-02-10',
+  }
+  test('names the current quarter and counts only required steps', () => {
+    const r = setupChecklist(base)
+    expect(r.steps.map((s) => [s.key, s.done])).toEqual([
+      ['objective', true],
+      ['courses', true],
+      ['milestones', false],
+      ['targets', false],
+    ])
+    expect(r.steps[3].label).toBe('Set targets for Q2 (Feb–Apr)')
+    expect(r.steps[2].label).toBe('Add milestones (optional)')
+    expect([r.requiredDone, r.requiredTotal, r.complete]).toEqual([2, 3, false])
+  })
+  test('a target in another quarter does not finish the current-quarter step', () => {
+    expect(
+      setupChecklist({ ...base, targets: [{ quarter: 1 }] }).complete
+    ).toBe(false)
+    const done = setupChecklist({ ...base, targets: [{ quarter: 2 }] })
+    expect(done.complete).toBe(true)
+    expect(done.requiredDone).toBe(3)
+  })
+  test('another term asks for any target', () => {
+    const r = setupChecklist({
+      ...base,
+      term: '2025-26',
+      targets: [{ quarter: 4 }],
+    })
+    expect(r.steps[3].label).toBe('Set targets')
+    expect(r.steps[3].done).toBe(true)
+  })
+  test('blank objective and no courses are not done', () => {
+    const r = setupChecklist({ ...base, objective: '  ', courseCount: 0 })
+    expect(r.steps.slice(0, 2).map((s) => s.done)).toEqual([false, false])
+    expect(setupChecklist({ ...base, objective: null }).steps[0].done).toBe(
+      false
+    )
+  })
+})
+
+describe('targets grid context render', () => {
+  const sum = (o) => ({
+    roster: 40,
+    claimed: 25,
+    m1: {},
+    m5p: {},
+    m2: 10,
+    m3: 7,
+    m4: 20,
+    m5: null,
+    ...o,
+  })
+  const props = {
+    targets: [
+      {
+        quarter: 2,
+        metric: 'M2',
+        milestone_id: null,
+        assignment_id: null,
+        value: 80,
+      },
+    ],
+    milestones: [],
+    assessments: [],
+    onSave: async () => {},
+  }
+  test('shows context, Now, Result and the sign-up warning (no outside TooltipProvider, as on the settings page)', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(TargetsGrid, {
+        ...props,
+        figures: {
+          national: sum({}),
+          points: [
+            {
+              label: 'Q1',
+              as_of: '2026-01-31',
+              sources: {},
+              national: sum({ m2: 5 }),
+              by_region: [],
+            },
+          ],
+          failed: false,
+        },
+      })
+    )
+    expect(html).toContain('25 (62.5%) are signed up so far.')
+    expect(html).toContain('Now:')
+    expect(html).toContain('Result: 5.0%')
+    expect(html).toContain('Above the 62.5% who are signed up today.')
+    expect(html).toContain('Above the 62.5% signed up')
+    expect(html).not.toContain('couldn&#x27;t load')
+  })
+  test('without figures the grid still renders; failed figures show one muted line', () => {
+    const plain = renderToStaticMarkup(React.createElement(TargetsGrid, props))
+    expect(plain).toContain('Save targets')
+    expect(plain).not.toContain('Now:')
+    const failed = renderToStaticMarkup(
+      React.createElement(TargetsGrid, {
+        ...props,
+        figures: { national: null, points: [], failed: true },
+      })
+    )
+    expect(failed).toContain('Current figures couldn&#x27;t load.')
   })
 })

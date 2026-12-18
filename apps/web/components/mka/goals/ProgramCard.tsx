@@ -64,6 +64,15 @@ export function ProgramCard({
             {program.name}
           </Link>
         </h3>
+        {program.courses.length > 0 ? (
+          <p
+            className="mt-1 truncate text-sm text-gray-500"
+            title={program.courses.map((c) => c.name).join(', ')}
+          >
+            {program.courses.length === 1 ? 'Course' : 'Courses'}:{' '}
+            {program.courses.map((c) => c.name).join(', ')}
+          </p>
+        ) : null}
         {program.objective ? (
           <p className="mt-1 line-clamp-2 text-sm text-gray-600">
             {program.objective}

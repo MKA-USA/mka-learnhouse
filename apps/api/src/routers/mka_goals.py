@@ -29,7 +29,8 @@ from src.core.events.database import get_db_session
 from src.db import mka_goals as _mka_goals  # noqa: F401  (registers the goal tables with SQLModel metadata at startup)
 from src.db.courses.assignments import Assignment
 from src.db.courses.courses import Course
-from src.db.mka_goals import MkaGoalMilestone, MkaGoalProgram, MkaGoalTarget
+from src.db.mka_goals import MkaGoalMilestone, MkaGoalProgram, MkaGoalProgramCourse, MkaGoalTarget
+from src.routers.mka_attributes import _resolve_admin
 from src.security.auth import get_authenticated_user
 from src.services.mka import goals_programs as programs
 from src.services.mka import goals_targets as targets
@@ -109,6 +110,15 @@ async def _scope(request: Request, current_user, org_slug: str, db: AsyncSession
     scope = await resolve_scope(request, current_user, None, org_slug, db)
     require_national_roster(scope)  # org maintainers / custom update roles are outside the national tier (M5)
     return scope
+
+
+async def _can_manage_member_courses(current_user, org_slug: str, db: AsyncSession) -> bool:
+    """Read-only mirror of the guard on ``PUT /mka/members/courses``: the same ``_resolve_admin`` call, refusal read as False."""
+    try:
+        await _resolve_admin(current_user, None, org_slug, db)
+    except HTTPException:
+        return False
+    return True
 
 
 async def _program(db: AsyncSession, scope: Scope, program_uuid: str) -> MkaGoalProgram:
@@ -283,6 +293,19 @@ async def api_departments(
     for t in target_rows_all:
         target_rows.setdefault(t.program_id, []).append(t)
 
+    program_courses: dict[int, list[dict]] = {}
+    if plist:
+        for pid, uuid, name in (
+            await db_session.execute(
+                select(MkaGoalProgramCourse.program_id, Course.course_uuid, Course.name)
+                .join(Course, Course.id == MkaGoalProgramCourse.course_id)  # type: ignore[arg-type]
+                .where(MkaGoalProgramCourse.program_id.in_([p.id for p in plist]))  # type: ignore[attr-defined]
+                .order_by(MkaGoalProgramCourse.program_id, MkaGoalProgramCourse.position, MkaGoalProgramCourse.id)  # type: ignore[arg-type]
+            )
+        ).all():
+            program_courses.setdefault(pid, []).append({"course_uuid": uuid, "name": name})
+    can_manage = await _can_manage_member_courses(current_user, org_slug, db_session)
+
     by_dept: dict[str, list[dict]] = {}
     for p in plist:
         rows = target_rows.get(p.id, [])  # type: ignore[arg-type]
@@ -292,6 +315,7 @@ async def api_departments(
             "program_uuid": p.program_uuid, "name": p.name, "term": p.term, "objective": p.objective,
             "headline": None, "first_snapshot_pending": True, "current_targets": [],
             "last_quarter": last_q, "last_quarter_targets": [],
+            "courses": program_courses.get(p.id, []),  # type: ignore[arg-type]
         }
         snap = latest.get(p.id)  # type: ignore[arg-type]
         if snap is not None:
@@ -329,7 +353,10 @@ async def api_departments(
         if not any(programs.same_department(d, slug) for d in by_dept):
             by_dept[slug] = []
     return [
-        {"department": d, "department_name": dept_name(d), "can_write": programs.can_write(scope, d), "programs": items}
+        {
+            "department": d, "department_name": dept_name(d), "can_write": programs.can_write(scope, d),
+            "can_manage_member_courses": can_manage, "programs": items,
+        }
         for d, items in sorted(by_dept.items(), key=lambda kv: dept_name(kv[0]).lower())
     ]
 
@@ -420,6 +447,7 @@ async def api_get_program(
         "milestones": [_milestone_dict(m, ctx.valid[m.id], names.get(m.anchor_activity_id)) for m in ctx.milestones],  # type: ignore[index]
         "assessments": ctx.assessments,
         "can_write": programs.can_write(scope, program.department),
+        "can_manage_member_courses": await _can_manage_member_courses(current_user, org_slug, db_session),
     }
 
 

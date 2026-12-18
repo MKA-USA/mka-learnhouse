@@ -7,7 +7,13 @@ import type {
   TargetStatus,
   GoalTarget,
 } from '@services/mka/goals'
-import { fmtCount, fmtPct, statusLabel } from './format'
+import {
+  fmtCount,
+  fmtPct,
+  quarterMonths,
+  quarterOfDate,
+  statusLabel,
+} from './format'
 
 /** Local calendar date as YYYY-MM-DD (the as-of picker's `max`, and quarterOptions' `today`). */
 export function todayLocal(d: Date = new Date()): string {
@@ -71,14 +77,7 @@ export function buildRegionTree(
 }
 
 export type SortKey =
-  | 'name'
-  | 'roster'
-  | 'not_claimed'
-  | 'm1'
-  | 'm2'
-  | 'm4'
-  | 'm5'
-  | 'gap'
+  'name' | 'roster' | 'not_claimed' | 'm1' | 'm2' | 'm4' | 'm5' | 'gap'
 export type SortDir = 'asc' | 'desc'
 
 export function rowName(s: GoalSummary): string {
@@ -284,3 +283,190 @@ export function termChoices(today: string): string[] {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 export const sameDepartment = (a: string, b: string) => norm(a) === norm(b)
+
+// ---- targets with context ----------------------------------------------------------------------
+
+/** Column header of one targets column: says what is counted. */
+export function columnLabel(metric: TargetMetric, name?: string): string {
+  switch (metric) {
+    case 'M1':
+      return `Reached: ${name ?? ''}`
+    case 'M2':
+      return 'Completed the program'
+    case 'M3':
+      return 'Lessons completed (total)'
+    case 'M4':
+      return 'Average progress'
+    case 'M5':
+      return 'Average score'
+    case 'M5p':
+      return `Passed: ${name ?? ''}`
+  }
+}
+
+/** Figure of one metric in a summary (m1 / m5p are keyed by milestone / assessment id); null when there is none. */
+export function summaryValue(
+  s: GoalSummary | null | undefined,
+  metric: TargetMetric,
+  id: number | null
+): number | null {
+  if (!s) return null
+  switch (metric) {
+    case 'M1':
+      return id == null ? null : (s.m1[String(id)] ?? null)
+    case 'M2':
+      return s.m2
+    case 'M3':
+      return s.m3
+    case 'M4':
+      return s.m4
+    case 'M5':
+      return s.m5
+    case 'M5p':
+      return id == null ? null : (s.m5p[String(id)] ?? null)
+  }
+}
+
+/** A figure formatted like the report: a count for lessons, a percentage otherwise, "–" when there is none. */
+export function fmtMetricValue(
+  metric: TargetMetric,
+  v: number | null | undefined
+): string {
+  if (v == null || Number.isNaN(v)) return '–'
+  return metric === 'M3' ? fmtCount(v) : fmtPct(v)
+}
+
+/**
+ * Metrics whose percentage divides by the whole roster (see summarize() in goals_metrics.py: completed, progress,
+ * milestone reached and assessment passed all use roster as the denominator). Average score divides by scored members
+ * only, and lessons completed is a count, so neither has a sign-up ceiling.
+ */
+export const ROSTER_BASED_METRICS: readonly TargetMetric[] = [
+  'M1',
+  'M2',
+  'M4',
+  'M5p',
+]
+
+/** Share of the roster that is signed up, as a percentage rounded to one decimal; null with an empty roster. */
+export function signedUpShare(claimed: number, roster: number): number | null {
+  if (roster <= 0) return null
+  return Math.round((claimed / roster) * 1000) / 10
+}
+
+/** Context line above the targets grid; null with an empty roster. */
+export function targetsContextLine(
+  claimed: number,
+  roster: number,
+  hasAverageScore = false
+): string | null {
+  const share = signedUpShare(claimed, roster)
+  if (share == null) return null
+  const base = `Percentages count all ${fmtCount(roster)} members in your area, signed up or not. ${fmtCount(claimed)} (${fmtPct(share)}) are signed up so far.`
+  return hasAverageScore
+    ? `${base} Average score is the exception: it counts only members with a score.`
+    : base
+}
+
+/** True once a quarter-end date (YYYY-MM-DD) is before today's UTC date, matching the server's closure rule. */
+export function quarterClosed(quarterEnd: string, todayUtc: string): boolean {
+  return quarterEnd < todayUtc
+}
+
+/** Non-blocking warning for a target above the signed-up share; null when fine, blank, or not roster-based. */
+export function ceilingWarning(
+  metric: TargetMetric,
+  raw: string,
+  claimed: number,
+  roster: number
+): string | null {
+  if (!ROSTER_BASED_METRICS.includes(metric)) return null
+  const share = signedUpShare(claimed, roster)
+  const text = raw.trim()
+  if (share == null || text === '') return null
+  const value = Number(text)
+  if (!Number.isFinite(value) || value <= share) return null
+  return `Above the ${fmtPct(share)} who are signed up today. Reaching it needs more members to sign up.`
+}
+
+/** Short inline form of the sign-up warning (the full sentence goes in a tooltip and the accessible description). */
+export function ceilingWarningShort(claimed: number, roster: number): string {
+  const share = signedUpShare(claimed, roster)
+  return share == null ? '' : `Above the ${fmtPct(share)} signed up`
+}
+
+// ---- setup checklist ---------------------------------------------------------------------------
+
+export type SetupStep = {
+  key: 'objective' | 'courses' | 'milestones' | 'targets'
+  label: string
+  /** DOM id of the settings card the step links to. */
+  anchor: string
+  done: boolean
+  required: boolean
+}
+
+export type SetupState = {
+  steps: SetupStep[]
+  requiredDone: number
+  requiredTotal: number
+  complete: boolean
+}
+
+/**
+ * The setup checklist of a program. `today` is a YYYY-MM-DD date (the API's UTC day). The targets step names the
+ * current quarter when the program is in the current term, and otherwise asks for any target.
+ */
+export function setupChecklist(input: {
+  objective: string | null
+  courseCount: number
+  milestoneCount: number
+  targets: { quarter: number }[]
+  term: string
+  today: string
+}): SetupState {
+  const current = input.term === termOf(input.today)
+  const q = quarterOfDate(input.today)
+  const steps: SetupStep[] = [
+    {
+      key: 'objective',
+      label: 'Write an objective',
+      anchor: 'details',
+      done: !!input.objective && input.objective.trim() !== '',
+      required: true,
+    },
+    {
+      key: 'courses',
+      label: 'Choose courses',
+      anchor: 'courses',
+      done: input.courseCount >= 1,
+      required: true,
+    },
+    {
+      key: 'milestones',
+      label: 'Add milestones (optional)',
+      anchor: 'milestones',
+      done: input.milestoneCount >= 1,
+      required: false,
+    },
+    {
+      key: 'targets',
+      label: current
+        ? `Set targets for Q${q} (${quarterMonths(q)})`
+        : 'Set targets',
+      anchor: 'targets',
+      done: current
+        ? input.targets.some((t) => t.quarter === q)
+        : input.targets.length > 0,
+      required: true,
+    },
+  ]
+  const required = steps.filter((s) => s.required)
+  const requiredDone = required.filter((s) => s.done).length
+  return {
+    steps,
+    requiredDone,
+    requiredTotal: required.length,
+    complete: requiredDone === required.length,
+  }
+}
