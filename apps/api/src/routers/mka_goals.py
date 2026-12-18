@@ -33,6 +33,7 @@ from src.db.mka_goals import MkaGoalMilestone, MkaGoalProgram, MkaGoalTarget
 from src.security.auth import get_authenticated_user
 from src.services.mka import goals_programs as programs
 from src.services.mka import goals_targets as targets
+from src.services.mka.compliance import dept_name
 from src.services.mka import member_view_audit as view_audit
 from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.goals_calendar import cutoff, parse_term, quarter_ends, quarter_of, term_bounds, term_of
@@ -276,7 +277,7 @@ async def api_departments(
             entry["first_snapshot_pending"] = False
             entry["current_targets"] = _target_status(p, rows, summary, today)
         by_dept.setdefault(p.department, []).append(entry)
-    return [{"department": d, "programs": items} for d, items in by_dept.items()]
+    return [{"department": d, "department_name": dept_name(d), "programs": items} for d, items in by_dept.items()]
 
 
 # --- program CRUD --------------------------------------------------------------------------------------------------

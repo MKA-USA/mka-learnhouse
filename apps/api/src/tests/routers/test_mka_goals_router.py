@@ -286,6 +286,7 @@ async def test_departments_never_creates_programs_and_flags_pending_snapshot(db,
     assert len((await db.execute(select(MkaGoalProgram))).scalars().all()) == before
     [dept] = r.json()
     assert dept["department"] == "Tarbiyyat" and len(dept["programs"]) == 1
+    assert isinstance(dept["department_name"], str) and dept["department_name"]
     p = dept["programs"][0]
     assert p["headline"] is None and p["first_snapshot_pending"] is True and p["program_uuid"] == program.program_uuid
 
