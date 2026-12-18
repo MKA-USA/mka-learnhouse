@@ -12,6 +12,7 @@ import {
 } from '@components/ui/select'
 import type { GoalDepartment } from '@services/mka/goals'
 import { useDepartments } from './hooks'
+import { fmtTerm, MEMBER_COURSES_HELP, quarterOfDate } from './format'
 import { termChoices, todayLocal } from './logic'
 import { NewProgramDialog } from './NewProgramDialog'
 import { ProgramCard } from './ProgramCard'
@@ -20,7 +21,10 @@ import { GoalsErrorState, GoalsFrame, PageLoading } from './states'
 const ALL = '__all__'
 
 export default function DepartmentHome({ orgslug }: { orgslug: string }) {
-  const terms = termChoices(todayLocal())
+  const today = todayLocal()
+  const terms = termChoices(today)
+  // The API decides quarters on the UTC date; use the same clock so the card names the API's quarter.
+  const currentQuarter = quarterOfDate(new Date().toISOString().slice(0, 10))
   // null = the server's current term; only the previous term is sent explicitly.
   const [term, setTerm] = useState<string | null>(null)
   const q = useDepartments(orgslug, term)
@@ -41,9 +45,7 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
         title="No programs yet"
         role="status"
       >
-        Programs group a department&apos;s member-wide courses so you can track
-        them by quarter. They appear here once an admin chooses member-wide
-        courses for a department.
+        {MEMBER_COURSES_HELP}
       </StateCard>
     )
   else
@@ -68,9 +70,10 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
             </div>
             {s.programs.length === 0 ? (
               <p className="rounded-xl bg-white p-5 text-sm text-gray-500 nice-shadow">
-                No programs yet. Programs group a department&apos;s member-wide
-                courses so you can track them by quarter.
-                {s.can_write ? ' Use New program to start one.' : ''}
+                No programs yet. {MEMBER_COURSES_HELP}
+                {s.can_write
+                  ? ' You can also use New program to start one.'
+                  : ''}
               </p>
             ) : (
               <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -79,6 +82,8 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
                     key={p.program_uuid}
                     program={p}
                     orgslug={orgslug}
+                    canWrite={s.can_write}
+                    currentQuarter={term === null ? currentQuarter : null}
                   />
                 ))}
               </ul>
@@ -100,13 +105,13 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
               value={term ?? terms[0]}
               onValueChange={(v) => setTerm(v === terms[0] ? null : v)}
             >
-              <SelectTrigger aria-label="Term" className="h-9 w-36 bg-white">
+              <SelectTrigger aria-label="Term" className="h-9 w-48 bg-white">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 {terms.map((t) => (
                   <SelectItem key={t} value={t}>
-                    {t.replace('-', '–')}
+                    {fmtTerm(t)}
                     {t === terms[0] ? ' (current)' : ''}
                   </SelectItem>
                 ))}
