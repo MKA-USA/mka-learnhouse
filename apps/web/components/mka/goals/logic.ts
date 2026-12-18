@@ -79,7 +79,14 @@ export function buildRegionTree(
 }
 
 export type SortKey =
-  'name' | 'roster' | 'not_claimed' | 'm1' | 'm2' | 'm4' | 'm5' | 'gap'
+  | 'name'
+  | 'roster'
+  | 'not_claimed'
+  | 'm1'
+  | 'm2'
+  | 'm4'
+  | 'm5'
+  | 'gap'
 export type SortDir = 'asc' | 'desc'
 
 export function rowName(s: GoalSummary): string {
@@ -253,24 +260,6 @@ export function cellsToTargets(
     targets.push(t)
   }
   return { ok: true, targets }
-}
-
-// ---- lessons (milestone picker) ----------------------------------------------------------------
-
-export type LessonChoice = { id: number; name: string }
-export type ChapterChoices = { chapter: string; lessons: LessonChoice[] }
-
-/** Chapters and lessons of one course's metadata (`GET courses/<uuid>/meta`), in course order. */
-export function extractLessons(meta: any): ChapterChoices[] {
-  const chapters: any[] = Array.isArray(meta?.chapters) ? meta.chapters : []
-  return chapters
-    .map((c) => ({
-      chapter: String(c?.name ?? ''),
-      lessons: (Array.isArray(c?.activities) ? c.activities : [])
-        .filter((a: any) => typeof a?.id === 'number')
-        .map((a: any) => ({ id: a.id as number, name: String(a.name ?? '') })),
-    }))
-    .filter((c) => c.lessons.length > 0)
 }
 
 export function moveItem<T>(list: T[], from: number, to: number): T[] {

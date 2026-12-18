@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { getCourseMetadata } from '@services/courses/courses'
+import { getAllOrgCourses } from '@services/courses/courses'
 import { listReportCourses } from '@services/mka/memberReport'
-import { extractLessons, sameDepartment, type ChapterChoices } from './logic'
+import { sameDepartment } from './logic'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import {
   getGoalDepartments,
@@ -103,12 +103,11 @@ export type CourseOption = {
   name: string
   /** Numeric course id (the goals API addresses courses by it). */
   id: number
-  chapters: ChapterChoices[]
 }
 
 /**
- * The member-wide courses of one department, with numeric ids and lessons. The goals API returns courses by uuid only,
- * so ids and lessons come from each course's own metadata.
+ * The member-wide courses of one department with their numeric ids (the goals API takes numeric ids, the member-wide
+ * list has uuids only, so ids come from the org course list in one call).
  */
 export function useDepartmentCourses(
   orgSlug: string,
@@ -119,29 +118,30 @@ export function useDepartmentCourses(
   return useQuery({
     queryKey: ['mka-goals', 'dept-courses', orgSlug, department],
     queryFn: async (): Promise<CourseOption[]> => {
-      const all = await listReportCourses(orgSlug, token as string)
-      const mine = all.filter(
-        (c) =>
-          !!department &&
-          !!c.department &&
-          sameDepartment(c.department, department)
+      const bare = (u: string) => u.replace(/^course_/, '')
+      const [member, org] = await Promise.all([
+        listReportCourses(orgSlug, token as string),
+        getAllOrgCourses(orgSlug, token as string),
+      ])
+      const ids = new Map<string, number>(
+        (org as { course_uuid: string; id: number }[]).map((c) => [
+          bare(c.course_uuid),
+          c.id,
+        ])
       )
-      return Promise.all(
-        mine.map(async (c) => {
-          const meta: any = await getCourseMetadata(
-            c.course_uuid.replace(/^course_/, ''),
-            { revalidate: 0 },
-            token,
-            { withUnpublishedActivities: false }
-          )
-          return {
-            course_uuid: c.course_uuid,
-            name: c.name,
-            id: Number(meta?.id),
-            chapters: extractLessons(meta),
-          }
+      return member
+        .filter(
+          (c) =>
+            !!department &&
+            !!c.department &&
+            sameDepartment(c.department, department)
+        )
+        .flatMap((c) => {
+          const id = ids.get(bare(c.course_uuid))
+          return id == null
+            ? []
+            : [{ course_uuid: c.course_uuid, name: c.name, id }]
         })
-      )
     },
     enabled: !!token && !!department && enabled,
     retry,

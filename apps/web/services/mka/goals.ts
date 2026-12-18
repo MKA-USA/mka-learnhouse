@@ -97,11 +97,25 @@ export type GoalDepartment = {
   department: string
   /** Brand Center display name (API `compliance.dept_name`). */
   department_name: string
+  /** Whether the viewer may create programs here (`goals_programs.can_write`). */
+  can_write: boolean
   programs: DepartmentProgram[]
+}
+
+export type GoalLesson = {
+  activity_id: number
+  name: string
+  chapter_name: string
+  course_id: number
+  index: number
 }
 
 export type ProgramDetail = GoalProgram & {
   courses: { course_uuid: string; name: string }[]
+  /** Numeric ids of the program's courses, in program order. */
+  course_ids: number[]
+  /** Published lessons in program order: exactly the valid milestone anchors. */
+  lessons: GoalLesson[]
   lessons_total: number
   milestones: (GoalMilestone & { valid: boolean; anchor_name: string | null })[]
   assessments: GoalAssessment[]

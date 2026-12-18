@@ -284,7 +284,7 @@ async def test_departments_never_creates_programs_and_flags_pending_snapshot(db,
     r = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
     assert r.status_code == 200
     assert len((await db.execute(select(MkaGoalProgram))).scalars().all()) == before
-    [dept] = r.json()
+    [dept] = [d for d in r.json() if d["programs"]]
     assert dept["department"] == "Tarbiyyat" and len(dept["programs"]) == 1
     assert isinstance(dept["department_name"], str) and dept["department_name"]
     p = dept["programs"][0]
@@ -296,7 +296,7 @@ async def test_departments_headline_comes_from_latest_snapshot_and_respects_scop
     await write_snapshots(db, org.id, date(2027, 2, 8), dry_run=False)
     await write_snapshots(db, org.id, date(2027, 2, 9), dry_run=False)
     r = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
-    p = r.json()[0]["programs"][0]
+    p = next(d for d in r.json() if d["programs"])["programs"][0]
     assert p["headline"] == {"m2": 20.0, "m4": 35.0, "roster": 5, "snapshot_date": "2027-02-09"}
     assert p["first_snapshot_pending"] is False and p["current_targets"] == []
     boston = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", {regular_user.id: MAJLIS(org, "Boston")})
@@ -313,7 +313,7 @@ async def test_departments_current_targets_status(db, org, admin_user):
                      {admin_user.id: ALL(org)}, json=[{"quarter": 2, "metric": "M2", "value": 50}, {"quarter": 1, "metric": "M2", "value": 10}])
     assert put.status_code == 200 and len(put.json()) == 2
     r = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
-    [t] = r.json()[0]["programs"][0]["current_targets"]  # only the current quarter (Q2)
+    [t] = next(d for d in r.json() if d["programs"])["programs"][0]["current_targets"]  # only the current quarter (Q2)
     assert (t["metric"], t["quarter"], t["target"], t["actual"], t["state"]) == ("M2", 2, 50.0, 20.0, "pace_behind")
 
 
@@ -500,3 +500,31 @@ async def test_series_term_must_match_the_program_and_audit_counts_region_groups
     assert ok.status_code == 200
     row = (await db.execute(select(MkaMemberViewAudit).where(MkaMemberViewAudit.action == "view_goals"))).scalars().one()
     assert row.row_count == 4  # Q1 and Today, two regions each
+
+
+async def test_departments_admin_lists_every_configured_department_with_write_flag(db, org, admin_user, regular_user):
+    await world(db, org)
+    r = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
+    depts = {d["department"].lower(): d for d in r.json()}
+    assert "atfal" not in depts and len(depts) > 3
+    empty = next(d for d in depts.values() if not d["programs"])
+    assert empty["can_write"] is True and empty["department_name"]
+    assert depts["tarbiyyat"]["can_write"] is True and len(depts["tarbiyyat"]["programs"]) == 1
+    boston = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", {regular_user.id: REGION(org, "Northeast")})
+    assert boston.json() and all(d["can_write"] is False and d["programs"] for d in boston.json())
+
+
+async def test_departments_head_sees_only_own_even_when_empty(db, org, regular_user):
+    await world(db, org)
+    r = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", {regular_user.id: DEPT(org, "Maal")})
+    assert [(d["department"], d["can_write"]) for d in r.json()] == [("Maal", True)]
+    assert r.json()[0]["programs"] == []
+
+
+async def test_program_detail_carries_course_ids_and_lessons(db, org, admin_user):
+    _ids, program = await world(db, org)
+    r = await call(db, admin_user.id, "get", f"/programs/{program.program_uuid}?org_slug={org.slug}", {admin_user.id: ALL(org)})
+    body = r.json()
+    assert body["course_ids"] == [1] and body["lessons_total"] == 4
+    assert [(x["activity_id"], x["course_id"], x["index"]) for x in body["lessons"]] == [(101, 1, 0), (102, 1, 1), (103, 1, 2), (104, 1, 3)]
+    assert set(body["lessons"][0]) == {"activity_id", "name", "chapter_name", "course_id", "index"}

@@ -38,6 +38,7 @@ import {
   putTargets,
   renameMilestone,
   updateProgram,
+  type GoalLesson,
   type ProgramDetail,
   type TargetInput,
 } from '@services/mka/goals'
@@ -88,6 +89,18 @@ const Card = ({
   </section>
 )
 
+/** Lessons grouped by course and chapter, in program order. */
+function groupLessons(lessons: GoalLesson[]) {
+  const out: { key: string; label: string; lessons: GoalLesson[] }[] = []
+  for (const l of lessons) {
+    const last = out[out.length - 1]
+    const key = `${l.course_id}|${l.chapter_name}`
+    if (last && last.key === key) last.lessons.push(l)
+    else out.push({ key, label: l.chapter_name, lessons: [l] })
+  }
+  return out
+}
+
 const msg = (e: unknown, fallback: string) =>
   e instanceof GoalsApiError && e.detail ? e.detail : fallback
 
@@ -134,7 +147,7 @@ export default function ProgramSettings({
           loading={courseOpts.isLoading}
           failed={!!courseOpts.error}
         />
-        <MilestonesCard orgslug={orgslug} p={p} options={courseOpts.data} />
+        <MilestonesCard orgslug={orgslug} p={p} />
         <Card
           id="assess"
           title="Assessments"
@@ -410,33 +423,14 @@ function CoursesCard({
   )
 }
 
-function MilestonesCard({
-  orgslug,
-  p,
-  options,
-}: {
-  orgslug: string
-  p: ProgramDetail
-  options:
-    | {
-        course_uuid: string
-        name: string
-        chapters: { chapter: string; lessons: { id: number; name: string }[] }[]
-      }[]
-    | undefined
-}) {
+function MilestonesCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
   const { token, done } = useSave()
   const [lesson, setLesson] = useState('')
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const inProgram = new Set(p.courses.map((c) => bare(c.course_uuid)))
-  const groups = (options ?? []).filter((o) =>
-    inProgram.has(bare(o.course_uuid))
-  )
+  const groups = useMemo(() => groupLessons(p.lessons), [p.lessons])
   const lessonName = (id: string) =>
-    groups
-      .flatMap((g) => g.chapters.flatMap((c) => c.lessons))
-      .find((l) => String(l.id) === id)?.name ?? ''
+    p.lessons.find((l) => String(l.activity_id) === id)?.name ?? ''
   const run = async (fn: () => Promise<unknown>, fallback: string) => {
     setError(null)
     try {
@@ -501,18 +495,19 @@ function MilestonesCard({
               <SelectValue placeholder="Choose a lesson" />
             </SelectTrigger>
             <SelectContent>
-              {groups.flatMap((g) =>
-                g.chapters.map((c) => (
-                  <SelectGroup key={`${g.course_uuid}-${c.chapter}`}>
-                    <SelectLabel>{c.chapter || g.name}</SelectLabel>
-                    {c.lessons.map((l) => (
-                      <SelectItem key={l.id} value={String(l.id)}>
-                        {l.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                ))
-              )}
+              {groups.map((g) => (
+                <SelectGroup key={g.key}>
+                  <SelectLabel>{g.label}</SelectLabel>
+                  {g.lessons.map((l) => (
+                    <SelectItem
+                      key={l.activity_id}
+                      value={String(l.activity_id)}
+                    >
+                      {l.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              ))}
             </SelectContent>
           </Select>
         </div>

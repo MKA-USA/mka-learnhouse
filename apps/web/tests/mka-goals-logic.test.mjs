@@ -8,7 +8,6 @@ import {
   buildRegionTree,
   cellKey,
   cellsToTargets,
-  extractLessons,
   findTarget,
   gapToTarget,
   moveItem,
@@ -151,19 +150,7 @@ describe('goals logic', () => {
     expect(cellsToTargets({ [cellKey(1, 'M2')]: 'abc' }).ok).toBe(false)
     expect(cellsToTargets({ [cellKey(1, 'M2')]: '-1' }).ok).toBe(false)
   })
-  test('extractLessons keeps course order and drops empty chapters', () => {
-    const meta = {
-      chapters: [
-        { name: 'One', activities: [{ id: 1, name: 'A' }, { name: 'no id' }] },
-        { name: 'Empty', activities: [] },
-        { name: 'Two', activities: [{ id: 2, name: 'B' }] },
-      ],
-    }
-    expect(extractLessons(meta)).toEqual([
-      { chapter: 'One', lessons: [{ id: 1, name: 'A' }] },
-      { chapter: 'Two', lessons: [{ id: 2, name: 'B' }] },
-    ])
-    expect(extractLessons(null)).toEqual([])
+  test('moveItem and sameDepartment', () => {
     expect(moveItem([1, 2, 3], 2, 0)).toEqual([3, 1, 2])
     expect(sameDepartment('Sehat-e-Jismani', 'sehat_e_jismani')).toBe(true)
   })

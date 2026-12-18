@@ -33,9 +33,11 @@ from src.db.mka_goals import MkaGoalMilestone, MkaGoalProgram, MkaGoalTarget
 from src.security.auth import get_authenticated_user
 from src.services.mka import goals_programs as programs
 from src.services.mka import goals_targets as targets
+from src.services.mka import attributes as attrs
 from src.services.mka.compliance import dept_name
+from src.services.mka.identity_sync import EXCLUDED_DEPARTMENTS
 from src.services.mka import member_view_audit as view_audit
-from src.services.mka.compliance_scope import Scope, resolve_scope
+from src.services.mka.compliance_scope import Scope, _same, resolve_scope
 from src.services.mka.goals_calendar import cutoff, parse_term, quarter_ends, quarter_of, term_bounds, term_of
 from src.services.mka.goals_metrics import MAX_CUTOFFS, Cell, group, reconstruct, summarize
 from src.services.mka.goals_snapshots import cells_at, latest_cells
@@ -244,9 +246,7 @@ async def api_departments(
     today = _today()
     term = term_of(today)
     plist = await programs.list_programs(db_session, scope, None, term)
-    if not plist:
-        return []
-    latest = await latest_cells(db_session, scope, plist)
+    latest = await latest_cells(db_session, scope, plist) if plist else {}
     target_rows: dict[int, list[MkaGoalTarget]] = {}
     quarter = quarter_of(today)[1]
     for t in (
@@ -277,7 +277,19 @@ async def api_departments(
             entry["first_snapshot_pending"] = False
             entry["current_targets"] = _target_status(p, rows, summary, today)
         by_dept.setdefault(p.department, []).append(entry)
-    return [{"department": d, "department_name": dept_name(d), "programs": items} for d, items in by_dept.items()]
+    # An admin / national viewer sees every configured department (empty ones too); a department head always sees theirs.
+    wanted: list[str] = []
+    if scope.kind == "all":
+        wanted = [k for k in attrs.get_rules().department_names if k not in EXCLUDED_DEPARTMENTS]
+    elif scope.kind == "filtered" and scope.filter_field == "department" and scope.filter_value:
+        wanted = [scope.filter_value]
+    for slug in wanted:
+        if not any(_same(d, slug) for d in by_dept):
+            by_dept[slug] = []
+    return [
+        {"department": d, "department_name": dept_name(d), "can_write": programs.can_write(scope, d), "programs": items}
+        for d, items in sorted(by_dept.items(), key=lambda kv: dept_name(kv[0]).lower())
+    ]
 
 
 # --- program CRUD --------------------------------------------------------------------------------------------------
@@ -358,6 +370,10 @@ async def api_get_program(
     return {
         **_program_dict(program),
         "courses": courses,
+        "course_ids": ctx.course_ids,
+        "lessons": [
+            {k: x[k] for k in ("activity_id", "name", "chapter_name", "course_id", "index")} for x in ctx.lessons
+        ],
         "lessons_total": len(ctx.lessons),
         "milestones": [_milestone_dict(m, ctx.valid[m.id], names.get(m.anchor_activity_id)) for m in ctx.milestones],  # type: ignore[index]
         "assessments": ctx.assessments,

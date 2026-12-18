@@ -10,52 +10,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@components/ui/select'
-import { useComplianceScopeQuery } from '@services/mka/compliance'
-import { scopeKind } from '@components/mka/compliance/format'
 import type { GoalDepartment } from '@services/mka/goals'
 import { useDepartments } from './hooks'
-import { sameDepartment } from './logic'
 import { NewProgramDialog } from './NewProgramDialog'
 import { ProgramCard } from './ProgramCard'
 import { GoalsErrorState, GoalsFrame, PageLoading } from './states'
 
 const ALL = '__all__'
-const titleCase = (s: string) =>
-  s.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
 export default function DepartmentHome({ orgslug }: { orgslug: string }) {
   const q = useDepartments(orgslug)
-  const scopeQ = useComplianceScopeQuery(null)
-  const kind = scopeKind(scopeQ.data)
-  const filter = scopeQ.data?.filter ?? null
   const [dept, setDept] = useState(ALL)
-
-  const canWrite = (department: string) =>
-    kind === 'all' ||
-    (kind === 'filtered' &&
-      filter?.field === 'department' &&
-      sameDepartment(filter.value, department))
-
-  // A department head with no programs yet still gets their own (empty) section.
-  let sections: GoalDepartment[] = q.data ?? []
-  if (
-    q.data &&
-    kind === 'filtered' &&
-    filter?.field === 'department' &&
-    !sections.some((s) => sameDepartment(s.department, filter.value))
-  ) {
-    sections = [
-      ...sections,
-      {
-        department: filter.value,
-        department_name: titleCase(filter.value),
-        programs: [],
-      },
-    ]
-  }
+  const sections: GoalDepartment[] = q.data ?? []
   const shown =
     dept === ALL ? sections : sections.filter((s) => s.department === dept)
-  const showPicker = kind === 'all' && sections.length > 1
+  const showPicker = sections.length > 1
 
   let body: React.ReactNode
   if (q.isPending) body = <PageLoading />
@@ -85,7 +54,7 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
               >
                 {s.department_name}
               </h2>
-              {canWrite(s.department) ? (
+              {s.can_write ? (
                 <NewProgramDialog
                   orgslug={orgslug}
                   department={s.department}
@@ -97,7 +66,7 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
               <p className="rounded-xl bg-white p-5 text-sm text-gray-500 nice-shadow">
                 No programs yet. Programs group a department&apos;s member-wide
                 courses so you can track them by quarter.
-                {canWrite(s.department) ? ' Use New program to start one.' : ''}
+                {s.can_write ? ' Use New program to start one.' : ''}
               </p>
             ) : (
               <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
