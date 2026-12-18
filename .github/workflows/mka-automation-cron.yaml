@@ -139,6 +139,40 @@ jobs:
           echo "member-retention/run: HTTP $status $(jq -c '{dry_run, retention_days, audit, imports, view_audit}' retention-response.json)"
           rm -f retention-response.json
 
+      - name: Write nightly goal snapshots
+        if: ${{ !cancelled() }}
+        env:
+          MKA_AUTOMATION_CRON_SECRET: ${{ secrets.MKA_AUTOMATION_CRON_SECRET }}
+          DRY_RUN: ${{ steps.params.outputs.dry_run }}
+        run: |
+          set -u
+          if [ -z "$MKA_AUTOMATION_CRON_SECRET" ]; then
+            echo "::notice::MKA_AUTOMATION_CRON_SECRET is not set. Skipping: nothing was called."
+            exit 0
+          fi
+          echo "::add-mask::$MKA_AUTOMATION_CRON_SECRET"
+          rc=0
+          status=$(printf 'header = "X-MKA-Cron-Secret: %s"\n' "$MKA_AUTOMATION_CRON_SECRET" | curl --config - \
+            --silent --show-error --max-time 150 -X POST \
+            --output snapshots-response.json --write-out '%{http_code}' \
+            "$BASE_URL/goal-snapshots/run?dry_run=$DRY_RUN") || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            rm -f snapshots-response.json
+            echo "::error::goal-snapshots/run failed before an HTTP answer (curl exit $rc)"
+            exit 1
+          fi
+          case "$status" in
+            2??) ;;
+            *) rm -f snapshots-response.json; echo "::error::goal-snapshots/run returned HTTP $status"; exit 1 ;;
+          esac
+          if ! jq -e 'type == "object"' snapshots-response.json >/dev/null 2>&1; then
+            rm -f snapshots-response.json
+            echo "::error::goal-snapshots/run returned HTTP $status but the answer is not the expected JSON"
+            exit 1
+          fi
+          echo "goal-snapshots/run: HTTP $status $(jq -c '{dry_run, orgs, programs, rows}' snapshots-response.json)"
+          rm -f snapshots-response.json
+
       - name: Run reminders and digests
         if: ${{ !cancelled() }}
         env:
