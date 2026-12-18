@@ -31,7 +31,8 @@ from src.db.mka_member import MkaMember, MkaMemberClaimToken, utcnow
 from src.security.org_auth import get_user_org
 from src.security.rbac.constants import is_admin
 from src.services.mka.compliance_scope import Scope, _same, resolve_scope
-from src.services.mka.member_link import audit, blocked_claim, link_member
+from src.services.mka import member_claim
+from src.services.mka.member_link import audit, blocked_claim, last_name_matches, link_member
 from src.services.mka.member_office import OFFICE_ACCOUNT_REASON, OfficeAccountError, is_office_account
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
@@ -39,7 +40,7 @@ from src.services.users.users import inbox_proven
 
 logger = logging.getLogger(__name__)
 
-TOKEN_TTL = timedelta(days=14)
+TOKEN_TTL = timedelta(days=7)  # security review M3: was 14
 USER_LIMIT_PER_DAY = 10
 USER_WINDOW_SECONDS = 24 * 60 * 60
 # Claim links are redeemed at sign-up drives, where a whole mosque shares one IP: 60/hour leaves room for that while
@@ -111,6 +112,13 @@ async def mint_token(db: AsyncSession, member: MkaMember, issued_by: int) -> tup
     jti = secrets.token_urlsafe(16)
     now = utcnow()
     expires_at = now + TOKEN_TTL
+    # One live link per member: a new one kills every earlier unredeemed link (a leaked/forwarded old link dies)
+    superseded = await _revoke_open(db, member.id, now)
+    if superseded:
+        await audit(
+            db, org_id=member.org_id, actor_user_id=issued_by, member_id=member.id, user_id=None,
+            action="claim_link_revoked", reason=f"superseded by a new link ({superseded})",
+        )
     exp = _ts(expires_at)
     payload = {"j": jti, "m": member.id, "e": member.claim_epoch, "x": exp}
     db.add(
@@ -167,6 +175,33 @@ async def _minter_covers(db: AsyncSession, request: Optional[Request], issued_by
     return await scope_manages_member(db, scope, member)
 
 
+async def _revoke_open(db: AsyncSession, member_id: int, now) -> int:
+    """Invalidate every unredeemed, unexpired link of this member (``used_at`` set, ``used_by`` stays NULL). No commit."""
+    result = await db.execute(
+        update(MkaMemberClaimToken)
+        .where(
+            MkaMemberClaimToken.member_id == member_id,
+            MkaMemberClaimToken.used_at.is_(None),  # type: ignore[union-attr]
+            MkaMemberClaimToken.expires_at > now,
+        )
+        .values(used_at=now)
+    )
+    return int(result.rowcount or 0)
+
+
+async def revoke_tokens(db: AsyncSession, member: MkaMember, actor_user_id: int) -> int:
+    """Revoke every open claim link of ``member`` (audited, committed). Returns how many were killed. The caller has
+    already decided that ``actor_user_id`` may manage the member."""
+    killed = await _revoke_open(db, member.id, utcnow())
+    if killed:
+        await audit(
+            db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member.id, user_id=None,
+            action="claim_link_revoked", reason=f"revoked by {actor_user_id} ({killed})",
+        )
+    await db.commit()
+    return killed
+
+
 async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Request] = None) -> bool:
     """True only when ``user`` was linked. Never raises for outcomes.
 
@@ -211,10 +246,16 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
         return await finish("expired", burn=True)
     if row.claim_epoch != epoch or member.claim_epoch != epoch:
         return await finish("epoch_mismatch", burn=True)
+    if row.issued_by is not None and int(row.issued_by) == user_id:  # the minter cannot hand the link to themselves
+        return await finish("minter_cannot_redeem", burn=False)
     if await get_user_org(user_id, org_id, db) is None:
         return await finish("not_in_org", burn=False)
     if not inbox_proven(user):
         return await finish("email_not_verified", burn=False)
+    # M3: a link is an introduction, not a proof of identity. The account's last name must equal the roster row's
+    # (same rule as a self-claim); a wrong account neither links nor burns the link for the rightful recipient.
+    if not last_name_matches(getattr(user, "last_name", "") or "", member.last_name or ""):
+        return await finish("last_name_mismatch", burn=False)
     if not await _minter_covers(db, request, row.issued_by, member):
         return await finish("minter_lost_scope", burn=False)
 
@@ -222,8 +263,27 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
         return await finish("not_linked", burn=True)
     if not await _consume(db, jti, member_id, user_id, now):  # lost a race with another redeem
         return await finish("unknown_or_used", burn=False)
+    roster_email = (member.sf_email or "").strip()
+    proven_owner = member_claim._same_email(getattr(user, "email", None), roster_email)
     try:
-        linked = await link_member(db, member_id, user_id, "claim_link", row.issued_by)  # commits on success
+        if proven_owner:  # the account IS the roster mailbox: confirmed at once
+            linked = await link_member(db, member_id, user_id, "claim_link", row.issued_by)  # commits on success
+        else:  # provisional until the roster owner or the Qaid confirms; the Qaid gets the confirm item
+            staged = await db.begin_nested()
+            if not await member_claim._add_pending(
+                db, org_id=org_id, member_id=member_id, user_id=user_id, source="profile_gate", reason="provisional_link",
+                revive=("expired", "superseded"), refresh_pending=True,
+            ):
+                await staged.rollback()
+                return await finish("not_linked", burn=False)
+            linked = await link_member(
+                db, member_id, user_id, "claim_link", row.issued_by, provisional=True,
+                owner_notice="required" if roster_email else None,
+            )
+            if not linked:
+                await staged.rollback()
+            elif roster_email:
+                member_claim._schedule_ownership_email(db, request, member_id, user_id)
     except OfficeAccountError:  # unreachable after the check above; kept so a race can never burn the token
         await db.rollback()
         return await finish(OFFICE_ACCOUNT_REASON, burn=False)

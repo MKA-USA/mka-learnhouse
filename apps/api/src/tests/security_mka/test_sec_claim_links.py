@@ -55,7 +55,7 @@ async def test_a_used_link_never_links_a_second_account(db, world):
     """Replay, isolated from the epoch: the row is freed WITHOUT bumping ``claim_epoch``, so the only thing that
     can stop the second redeem is the single-use flag."""
     token = await mint(db, world)
-    first, second = await mk_user(db, world.org.id, 500), await mk_user(db, world.org.id, 501)
+    first, second = await mk_user(db, world.org.id, 500, last="Zebraquill"), await mk_user(db, world.org.id, 501, last="Zebraquill")
     r1 = await redeem(db, first.id, token)
     assert r1.status_code == 200 and r1.json() == NEUTRAL
     assert await linked_to(db, world) == first.id
@@ -76,8 +76,8 @@ async def test_a_used_link_never_links_a_second_account(db, world):
 
 async def test_an_unlink_bumps_the_epoch_and_kills_every_outstanding_link(db, world):
     token = await mint(db, world)
-    admin_target = await mk_user(db, world.org.id, 502)
-    late = await mk_user(db, world.org.id, 503)
+    admin_target = await mk_user(db, world.org.id, 502, last="Zebraquill")
+    late = await mk_user(db, world.org.id, 503, last="Zebraquill")
     assert (await members(db, world.admin.id, "post", f"/{world.mid('dallas')}/link",
                           json={"user_id": admin_target.id})).status_code == 200
     assert (await members(db, world.admin.id, "post", f"/{world.mid('dallas')}/unlink")).status_code == 200
@@ -96,7 +96,7 @@ async def test_an_unlink_bumps_the_epoch_and_kills_every_outstanding_link(db, wo
 
 async def test_a_tampered_link_never_redeems_and_never_burns_the_real_one(db, world):
     token = await mint(db, world)
-    caller = await mk_user(db, world.org.id, 510)
+    caller = await mk_user(db, world.org.id, 510, last="Zebraquill")
     other_member = world.mid("austin")
     payload = json.loads(base64.urlsafe_b64decode(token.split(".")[0] + "=="))
     forgeries = [
@@ -118,14 +118,14 @@ async def test_a_tampered_link_never_redeems_and_never_burns_the_real_one(db, wo
     assert await audits(db, "claim_link_rejected") == []  # an invalid signature is refused before any lookup
     # the genuine jti survived every forgery. A FRESH account redeems it: ``caller`` has spent its whole
     # 10/day redeem budget on the forgeries above, which is itself the point of that limit.
-    recipient = await mk_user(db, world.org.id, 512)
+    recipient = await mk_user(db, world.org.id, 512, last="Zebraquill")
     assert (await redeem(db, recipient.id, token)).json() == NEUTRAL
     assert await linked_to(db, world) == recipient.id
 
 
 async def test_a_link_from_a_different_signing_secret_never_redeems(db, world, monkeypatch):
     token = await mint(db, world)  # signed with the suite's MKA_MEMBER_CLAIM_SECRET
-    caller = await mk_user(db, world.org.id, 511)
+    caller = await mk_user(db, world.org.id, 511, last="Zebraquill")
     monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", "a-completely-different-secret")
     assert (await redeem(db, caller.id, token)).json() == NEUTRAL
     assert await linked_to(db, world) is None
@@ -152,7 +152,7 @@ async def test_a_link_whose_signed_expiry_passed_is_refused_before_any_lookup(db
     r = await members(db, world.uid("qaid_dallas"), "post", f"/{world.mid('dallas')}/claim-link")
     assert r.status_code == 200, r.text
     token = claim_token_of(r.json()["url"])
-    caller = await mk_user(db, world.org.id, 520)
+    caller = await mk_user(db, world.org.id, 520, last="Zebraquill")
     assert (await redeem(db, caller.id, token)).json() == NEUTRAL
     assert await linked_to(db, world) is None
     # minting wrote its own row and audit; the REDEEM added nothing at all (no rejection audit, no burn)
@@ -167,7 +167,7 @@ async def test_a_link_whose_row_expired_is_refused_and_burned(db, world):
     row = (await token_rows(db))[0]
     row.expires_at = utcnow() - timedelta(seconds=1)  # the signed exp is still valid: only the row aged out
     await db.commit()
-    caller = await mk_user(db, world.org.id, 521)
+    caller = await mk_user(db, world.org.id, 521, last="Zebraquill")
     assert (await redeem(db, caller.id, token)).json() == NEUTRAL
     assert await linked_to(db, world) is None
     assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is not None
@@ -180,8 +180,8 @@ async def test_a_link_whose_row_expired_is_refused_and_burned(db, world):
 
 async def test_a_link_for_another_orgs_member_refuses_this_orgs_account_and_survives(db, world):
     token = await mint(db, world, "org2_dallas", by="org2_qaid_dallas")
-    outsider = await mk_user(db, world.org.id, 530)      # org 1
-    insider = await mk_user(db, world.other_org.id, 531)  # org 2
+    outsider = await mk_user(db, world.org.id, 530, last="Crossvault")      # org 1
+    insider = await mk_user(db, world.other_org.id, 531, last="Crossvault")  # org 2
     assert (await redeem(db, outsider.id, token)).json() == NEUTRAL
     assert await linked_to(db, world, "org2_dallas") is None
     assert await linked_to(db, world) is None
@@ -193,7 +193,7 @@ async def test_a_link_for_another_orgs_member_refuses_this_orgs_account_and_surv
 
 async def test_a_minter_who_lost_scope_stops_the_link_but_does_not_burn_it(db, world):
     token = await mint(db, world)
-    caller = await mk_user(db, world.org.id, 540)
+    caller = await mk_user(db, world.org.id, 540, last="Zebraquill")
     row = await db.get(MkaUserAttributes, world.uid("qaid_dallas"))
     assert row is not None  # the Qaid's authority really does come from an attribute row
     row.stale = True  # the identity refresh could no longer prove the Qaid's address
@@ -210,7 +210,7 @@ async def test_a_minter_who_lost_scope_stops_the_link_but_does_not_burn_it(db, w
 
 async def test_an_unproven_mailbox_stops_the_link_but_does_not_burn_it(db, world):
     token = await mint(db, world)
-    caller = await mk_user(db, world.org.id, 550, verified=False)
+    caller = await mk_user(db, world.org.id, 550, verified=False, last="Zebraquill")
     assert (await redeem(db, caller.id, token)).json() == NEUTRAL
     assert await linked_to(db, world) is None
     assert (await token_rows(db))[0].used_at is None
@@ -227,7 +227,7 @@ async def test_an_unproven_mailbox_stops_the_link_but_does_not_burn_it(db, world
 # ---------------------------------------------------------------------------
 
 async def test_a_linked_or_inactive_row_cannot_be_minted(db, world):
-    holder = await mk_user(db, world.org.id, 560)
+    holder = await mk_user(db, world.org.id, 560, last="Zebraquill")
     await state_snapshot(db)
     assert (await members(db, world.admin.id, "post", f"/{world.mid('dallas')}/link",
                           json={"user_id": holder.id})).status_code == 200
@@ -241,7 +241,7 @@ async def test_a_linked_or_inactive_row_cannot_be_minted(db, world):
 
 async def test_redeem_is_rate_limited_per_account_and_fails_closed(db, world):
     token = await mint(db, world)
-    attacker, victim = await mk_user(db, world.org.id, 570), await mk_user(db, world.org.id, 571)
+    attacker, victim = await mk_user(db, world.org.id, 570, last="Zebraquill"), await mk_user(db, world.org.id, 571, last="Zebraquill")
     for _ in range(claim_token.USER_LIMIT_PER_DAY):  # burn the account's daily budget on garbage
         assert (await redeem(db, attacker.id, "junk.token.here")).json() == NEUTRAL
     assert (await redeem(db, attacker.id, token)).json() == NEUTRAL
@@ -253,7 +253,7 @@ async def test_redeem_is_rate_limited_per_account_and_fails_closed(db, world):
 
 async def test_redeem_fails_closed_when_the_limiter_errors(db, world, broken_redis):
     token = await mint(db, world)
-    caller = await mk_user(db, world.org.id, 580)
+    caller = await mk_user(db, world.org.id, 580, last="Zebraquill")
     r = await redeem(db, caller.id, token)
     assert r.status_code == 200 and r.json() == NEUTRAL  # same neutral answer as every other outcome
     assert await linked_to(db, world) is None
@@ -262,7 +262,7 @@ async def test_redeem_fails_closed_when_the_limiter_errors(db, world, broken_red
 
 async def test_every_redeem_failure_answers_the_same_bytes(db, world, monkeypatch):
     token = await mint(db, world)
-    caller = await mk_user(db, world.org.id, 590, verified=False)
+    caller = await mk_user(db, world.org.id, 590, verified=False, last="Zebraquill")
     answers = []
     answers.append(await redeem(db, caller.id, "junk"))                       # unparsable
     answers.append(await redeem(db, caller.id, tamper(token, m=999)))         # forged

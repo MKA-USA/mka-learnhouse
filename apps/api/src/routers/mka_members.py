@@ -156,6 +156,27 @@ async def api_mint_claim_link(
     return {"url": f"{base.rstrip('/')}/mka/claim?token={token}", "expires_at": expires_at.isoformat()}
 
 
+@router.post("/{member_id:int}/claim-link/revoke")
+async def api_revoke_claim_links(
+    member_id: int,
+    request: Request,
+    response: Response,
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Kill every unredeemed claim link of a member (a link sent to the wrong person). Same authority as minting: an
+    admin or the Qaid whose scope covers the member; every refusal reads the same. Audited."""
+    response.headers["Cache-Control"] = "private, no-store"
+    user_id = getattr(current_user, "id", None)
+    member = await db_session.get(MkaMember, member_id) if user_id else None
+    if member is None:
+        raise HTTPException(status_code=403, detail="Not allowed")
+    scope = await _id_scope(request, current_user, member.org_id, db_session)
+    if not await claim_token.scope_manages_member(db_session, scope, member):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    return {"revoked": await claim_token.revoke_tokens(db_session, member, int(user_id))}
+
+
 @router.post("/claim/redeem")
 async def api_redeem_claim_link(
     body: RedeemIn,

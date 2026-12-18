@@ -141,9 +141,10 @@ async def mk_member(db, org_id: int, n: int = 1, *, majlis: str = "Dallas", regi
     return m
 
 
-async def mk_user(db, org_id: int, n: int, *, verified: bool = True, role_id: int = 4) -> User:
+async def mk_user(db, org_id: int, n: int, *, verified: bool = True, role_id: int = 4, last: str = "L") -> User:
+    """``last`` defaults to the roster row's last name (``mk_member``): a claim link needs the names to match (M3)."""
     u = User(
-        username=f"rb{n}", first_name="R", last_name=str(n), email=f"rb{n}@roster.invalid",
+        username=f"rb{n}", first_name="R", last_name=last, email=f"rb{n}@roster.invalid",
         password="x", user_uuid=f"user_rb{n}", email_verified=verified,
         creation_date=str(datetime.now()), update_date=str(datetime.now()),
     )

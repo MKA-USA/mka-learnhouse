@@ -152,3 +152,37 @@ async def test_maintainer_minter_loses_power_before_redeem(db, org, admin_user):
     assert (await redeem(db, recipient.id, token)).json() == {"status": "submitted"}
     await db.refresh(m)
     assert m.user_id is None
+
+
+async def post_revoke(db, uid, member_id, scopes=None):
+    scopes = scopes or {}
+    with patch(SCOPE_PATCH, side_effect=fake_scopes(scopes)), patch(ROUTER_SCOPE_PATCH, side_effect=fake_scopes(scopes)):
+        async with session_client(db, uid) as c:
+            return await c.post(f"{BASE}/{member_id}/claim-link/revoke")
+
+
+async def test_revoke_kills_open_links_for_an_admin_and_an_in_scope_qaid_only(db, org, admin_user, regular_user):
+    from src.db.mka_member import MkaMemberAudit
+
+    m = await mk_member(db, org.id, majlis="Dallas", region="Gulf")
+    recipient = await mk_user(db, org.id, 30)
+    in_scope = await mk_user(db, org.id, 31)
+    out_of_scope = await mk_user(db, org.id, 32)
+    scopes = {in_scope.id: qaid(org.id, in_scope.id), out_of_scope.id: qaid(org.id, out_of_scope.id, "majlis", "Austin")}
+    token = (await post_mint(db, admin_user.id, m.id, scopes)).json()["url"].split("token=")[1]
+
+    for uid in (out_of_scope.id, regular_user.id):  # outside the scope / no scope: 403, nothing revoked
+        assert (await post_revoke(db, uid, m.id, scopes)).status_code == 403
+    assert (await post_revoke(db, admin_user.id, 9999, scopes)).status_code == 403  # unknown member: same answer
+
+    r = await post_revoke(db, in_scope.id, m.id, scopes)
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "private, no-store"
+    assert r.json() == {"revoked": 1}
+    assert (await post_revoke(db, admin_user.id, m.id, scopes)).json() == {"revoked": 0}
+
+    await redeem(db, recipient.id, token, scopes)  # the revoked link no longer links anyone
+    await db.refresh(m)
+    assert m.user_id is None
+    rows = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_link_revoked"))).scalars().all()
+    assert [(a.actor_user_id, a.member_id) for a in rows] == [(in_scope.id, m.id)]

@@ -14,7 +14,14 @@ from src.db.roles import Role, RoleTypeEnum
 from src.services.mka.compliance_scope import Scope, resolve_scope as real_resolve_scope
 from src.services.mka.member_claim import _add_pending
 from src.tests.routers.test_mka_members_import_router import session_client
-from src.tests.services.mka.test_member_claim_token import mk_member, mk_user
+from src.tests.services.mka.test_member_claim_token import mk_member
+from src.tests.services.mka.test_member_claim_token import mk_user as _mk_claim_user
+
+
+async def mk_user(db, org_id, n, **kw):
+    """Accounts here carry the last name ``str(n)``: the queue tests rely on it never matching the roster row's "L"."""
+    kw.setdefault("last", str(n))
+    return await _mk_claim_user(db, org_id, n, **kw)
 
 ROUTER_SCOPE_PATCH = "src.routers.mka_members.resolve_scope"
 BASE = "/api/v1/mka/members"
