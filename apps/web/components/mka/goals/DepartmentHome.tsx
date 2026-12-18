@@ -23,7 +23,8 @@ const ALL = '__all__'
 export default function DepartmentHome({ orgslug }: { orgslug: string }) {
   const today = todayLocal()
   const terms = termChoices(today)
-  const currentQuarter = quarterOfDate(today)
+  // The API decides quarters on the UTC date; use the same clock so the card names the API's quarter.
+  const currentQuarter = quarterOfDate(new Date().toISOString().slice(0, 10))
   // null = the server's current term; only the previous term is sent explicitly.
   const [term, setTerm] = useState<string | null>(null)
   const q = useDepartments(orgslug, term)

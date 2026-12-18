@@ -9,6 +9,7 @@ import { TONE_CLASS } from '@components/mka/compliance/badges'
 import { fmtPct, quarterEndText, quarterLabel } from './format'
 import { targetChipLabel } from './logic'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@components/ui/tooltip'
+import { Panel } from '@/design'
 
 const stateTone = (state: string) =>
   state === 'behind' || state === 'pace_behind'
@@ -50,7 +51,7 @@ export function ProgramCard({
     'relative z-10 rounded-sm text-sm font-medium text-gray-800 underline underline-offset-2 hover:text-gray-950 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
   return (
     <li className="min-w-0">
-      <div className="relative flex h-full flex-col rounded-xl bg-white p-4 nice-shadow transition-shadow focus-within:ring-2 focus-within:ring-ring hover:shadow-lg sm:p-5">
+      <Panel className="relative flex h-full flex-col p-4 transition-shadow focus-within:ring-2 focus-within:ring-ring hover:shadow-lg sm:p-5">
         <h3 className="min-w-0 text-base font-bold text-gray-900">
           <Link
             href={getUriWithOrg(
@@ -127,7 +128,7 @@ export function ProgramCard({
               </li>
             ))}
           </ul>
-        ) : currentQuarter != null ? (
+        ) : currentQuarter != null && h && !program.first_snapshot_pending ? (
           canWrite ? (
             <p className="mt-4">
               <Link href={settings('targets')} className={inlineLink}>
@@ -143,9 +144,7 @@ export function ProgramCard({
         {program.last_quarter && program.last_quarter_targets.length > 0 ? (
           <div className="mt-4">
             <p className="text-xs font-medium text-gray-500">
-              <span title={quarterLabel(program.last_quarter)}>
-                Q{program.last_quarter} result
-              </span>
+              {quarterLabel(program.last_quarter)} result
             </p>
             <ul
               className="mt-1.5 flex flex-wrap gap-1.5"
@@ -169,7 +168,7 @@ export function ProgramCard({
           Open report
           <ArrowRight aria-hidden="true" className="size-4" />
         </span>
-      </div>
+      </Panel>
     </li>
   )
 }

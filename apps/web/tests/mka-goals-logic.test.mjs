@@ -184,9 +184,14 @@ describe('goals components render', () => {
     expect(html).toContain('/dash/goals/p1')
   })
   test('card prompts: writers get setup links, readers a muted note', () => {
+    const live = {
+      ...prog,
+      first_snapshot_pending: false,
+      headline: { m2: 20, m4: 35, roster: 5, snapshot_date: '2027-02-09' },
+    }
     const writer = renderToStaticMarkup(
       React.createElement(ProgramCard, {
-        program: prog,
+        program: live,
         orgslug: 'mka',
         canWrite: true,
         currentQuarter: 2,
@@ -198,7 +203,7 @@ describe('goals components render', () => {
     expect(writer).toContain('/dash/goals/p1/settings#targets')
     const reader = renderToStaticMarkup(
       React.createElement(ProgramCard, {
-        program: prog,
+        program: live,
         orgslug: 'mka',
         canWrite: false,
         currentQuarter: 2,
@@ -206,6 +211,17 @@ describe('goals components render', () => {
     )
     expect(reader).toContain('No targets this quarter')
     expect(reader).not.toContain('Set Q2 targets')
+    // Before the first nightly update the card can't know about targets: no prompt either way.
+    const pending = renderToStaticMarkup(
+      React.createElement(ProgramCard, {
+        program: prog,
+        orgslug: 'mka',
+        canWrite: true,
+        currentQuarter: 2,
+      })
+    )
+    expect(pending).not.toContain('Set Q2 targets')
+    expect(pending).not.toContain('No targets this quarter')
   })
   test('card with a headline and a behind target uses amber, never red', () => {
     const html = renderToStaticMarkup(
@@ -272,7 +288,7 @@ describe('goals components render', () => {
         },
       })
     )
-    expect(html).toContain('Q1 result')
+    expect(html).toContain('Q1 (Nov–Jan) result')
     expect(html).toContain('Completed: On track')
     expect(html).toContain('Average progress: Behind target')
     expect(html).not.toMatch(/red-|overdue|non-compliant/)
