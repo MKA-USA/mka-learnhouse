@@ -2155,3 +2155,35 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 @@ after the mka_members include_router(...) block
 +v1_router.include_router(mka_goals_router_module.router, prefix="/mka/goals", tags=["mka-goals"], dependencies=[Depends(require_authenticated_user_or_api_token)])  # MKA fork: department goals (aggregates only); gated per handler
 ```
+
+## Department goals nav links (DashLeftMenu, DashMobileMenu)
+
+- **Date**: 2026-12-17
+- **Files**: `apps/web/components/Dashboard/Menus/DashLeftMenu.tsx`, `apps/web/components/Dashboard/Menus/DashMobileMenu.tsx` (upstream-owned)
+- **Reason**: add a "Department goals" link to `/dash/goals` right after the Compliance link, gated on the same `mkaScope !== 'none'`. The nav has no extension point for extra items, so each file gets pure additions only (one icon import plus the entry). All page logic is fork-only (`components/mka/goals/`, `app/orgs/[orgslug]/dash/goals/`).
+- **Re-apply after pulling upstream**: `grep -n "dash/goals" apps/web/components/Dashboard/Menus/Dash*Menu.tsx` must show both entries; then `cd apps/web && bun test tests/mka-goals-hooks.test.mjs`.
+
+```diff
+# DashLeftMenu.tsx
+   ShieldCheck, // MKA fork
++  Target, // MKA fork
+ } from '@phosphor-icons/react'
+@@ after the Compliance NavRow block
++            {mkaScope !== 'none' && ( // MKA fork
++              <NavRow
++                href="/dash/goals"
++                icon={Target}
++                label="Department goals" // MKA fork
++                collapsed={isCollapsed}
++                tooltipSide={tooltipSide}
++                active={isActivePath('/dash/goals')}
++              />
++            )}
+
+# DashMobileMenu.tsx
+   ShieldCheck, // MKA fork
++  Target, // MKA fork
+ } from '@phosphor-icons/react'
+@@ in `sections`, after the Compliance entry
++    mkaScope !== 'none' && { href: '/dash/goals', Icon: Target, label: 'Department goals' }, // MKA fork
+```

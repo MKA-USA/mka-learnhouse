@@ -95,6 +95,8 @@ export type DepartmentProgram = {
 }
 export type GoalDepartment = {
   department: string
+  /** Brand Center display name (API `compliance.dept_name`). */
+  department_name: string
   programs: DepartmentProgram[]
 }
 
