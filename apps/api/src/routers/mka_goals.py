@@ -40,7 +40,7 @@ from src.services.mka import member_view_audit as view_audit
 from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.goals_calendar import cutoff, parse_term, quarter_ends, quarter_of, term_bounds, term_of
 from src.services.mka.goals_metrics import MAX_CUTOFFS, Cell, group, reconstruct, summarize
-from src.services.mka.goals_snapshots import cells_at, latest_cells
+from src.services.mka.goals_snapshots import cells_at, cells_on, latest_cells
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -139,12 +139,20 @@ def _actual(summary: dict, target: MkaGoalTarget) -> Optional[float]:
     return float(value) if value is not None else None
 
 
-def _target_status(program: MkaGoalProgram, rows: list[MkaGoalTarget], summary: dict, today: date) -> list[dict]:
+def _target_status(
+    program: MkaGoalProgram, rows: list[MkaGoalTarget], summary: Optional[dict], eval_day: date, real_today: date
+) -> list[dict]:
+    """Targets judged for the figures of ``eval_day`` (``summary``; None = no figures, so ``no_data``). A quarter's
+    verdict is closed (on_track / behind) once ``eval_day`` reaches its end and that end day has passed (R19)."""
     term_start = term_bounds(program.term)[0]
     ends = quarter_ends(program.term)
     out = []
     for t in rows:
-        st = targets.status(t.target_value, _actual(summary, t), quarter_end=ends[t.quarter - 1], today=today, term_start=term_start)
+        qe = ends[t.quarter - 1]
+        st = targets.status(
+            t.target_value, _actual(summary, t) if summary is not None else None, quarter_end=qe, today=eval_day,
+            term_start=term_start, closed=targets.is_closed(eval_day, qe, real_today),
+        )
         out.append({"quarter": t.quarter, "metric": t.metric, "milestone_id": t.milestone_id, "assignment_id": t.assignment_id, **st})
     return out
 
@@ -235,29 +243,39 @@ async def api_departments(
     request: Request,
     response: Response,
     org_slug: str = Query(..., description="Org slug"),
+    term: Optional[str] = Query(None, max_length=20, description="e.g. 2026-27; defaults to the current term"),
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> list[dict]:
-    """Departments the viewer can see with each current-term program's headline (latest snapshot, no reconstruct)."""
+    """Departments the viewer can see with each program's headline (latest snapshot, no reconstruct) and, for the
+    term's most recently closed quarter, its verdict read from the snapshot at that quarter's end date."""
     _no_store(response)
     scope = await _scope(request, current_user, org_slug, db_session)
     if scope.kind not in ("all", "filtered"):  # own / none read nothing, like every other goals route
         raise HTTPException(status_code=403, detail="Not allowed")
     today = _today()
-    term = term_of(today)
-    plist = await programs.list_programs(db_session, scope, None, term)
+    try:
+        wanted_term = parse_term(term) if term else term_of(today)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid term") from None
+    plist = await programs.list_programs(db_session, scope, None, wanted_term)
+    ends = quarter_ends(wanted_term)
+    closed_quarters = [i + 1 for i, d in enumerate(ends) if d < today]
+    last_q: Optional[int] = closed_quarters[-1] if closed_quarters else None
+    cur_q: Optional[int] = quarter_of(today)[1] if wanted_term == term_of(today) else None
+    quarters = {q for q in (cur_q, last_q) if q is not None}
     latest = await latest_cells(db_session, scope, plist) if plist else {}
+    last_cells = await cells_on(db_session, scope, plist, ends[last_q - 1]) if plist and last_q else {}
     target_rows: dict[int, list[MkaGoalTarget]] = {}
-    quarter = quarter_of(today)[1]
     target_rows_all = (
         (
             await db_session.execute(
                 select(MkaGoalTarget)
-                .where(MkaGoalTarget.program_id.in_([p.id for p in plist]), MkaGoalTarget.quarter == quarter)  # type: ignore[attr-defined]
+                .where(MkaGoalTarget.program_id.in_([p.id for p in plist]), MkaGoalTarget.quarter.in_(quarters))  # type: ignore[attr-defined]
                 .order_by(MkaGoalTarget.metric, MkaGoalTarget.id)  # type: ignore[arg-type]
             )
         ).scalars().all()
-        if plist
+        if plist and quarters
         else []
     )
     for t in target_rows_all:
@@ -266,21 +284,38 @@ async def api_departments(
     by_dept: dict[str, list[dict]] = {}
     for p in plist:
         rows = target_rows.get(p.id, [])  # type: ignore[arg-type]
+        cur_rows = [t for t in rows if t.quarter == cur_q]
+        last_rows = [t for t in rows if t.quarter == last_q]
         entry: dict = {
             "program_uuid": p.program_uuid, "name": p.name, "term": p.term, "objective": p.objective,
             "headline": None, "first_snapshot_pending": True, "current_targets": [],
+            "last_quarter": last_q, "last_quarter_targets": [],
         }
         snap = latest.get(p.id)  # type: ignore[arg-type]
         if snap is not None:
             snapshot_date, cells = snap
             summary = summarize(
                 cells,
-                [t.milestone_id for t in rows if t.milestone_id is not None],
-                [t.assignment_id for t in rows if t.assignment_id is not None],
+                [t.milestone_id for t in cur_rows if t.milestone_id is not None],
+                [t.assignment_id for t in cur_rows if t.assignment_id is not None],
             )
             entry["headline"] = {"m2": summary["m2"], "m4": summary["m4"], "roster": summary["roster"], "snapshot_date": snapshot_date}
             entry["first_snapshot_pending"] = False
-            entry["current_targets"] = _target_status(p, rows, summary, today)
+            entry["current_targets"] = _target_status(p, cur_rows, summary, today, today)
+        if last_q and last_rows:
+            on_date = last_cells.get(p.id)  # type: ignore[arg-type]
+            last_summary: Optional[dict] = None
+            if on_date is not None:
+                cells, recorded = on_date
+                last_summary = _finalize(
+                    summarize(
+                        cells,
+                        [t.milestone_id for t in last_rows if t.milestone_id is not None],
+                        [t.assignment_id for t in last_rows if t.assignment_id is not None],
+                    ),
+                    {} if recorded else {"m5": "not_recorded", "m5p": "not_recorded"},
+                )
+            entry["last_quarter_targets"] = _target_status(p, last_rows, last_summary, ends[last_q - 1], today)
         by_dept.setdefault(p.department, []).append(entry)
     # An admin / national viewer sees every configured department (empty ones too); a department head always sees theirs.
     wanted: list[str] = []
@@ -568,7 +603,7 @@ async def api_report(
         "lessons_total": len(ctx.lessons),
         "milestones": [{"id": m.id, "name": m.name, "valid": ctx.valid[m.id]} for m in ctx.milestones],  # type: ignore[index]
         "assessments": ctx.assessments,
-        "targets": _target_status(program, target_rows, national, day),
+        "targets": _target_status(program, target_rows, national, day, today),
     }
     await _audit(db_session, scope, program, len(groups), as_of=day.isoformat(), group=group_by)
     return body

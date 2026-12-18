@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from src.db.courses.assignments import Assignment, GradingTypeEnum
 from src.services.mka import goals_programs as gp
 from src.services.mka.compliance_scope import Scope
-from src.services.mka.goals_targets import TargetIn, get_targets, put_targets, status
+from src.services.mka.goals_targets import TargetIn, get_targets, is_closed, put_targets, status
 from src.tests.routers.mka_compliance_world import NOW, add_course
 from src.db.mka_member import MkaMemberCourse
 
@@ -40,27 +40,35 @@ def T(quarter=1, metric="M2", value=50.0, milestone_id=None, assignment_id=None)
 
 
 def test_status_after_quarter_end_behind():
-    s = status(40, 30.0, quarter_end=date(2027, 1, 31), today=date(2027, 2, 5), term_start=date(2026, 11, 1))
+    s = status(40, 30.0, quarter_end=date(2027, 1, 31), today=date(2027, 2, 5), term_start=date(2026, 11, 1), closed=True)
     assert s["state"] == "behind" and s["gap"] == -10.0 and s["pace"] is None
-    ok = status(40, 40.0, quarter_end=date(2027, 1, 31), today=date(2027, 2, 5), term_start=date(2026, 11, 1))
+    ok = status(40, 40.0, quarter_end=date(2027, 1, 31), today=date(2027, 2, 5), term_start=date(2026, 11, 1), closed=True)
     assert ok["state"] == "on_track" and ok["gap"] == 0.0
 
 
 def test_status_pace_mid_quarter():
-    kw = dict(quarter_end=date(2027, 1, 31), today=date(2026, 12, 16), term_start=date(2026, 11, 1))
+    kw = dict(quarter_end=date(2027, 1, 31), today=date(2026, 12, 16), term_start=date(2026, 11, 1), closed=False)
     ahead = status(40, 25.0, **kw)
     assert round(ahead["pace"], 1) == 19.8 and ahead["state"] == "pace_ahead"
     assert status(40, 15.0, **kw)["state"] == "pace_behind"
 
 
 def test_status_no_data_and_edges():
-    kw = dict(quarter_end=date(2027, 1, 31), today=date(2026, 12, 16), term_start=date(2026, 11, 1))
+    kw = dict(quarter_end=date(2027, 1, 31), today=date(2026, 12, 16), term_start=date(2026, 11, 1), closed=False)
     s = status(40, None, **kw)
     assert s["state"] == "no_data" and s["gap"] is None
-    before = status(40, 1.0, quarter_end=date(2027, 1, 31), today=date(2026, 10, 1), term_start=date(2026, 11, 1))
+    before = status(40, 1.0, quarter_end=date(2027, 1, 31), today=date(2026, 10, 1), term_start=date(2026, 11, 1), closed=False)
     assert before["pace"] == 0.0 and before["state"] == "pace_ahead"
-    degenerate = status(40, 10.0, quarter_end=date(2026, 11, 1), today=date(2026, 11, 1), term_start=date(2026, 11, 1))
+    degenerate = status(40, 10.0, quarter_end=date(2026, 11, 1), today=date(2026, 11, 1), term_start=date(2026, 11, 1), closed=False)
     assert degenerate["pace"] == 40.0 and degenerate["state"] == "pace_behind"
+
+
+def test_is_closed_needs_the_day_evaluated_to_reach_quarter_end_and_that_day_to_be_over():
+    qe = date(2027, 1, 31)
+    assert is_closed(qe, qe, date(2027, 2, 1)) is True  # the quarter-end figure, once its day has fully passed
+    assert is_closed(qe, qe, qe) is False  # the quarter-end day itself is still in progress: keep showing pace
+    assert is_closed(date(2027, 1, 30), qe, date(2027, 2, 10)) is False  # evaluated before the end
+    assert is_closed(date(2027, 2, 5), qe, date(2027, 2, 10)) is True
 
 
 # --- put_targets ---------------------------------------------------------------------------------------------------

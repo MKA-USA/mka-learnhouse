@@ -160,6 +160,35 @@ async def latest_cells(
     return {pid: (rs[0].snapshot_date, [_row_cell(r) for r in _scope_rows(scope, rs)]) for pid, rs in by_program.items()}
 
 
+async def cells_on(
+    db: AsyncSession, scope: Scope, programs: list[MkaGoalProgram], day: date
+) -> dict[int, tuple[list[Cell], bool]]:
+    """Each readable program's snapshot AT ``day`` as ``{program_id: (scoped cells, scores_recorded)}``, in ONE query.
+
+    Programs without a snapshot on that date are absent. Same fail-closed rules and scope filter as
+    :func:`latest_cells`.
+    """
+    ids = [p.id for p in programs if p.id is not None and p.org_id == scope.org_id and can_read(scope, p)]
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(MkaGoalSnapshot).where(
+                MkaGoalSnapshot.org_id == scope.org_id,
+                MkaGoalSnapshot.program_id.in_(ids),  # type: ignore[attr-defined]
+                MkaGoalSnapshot.snapshot_date == day.isoformat(),
+            )
+        )
+    ).scalars().all()
+    by_program: dict[int, list[MkaGoalSnapshot]] = {}
+    for r in rows:
+        by_program.setdefault(r.program_id, []).append(r)
+    return {
+        pid: ([_row_cell(r) for r in _scope_rows(scope, rs)], all(r.scores_recorded is not False for r in rs))
+        for pid, rs in by_program.items()
+    }
+
+
 async def cells_at(
     db: AsyncSession,
     scope: Scope,

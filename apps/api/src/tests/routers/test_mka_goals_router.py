@@ -540,3 +540,69 @@ async def test_backfilled_snapshot_reports_scores_as_not_recorded(db, org, admin
     body = r.json()
     assert body["sources"]["m2"] == "snapshot" and body["sources"]["m5"] == "not_recorded"
     assert body["national"]["m5"] is None
+
+
+async def _put_targets(db, admin_user, org, program, items):
+    r = await call(db, admin_user.id, "put", f"/programs/{program.program_uuid}/targets?org_slug={org.slug}",
+                   {admin_user.id: ALL(org)}, json=items)
+    assert r.status_code == 200, r.text
+
+
+async def test_report_at_a_past_quarter_end_gives_the_closed_verdict(db, org, admin_user):
+    _ids, program = await world(db, org)
+    scopes = {admin_user.id: ALL(org)}
+    await _put_targets(db, admin_user, org, program, [
+        {"quarter": 1, "metric": "M2", "value": 10}, {"quarter": 1, "metric": "M4", "value": 90}])
+    r = await call(db, admin_user.id, "get", report(org, program, "&as_of=2027-01-31"), scopes)  # today is 2027-02-10
+    states = {t["metric"]: (t["state"], t["pace"]) for t in r.json()["targets"]}
+    assert states == {"M2": ("on_track", None), "M4": ("behind", None)}
+    # while the quarter-end day is still today, it is not closed yet: pace
+    same_day = await call(db, admin_user.id, "get", report(org, program, "&as_of=2027-01-31"), scopes, today=date(2027, 1, 31))
+    assert {t["state"] for t in same_day.json()["targets"]} <= {"pace_ahead", "pace_behind"}
+
+
+async def test_departments_shows_the_last_closed_quarter_verdict_from_the_snapshot_at_its_end(db, org, admin_user):
+    _ids, program = await world(db, org)
+    await _put_targets(db, admin_user, org, program, [
+        {"quarter": 1, "metric": "M2", "value": 10}, {"quarter": 1, "metric": "M4", "value": 90},
+        {"quarter": 1, "metric": "M3", "value": 1}, {"quarter": 2, "metric": "M2", "value": 99}])
+    scopes = {admin_user.id: ALL(org)}
+    path = f"/departments?org_slug={org.slug}"
+    p = next(d for d in (await call(db, admin_user.id, "get", path, scopes)).json() if d["programs"])["programs"][0]
+    assert p["last_quarter"] == 1  # Q1 ended 2027-01-31, today is 2027-02-10
+    assert [(t["metric"], t["state"]) for t in p["last_quarter_targets"]] == [
+        ("M2", "no_data"), ("M3", "no_data"), ("M4", "no_data")]  # no snapshot at 2027-01-31 yet
+    await write_snapshots(db, org.id, date(2027, 1, 31), dry_run=False)
+    await write_snapshots(db, org.id, date(2027, 2, 9), dry_run=False)  # a later snapshot must not be used for Q1
+    p = next(d for d in (await call(db, admin_user.id, "get", path, scopes)).json() if d["programs"])["programs"][0]
+    got = {t["metric"]: (t["state"], t["actual"], t["quarter"]) for t in p["last_quarter_targets"]}
+    q1 = (await call(db, admin_user.id, "get", report(org, program, "&as_of=2027-01-31"), scopes)).json()["national"]
+    assert got == {"M2": ("on_track", q1["m2"], 1), "M3": ("on_track", q1["m3"], 1), "M4": ("behind", q1["m4"], 1)}
+    assert q1["m2"] == 20.0 and q1["m3"] == 6  # the Feb 5 step is after the quarter end
+
+
+async def test_departments_last_quarter_is_scoped_and_none_before_a_quarter_closes(db, org, admin_user, regular_user):
+    _ids, program = await world(db, org)
+    await write_snapshots(db, org.id, date(2027, 1, 31), dry_run=False)
+    await _put_targets(db, admin_user, org, program, [{"quarter": 1, "metric": "M2", "value": 10}])
+    boston = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", {regular_user.id: MAJLIS(org, "Boston")})
+    [t] = boston.json()[0]["programs"][0]["last_quarter_targets"]
+    assert t["actual"] == 0.0 and t["state"] == "behind"  # Boston's one member had not finished at Q1 end (admin sees 20 %)
+    early = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)}, today=date(2026, 12, 1))
+    prog = next(d for d in early.json() if d["programs"])["programs"][0]
+    assert prog["last_quarter"] is None and prog["last_quarter_targets"] == []
+
+
+async def test_departments_takes_a_term_parameter(db, org, admin_user):
+    _ids, program = await world(db, org)
+    old = await create_program(db, ALL(org), department="Tarbiyyat", term="2025-26", name="Old", objective=None, course_ids=[1])
+    scopes = {admin_user.id: ALL(org)}
+    base = f"/departments?org_slug={org.slug}"
+    cur = next(d for d in (await call(db, admin_user.id, "get", base, scopes)).json() if d["programs"])
+    assert [p["program_uuid"] for p in cur["programs"]] == [program.program_uuid]
+    prev = next(d for d in (await call(db, admin_user.id, "get", base + "&term=2025-26", scopes)).json() if d["programs"])
+    assert [p["program_uuid"] for p in prev["programs"]] == [old.program_uuid]
+    # a closed term shows no "current" targets (no current quarter) but does show its last closed quarter (Q4)
+    assert prev["programs"][0]["current_targets"] == [] and prev["programs"][0]["last_quarter"] == 4
+    for bad in ("2025-27", "garbage", "2025-26%0A"):
+        assert (await call(db, admin_user.id, "get", base + f"&term={bad}", scopes)).status_code == 422

@@ -110,18 +110,24 @@ async def put_targets(
     return await get_targets(db, program)
 
 
-def status(
-    target_value: float, actual: Optional[float], *, quarter_end: date, today: date, term_start: date
-) -> dict:
-    """Target-vs-actual state. After the quarter: on_track / behind. During it: pace_ahead / pace_behind.
+def is_closed(eval_day: date, quarter_end: date, real_today: date) -> bool:
+    """A quarter's verdict is final (R19) when the date evaluated reaches the quarter end AND that end day has fully
+    passed in real time (``quarter_end < real_today``). On the quarter-end day itself the figure is still moving."""
+    return eval_day >= quarter_end and quarter_end < real_today
 
-    ``pace`` is the straight-line expected value at ``today`` (rounded to 1 decimal); it is None once the quarter ended.
+
+def status(
+    target_value: float, actual: Optional[float], *, quarter_end: date, today: date, term_start: date, closed: bool
+) -> dict:
+    """Target-vs-actual state. ``closed`` (from :func:`is_closed`, decided by the caller): on_track / behind.
+    Otherwise pace_ahead / pace_behind against the straight-line pace at ``today`` (the date evaluated).
+
+    ``pace`` is the expected value at ``today`` (rounded to 1 decimal); it is None once the quarter is closed.
     """
     gap = round(actual - target_value, 1) if actual is not None else None
     out: dict = {"target": target_value, "actual": actual, "gap": gap, "pace": None}
-    ended = today > quarter_end
     pace = 0.0
-    if not ended:
+    if not closed:
         if today < term_start:
             pace = 0.0
         else:
@@ -130,7 +136,7 @@ def status(
         out["pace"] = round(pace, 1)
     if actual is None:
         out["state"] = "no_data"
-    elif ended:
+    elif closed:
         out["state"] = "on_track" if actual >= target_value else "behind"
     else:
         out["state"] = "pace_ahead" if actual >= pace else "pace_behind"
