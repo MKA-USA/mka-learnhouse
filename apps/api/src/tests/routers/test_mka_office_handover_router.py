@@ -67,9 +67,10 @@ async def handover(db, caller, user_id, org, **kw):
     reset = kw.pop("reset", AsyncMock(return_value="ok"))
     revoke = kw.pop("revoke", MagicMock(return_value=True))
     clear = kw.pop("clear", MagicMock(return_value=True))
+    params = {"org_slug": org.slug, **({"force": "true"} if kw.pop("force", False) else {})}
     async with _client(db, caller) as c:
         with patch(RESET, reset), patch(REVOKE, revoke), patch(CLEAR, clear):
-            r = await c.post(f"{BASE}/{user_id}/handover", params={"org_slug": org.slug})
+            r = await c.post(f"{BASE}/{user_id}/handover", params=params)
     handover.clear = clear
     return r, reset, revoke
 
@@ -96,7 +97,7 @@ async def test_admin_hands_over_an_office_account(db, org, world, admin_user):
 async def test_each_handover_sets_a_fresh_random_password(db, org, world, admin_user):
     await handover(db, admin_user, OFFICE_ID, org)
     first = (await stored(db, OFFICE_ID)).password
-    await handover(db, admin_user, OFFICE_ID, org)
+    await handover(db, admin_user, OFFICE_ID, org, force=True)
     assert (await stored(db, OFFICE_ID)).password != first
 
 
@@ -307,3 +308,46 @@ def test_clear_reset_codes_reports_a_redis_error_instead_of_hiding_it():
             raise ConnectionError("redis down")
 
     assert clear_reset_codes("user_10", redis_client=Broken()) is False
+
+
+# --- round 3: idempotency and audited 409s -------------------------------------------------------------------------
+
+
+async def test_a_second_handover_within_24h_is_refused_unless_forced(db, org, world, admin_user):
+    first, _r, _v = await handover(db, admin_user, OFFICE_ID, org)
+    assert first.status_code == 200
+    password_after_first = (await stored(db, OFFICE_ID)).password
+    second, reset, revoke = await handover(db, admin_user, OFFICE_ID, org)  # a double click / retry
+    assert second.status_code == 409
+    reset.assert_not_awaited()
+    revoke.assert_not_called()
+    assert (await stored(db, OFFICE_ID)).password == password_after_first  # the new holder's password is not randomised again
+    assert len(await refused_audits(db)) == 1
+    forced, _r2, _v2 = await handover(db, admin_user, OFFICE_ID, org, force=True)
+    assert forced.status_code == 200
+    assert (await stored(db, OFFICE_ID)).password != password_after_first
+
+
+async def test_a_handover_older_than_24h_does_not_block_the_next_one(db, org, world, admin_user):
+    from datetime import timedelta
+
+    await handover(db, admin_user, OFFICE_ID, org)
+    row = (await db.execute(select(MkaUserAttributesAudit).where(MkaUserAttributesAudit.action == "office_handover"))).scalars().one()
+    row.at = row.at - timedelta(hours=25)
+    db.add(row)
+    await db.commit()
+    again, _r, _v = await handover(db, admin_user, OFFICE_ID, org)
+    assert again.status_code == 200
+
+
+async def test_the_409_refusals_are_audited_too(db, org, other_org, world, admin_user):
+    not_office, _r, _v = await handover(db, admin_user, PERSONAL_ID, org)
+    assert not_office.status_code == 409
+    now = str(datetime.now())
+    db.add(UserOrganization(user_id=OFFICE_ID, org_id=other_org.id, role_id=4, creation_date=now, update_date=now))
+    await db.commit()
+    shared, _r2, _v2 = await handover(db, admin_user, OFFICE_ID, org)
+    assert shared.status_code == 409
+    audits = await refused_audits(db)
+    assert [(u, a) for u, a, _ in audits] == [(PERSONAL_ID, admin_user.id), (OFFICE_ID, admin_user.id)]
+    assert "not an office account" in audits[0][2] and "other organizations" in audits[1][2]

@@ -586,6 +586,12 @@ async def api_recompute(
 # admin: office-account handover (security review M6)
 # ---------------------------------------------------------------------------
 
+async def _refuse_409(db: AsyncSession, admin: _Admin, target_id: int, reason: str, detail: str) -> None:
+    svc.add_handover_refused_audit(db, target_id, admin.actor_user_id, reason)
+    await db.commit()
+    raise HTTPException(status_code=409, detail=detail)
+
+
 async def _handover_refusal(db: AsyncSession, admin: _Admin, target_id: int) -> Optional[str]:
     """Why this account must never be handed over (the reset would be a takeover tool), or None. The caller, any
     account holding an admin or maintainer role in ANY org, and backoffice staff / superadmins are out."""
@@ -606,6 +612,7 @@ async def api_office_handover(
     response: Response,
     org_id: Optional[int] = Query(None),
     org_slug: Optional[str] = Query(None),
+    force: bool = Query(False, description="Hand over again within 24 hours of the last handover"),
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
@@ -634,9 +641,18 @@ async def api_office_handover(
         raise HTTPException(status_code=403, detail="This account cannot be handed over")
     # the PARSER's view of the email decides, never the admin-overridable effective flag
     if not await is_office_mailbox(db_session, user.id):  # type: ignore[arg-type]
-        raise HTTPException(status_code=409, detail="Not an office account")
+        await _refuse_409(db_session, admin, int(user.id), "refused: not an office account", "Not an office account")  # type: ignore[arg-type]
     if await svc.is_shared_with_other_orgs(db_session, user.id, admin.org_id):  # type: ignore[arg-type]
-        raise HTTPException(status_code=409, detail="This account belongs to other organizations too")
+        await _refuse_409(
+            db_session, admin, int(user.id),  # type: ignore[arg-type]
+            "refused: belongs to other organizations too", "This account belongs to other organizations too",
+        )
+    if not force and await svc.recent_handover(db_session, int(user.id)):  # type: ignore[arg-type]
+        # a double click, or a retry after the new holder already set a password: do not randomise it again
+        await _refuse_409(
+            db_session, admin, int(user.id), "refused: handed over in the last 24 hours",  # type: ignore[arg-type]
+            "This account was handed over in the last 24 hours (use force=true to repeat it)",
+        )
 
     uid, org, email = int(user.id), int(admin.org_id), user.email  # type: ignore[arg-type]
     user.password = security_hash_password(secrets.token_urlsafe(32))

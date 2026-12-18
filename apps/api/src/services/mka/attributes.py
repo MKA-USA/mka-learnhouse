@@ -12,7 +12,7 @@ Nothing here is writable by a user. The only user-facing read is
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
@@ -341,6 +341,20 @@ def _add_audit(
 def add_handover_audit(db: AsyncSession, user_id: int, actor_user_id: Optional[int], reason: str) -> None:
     """Office-account handover (security review M6). No commit. ``reason`` never carries a password or hash."""
     _add_audit(db, user_id, "office_handover", None, None, actor_user_id=actor_user_id, reason=reason)
+
+
+async def recent_handover(db: AsyncSession, user_id: int, hours: int = 24) -> bool:
+    """An ``office_handover`` audit row for this account in the last ``hours`` hours."""
+    since = _now() - timedelta(hours=hours)
+    row = (
+        await db.execute(
+            select(MkaUserAttributesAudit.id).where(
+                MkaUserAttributesAudit.user_id == user_id, MkaUserAttributesAudit.action == "office_handover",
+                MkaUserAttributesAudit.at >= since,
+            )
+        )
+    ).first()
+    return row is not None
 
 
 def add_handover_refused_audit(db: AsyncSession, user_id: int, actor_user_id: Optional[int], reason: str) -> None:
