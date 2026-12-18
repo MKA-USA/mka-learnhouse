@@ -174,6 +174,12 @@ class CrossOrgConflict(Exception):
     """A write would change what a user appears as in another organization."""
 
 
+async def lock_user_row(db: AsyncSession, user_id: int) -> None:
+    """``SELECT ... FOR UPDATE`` on the ``user`` row (a no-op on SQLite): the caller's check-then-write section
+    serializes with other writers of this account until its commit/rollback."""
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
 async def assert_exclusive_to_org(db: AsyncSession, user_id: int, org_id: int) -> None:
     """The attribute store is deployment-global BY DESIGN (MKA is single-org): one row per
     user, whichever org's admin writes. This guard keeps multi-org installs safe: a write
@@ -183,7 +189,7 @@ async def assert_exclusive_to_org(db: AsyncSession, user_id: int, org_id: int) -
     # and the write share one locked section, and callers re-run this check immediately
     # before committing (``_recheck_then_commit``). Residual risk: an org-join racing the
     # final re-check. Acceptable: the store is deployment-global by design (MKA is single-org).
-    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+    await lock_user_row(db, user_id)
     orgs = set(
         (await db.execute(select(UserOrganization.org_id).where(UserOrganization.user_id == user_id)))
         .scalars().all()

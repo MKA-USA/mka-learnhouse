@@ -647,6 +647,7 @@ async def api_office_handover(
             db_session, admin, int(user.id),  # type: ignore[arg-type]
             "refused: belongs to other organizations too", "This account belongs to other organizations too",
         )
+    await svc.lock_user_row(db_session, int(user.id))  # type: ignore[arg-type]  # overlapping handovers serialize here
     if not force and await svc.recent_handover(db_session, int(user.id)):  # type: ignore[arg-type]
         # a double click, or a retry after the new holder already set a password: do not randomise it again
         await _refuse_409(

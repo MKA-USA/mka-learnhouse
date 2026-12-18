@@ -351,3 +351,22 @@ async def test_the_409_refusals_are_audited_too(db, org, other_org, world, admin
     audits = await refused_audits(db)
     assert [(u, a) for u, a, _ in audits] == [(PERSONAL_ID, admin_user.id), (OFFICE_ID, admin_user.id)]
     assert "not an office account" in audits[0][2] and "other organizations" in audits[1][2]
+
+
+async def test_the_handover_locks_the_account_row_before_the_24h_check(db, org, world, admin_user):
+    """CodeRabbit (PR 82): two overlapping non-forced handovers must serialize on the account row, so the second one
+    sees the first one's audit row instead of both passing the 24-hour check."""
+    from src.tests.lock_spy import watch_row_locks
+
+    log = watch_row_locks(db)
+    real = svc.recent_handover
+
+    async def spy(session, user_id, hours=24):
+        log.append("recent_handover")
+        return await real(session, user_id, hours)
+
+    with patch.object(svc, "recent_handover", spy):
+        r, _reset, _revoke = await handover(db, admin_user, OFFICE_ID, org)
+    assert r.status_code == 200, r.text
+    locks = [i for i, e in enumerate(log) if e != "recent_handover" and "user" in e[1]]
+    assert locks and min(locks) < log.index("recent_handover")
