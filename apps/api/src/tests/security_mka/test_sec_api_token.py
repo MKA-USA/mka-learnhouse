@@ -29,30 +29,14 @@ async def seeded(db, world):
     return rows
 
 
-async def test_a_token_gets_the_report_rollup_and_no_rows(db, world, seeded):
-    async with await token_client(db, world.org.id) as c:
-        r = await c.get(f"/api/v1/mka/members{REPORT.format(slug=world.org.slug)}")
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert set(body) == AGGREGATE_KEYS, sorted(body)
-    assert "rows" not in body
-    assert body["rollup"]["overall"]["total"] == 4  # the rollup really covers the seeded roster
-    assert body["course"]["course_uuid"] == "course_sec_general" and body["lessons"]
-    for value in LEAKS:
-        assert value not in r.text, value
-
-
-async def test_a_read_only_token_gets_the_same_rollup_and_nothing_more(db, world, seeded):
-    """``TOKEN_READ`` (courses + assignments read) is enough for the report; the row suppression does not depend on
-    the token being read-only."""
-    async with await token_client(db, world.org.id, update=False) as c:
-        r = await c.get(f"/api/v1/mka/members{REPORT.format(slug=world.org.slug)}")
-    assert r.status_code == 200, r.text
-    assert set(r.json()) == AGGREGATE_KEYS
-    async with await token_client(db, world.org.id, update=True, name="full") as c:
-        r2 = await c.get(f"/api/v1/mka/members{REPORT.format(slug=world.org.slug)}")
-    assert r2.status_code == 200 and set(r2.json()) == AGGREGATE_KEYS
-    assert r.json()["rollup"] == r2.json()["rollup"]
+async def test_a_token_gets_403_on_the_report_even_with_full_access(db, world, seeded):
+    """m8 (owner decision 2026-12-18): the whole-roster rollup needs a signed-in national user, never a token."""
+    for update in (False, True):
+        async with await token_client(db, world.org.id, update=update, name=f"rep{int(update)}") as c:
+            r = await c.get(f"/api/v1/mka/members{REPORT.format(slug=world.org.slug)}")
+        assert r.status_code == 403, (update, r.text)
+        for value in LEAKS:
+            assert value not in r.text, value
 
 
 async def test_a_token_is_refused_on_the_queue_and_on_every_decision(db, world, seeded):
@@ -125,20 +109,16 @@ async def test_a_token_cannot_reach_another_orgs_report(db, world, seeded):
             assert value not in r.text
         # and org 2's own member-wide course is not reachable through org 1's token either
         r = await c.get(f"/api/v1/mka/members/report?org_slug={world.org.slug}&course_uuid=course_sec_org2")
-        assert r.status_code == 404, r.text
+        assert r.status_code == 403, r.text  # m8: tokens no longer reach the report at all
         # no org_slug at all: 422, never a guess
         assert (await c.get("/api/v1/mka/members/report?course_uuid=course_sec_general")).status_code == 422
 
 
-async def test_a_token_report_courses_list_carries_no_identity(db, world, seeded):
+async def test_a_token_report_courses_list_is_refused(db, world, seeded):
     async with await token_client(db, world.org.id, name="courses") as c:
         r = await c.get(f"/api/v1/mka/members/report/courses?org_slug={world.org.slug}")
-    assert r.status_code == 200, r.text
-    rows = r.json()
-    assert {row["course_uuid"] for row in rows} == {"course_sec_general", "course_sec_tabligh"}
-    for row in rows:
-        assert set(row) == {"course_uuid", "name", "department"}
-    for value in ("Zebraquill", "roster01.secret", "003SEC0000000", "9001001"):
+    assert r.status_code == 403, r.text
+    for value in ("Zebraquill", "roster01.secret", "003SEC0000000", "9001001", "course_sec_general"):
         assert value not in r.text
 
 

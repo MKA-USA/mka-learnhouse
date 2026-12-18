@@ -143,10 +143,12 @@ async def test_majlis_viewer_gets_only_their_majlis(db, org, regular_user):
     assert [g["majlis"] for g in r.json()["groups"]] == ["Dallas"] and r.json()["national"]["roster"] == 4
 
 
-async def test_token_reads_but_cannot_write(db, org, admin_user):
+async def test_token_can_neither_read_nor_write(db, org, admin_user):
+    """m8: org API tokens lost the national tier; goals need a signed-in national user."""
     _ids, program = await world(db, org)
     scopes = {admin_user.id: Scope("all", org.id, "token", None)}
-    assert (await call(db, admin_user.id, "get", report(org, program), scopes)).status_code == 200
+    r = await call(db, admin_user.id, "get", report(org, program), scopes)
+    assert r.status_code == 403 and r.json() == NOT_ALLOWED
     w = await call(db, admin_user.id, "patch", f"/programs/{program.program_uuid}?org_slug={org.slug}", scopes, json={"name": "x"})
     assert w.status_code == 403 and w.json() == NOT_ALLOWED
 

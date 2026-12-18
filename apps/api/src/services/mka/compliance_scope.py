@@ -101,10 +101,10 @@ class Scope:
     @property
     def national_roster(self) -> bool:
         """May this ``all`` scope read whole-roster member reports and read/write department goals? Owner decision
-        2026-12-18: superadmin, org admins, national Sadr / Motamid / Aitmad (``attributes``), and org API tokens
-        (read rollups only; goals writes already exclude tokens). NOT org maintainers or custom roles carrying
-        ``organizations.action_update`` (``maintainer_role`` / ``org_update_right``). Other kinds are unaffected."""
-        return self.kind != "all" or self.source in {"superadmin", "token", "admin_role", "attributes"}
+        2026-12-18: superadmin, org admins and national Sadr / Motamid / Aitmad (``attributes``); department heads
+        keep their own department through ``filtered`` scopes. NOT org API tokens (even Full Access: m8), org
+        maintainers or custom roles carrying ``organizations.action_update``. Other kinds are unaffected."""
+        return self.kind != "all" or self.source in {"superadmin", "admin_role", "attributes"}
 
     def allows(self, course_id: int) -> bool:
         if self.kind in ("all", "filtered"):  # a filtered viewer sees the courses; their ROWS are what is limited

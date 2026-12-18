@@ -73,12 +73,12 @@ async def test_report_majlis_and_region_tiers_count_only_served_rows(db, org, re
         assert_no_pii(r)
 
 
-async def test_report_token_is_logged_with_zero_rows(db, org):
+async def test_report_token_is_refused_and_logs_nothing(db, org):
+    """m8: a token no longer reads the whole-roster report, so there is nothing to audit."""
     async with await token_client(db, org, update=False) as c:
         r = await c.get(f"{BASE}{report(org)}")
-    assert r.status_code == 200 and "rows" not in r.json()
-    (row,) = await rows(db)
-    assert (row.tier, row.row_count, row.actor_user_id, row.action) == ("token", 0, None, "view_report")
+    assert r.status_code == 403
+    assert await rows(db) == []
 
 
 async def test_queue_list_writes_one_row_with_state_filter(db, org, admin_user):

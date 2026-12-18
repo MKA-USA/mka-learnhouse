@@ -77,3 +77,30 @@ async def test_a_department_head_keeps_their_own_department(db, world):
     assert (await goals(db, uid, "get", f"/departments?org_slug={world.org.slug}")).status_code == 200
     r = await members(db, uid, "get", f"/report?org_slug={world.org.slug}&course_uuid=course_sec_tabligh")
     assert r.status_code == 200, r.text
+
+
+# --- m8 (owner decision): org API tokens lose the national tier ------------------------------------------------------
+
+
+@pytest.mark.parametrize("update", [False, True])
+async def test_an_api_token_gets_403_on_the_whole_roster_report(db, world, update):
+    from src.tests.security_mka.conftest import token_client
+
+    async with await token_client(db, world.org.id, update=update, name=f"rep{int(update)}") as c:
+        for path in (report_path(world), f"/report/courses?org_slug={world.org.slug}"):
+            r = await c.get(f"/api/v1/mka/members{path}")
+            assert r.status_code == 403, (path, r.text)
+
+
+@pytest.mark.parametrize("update", [False, True])
+async def test_an_api_token_gets_403_on_goals_read_and_write(db, world, update):
+    from src.tests.security_mka.conftest import token_client
+
+    org = world.org.slug
+    async with await token_client(db, world.org.id, update=update, name=f"goal{int(update)}") as c:
+        assert (await c.get(f"{GOALS_BASE}/departments?org_slug={org}")).status_code == 403
+        made = await c.post(f"{GOALS_BASE}/programs?org_slug={org}",
+                            json={"department": "tabligh", "name": "X", "term": "2026-27", "course_ids": [1]})
+        assert made.status_code == 403, made.text
+        assert (await c.patch(f"{GOALS_BASE}/programs/program_nope?org_slug={org}", json={"name": "Y"})).status_code == 403
+        assert (await c.delete(f"{GOALS_BASE}/programs/program_nope?org_slug={org}")).status_code == 403
