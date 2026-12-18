@@ -474,24 +474,6 @@ async def flagged_members(db: AsyncSession, org_id: int) -> list[MkaMember]:
     )
 
 
-async def closed_dispute_members(db: AsyncSession, org_id: int) -> list[MkaMember]:
-    """Members whose dispute the roster-email owner closed by confirming an account in the last 30 days (audit
-    ``dispute_closed_by_owner``): the digest says so, so the losing claimant's Qaid is not left guessing."""
-    return list(
-        (
-            await db.execute(
-                select(MkaMember)
-                .join(MkaMemberAudit, MkaMemberAudit.member_id == MkaMember.id)
-                .where(
-                    MkaMember.org_id == org_id,
-                    MkaMemberAudit.action == "dispute_closed_by_owner",
-                    MkaMemberAudit.created_at >= utcnow() - timedelta(days=30),  # type: ignore[operator]
-                )
-            )
-        ).scalars().unique().all()
-    )
-
-
 async def claims_waiting_for(db: AsyncSession, org_id: int, user_id: Optional[int], claim_members: list[MkaMember]) -> int:
     """How many of ``claim_members`` (from :func:`pending_claim_members`) this recipient may decide. Fails closed:
     no account, or any error resolving the scope, counts as 0 (a digest line is never worth failing a send) and the
