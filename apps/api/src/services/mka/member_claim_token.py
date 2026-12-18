@@ -113,6 +113,11 @@ async def mint_token(db: AsyncSession, member: MkaMember, issued_by: int) -> tup
     now = utcnow()
     expires_at = now + TOKEN_TTL
     # One live link per member: a new one kills every earlier unredeemed link (a leaked/forwarded old link dies)
+    # Lock the member row first (and refresh it: claim_epoch may have moved) so two concurrent mints serialize and the
+    # second one revokes the first one's link. Held until the commit below.
+    await db.execute(
+        select(MkaMember).where(MkaMember.id == member.id).with_for_update().execution_options(populate_existing=True)
+    )
     superseded = await _revoke_open(db, member.id, now)
     if superseded:
         await audit(

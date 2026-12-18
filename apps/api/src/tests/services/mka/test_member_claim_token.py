@@ -545,3 +545,23 @@ async def test_a_refused_provisional_link_does_not_use_up_the_token(db, org, mai
     assert (await db.get(MkaMember, mid, populate_existing=True)).user_id is None
     assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is None
     assert len(await audits(db, "claim_link_rejected")) == 1
+
+
+async def test_minting_locks_the_member_row_before_revoking_open_links(db, org, mail):
+    """CodeRabbit (PR 82): two concurrent mints for one member must serialize, or both commit a live link and the
+    older one is never revoked."""
+    from src.tests.lock_spy import watch_row_locks
+
+    qaid = await mk_user(db, org.id, 1)
+    m = await mk_member(db, org.id)
+    log = watch_row_locks(db)
+    real = mct._revoke_open
+
+    async def spy(session, member_id, now):
+        log.append("revoke_open")
+        return await real(session, member_id, now)
+
+    with patch.object(mct, "_revoke_open", spy):
+        await mct.mint_token(db, m, qaid.id)
+    locks = [i for i, e in enumerate(log) if e != "revoke_open" and "mka_member" in e[1]]
+    assert locks and min(locks) < log.index("revoke_open")
