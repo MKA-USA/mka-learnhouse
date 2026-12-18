@@ -17,7 +17,7 @@ from src.db.mka_goals import MkaGoalProgram, MkaGoalSnapshot
 from src.services.mka.compliance_scope import Scope
 from src.services.mka.goals_calendar import cutoff, term_of
 from src.services.mka.goals_metrics import Cell, reconstruct
-from src.services.mka.goals_programs import ensure_default_programs, list_milestones
+from src.services.mka.goals_programs import ensure_default_programs
 
 
 def _now() -> str:
@@ -32,28 +32,14 @@ async def write_snapshots(
     Idempotent: deletes existing rows for (program_id, snapshot_date) before inserting. ``dry_run`` counts but writes
     nothing (including skipping ``ensure_default_programs``).
     """
-    # Count programs that would be created without actually creating them when dry_run.
-    if dry_run:
-        term = term_of(day)
-        programs = (
-            await db.execute(
-                select(MkaGoalProgram).where(
-                    MkaGoalProgram.org_id == org_id, MkaGoalProgram.term == term
-                )
-            )
-        ).scalars().all()
-        program_count = len(programs)
-    else:
-        created = await ensure_default_programs(db, org_id, day)  # noqa: F841
-        term = term_of(day)
-        programs = (
-            await db.execute(
-                select(MkaGoalProgram).where(
-                    MkaGoalProgram.org_id == org_id, MkaGoalProgram.term == term
-                )
-            )
-        ).scalars().all()
-        program_count = len(programs)
+    if not dry_run:
+        await ensure_default_programs(db, org_id, day)
+    programs = (
+        await db.execute(
+            select(MkaGoalProgram).where(MkaGoalProgram.org_id == org_id, MkaGoalProgram.term == term_of(day))
+        )
+    ).scalars().all()
+    program_count = len(programs)
 
     scope = Scope("all", org_id, "cron")
     day_str = day.isoformat()
@@ -63,8 +49,6 @@ async def write_snapshots(
     for program in programs:
         data = await reconstruct(db, scope, program, [c], with_scores=True)
         cells = data[c]
-        milestones = await list_milestones(db, program)
-        ms_ids = [m.id for m in milestones]
 
         if not dry_run:
             await db.execute(
@@ -75,7 +59,8 @@ async def write_snapshots(
             )
 
         for cell in cells:
-            ms_json = {str(mid): cell.milestones.get(mid, 0) for mid in ms_ids}
+            # Valid milestones only (reconstruct seeds them with 0); invalid ones stay absent so M1 reports None.
+            ms_json = {str(mid): cnt for mid, cnt in cell.milestones.items()}
             passed_json = {str(aid): cnt for aid, cnt in cell.passed.items()}
             row = MkaGoalSnapshot(
                 org_id=org_id,
@@ -120,8 +105,8 @@ async def cells_at(
 
     The source map says where each metric came from: ``"snapshot"`` for metrics stored in the snapshot,
     ``"reconstructed"`` for milestone ids that were not present in the snapshot JSON (created after the snapshot).
-    Scope filtering: ``kind == "filtered"`` with ``filter_field`` region/majlis keeps only matching rows; a department
-    filter keeps all rows (programs are org-wide, the snapshot rows carry region/majlis).
+    Scope filtering: ``filtered`` + region/majlis keeps matching rows; a department filter keeps all rows; any other
+    field or an empty value yields no rows (fails closed).
     """
     day_str = day.isoformat()
     rows = (
@@ -136,18 +121,15 @@ async def cells_at(
     if not rows:
         return None
 
-    # Apply scope filtering
+    # Scope filtering mirrors member_reports._scope_clauses: fails closed on an unknown field or empty value.
     filtered_rows = list(rows)
-    if scope.kind == "filtered" and scope.filter_field in ("region", "majlis"):
+    if scope.kind == "filtered" and scope.filter_field != "department":
         wanted = (scope.filter_value or "").strip().casefold()
-        if not wanted:
-            filtered_rows = []
-        else:
+        if scope.filter_field in ("region", "majlis") and wanted:
             col = scope.filter_field
-            filtered_rows = [
-                r for r in rows
-                if (getattr(r, col) or "").strip().casefold() == wanted
-            ]
+            filtered_rows = [r for r in rows if (getattr(r, col) or "").strip().casefold() == wanted]
+        else:
+            filtered_rows = []
 
     cells: list[Cell] = []
     for r in filtered_rows:

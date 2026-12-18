@@ -7,10 +7,11 @@ from datetime import date, datetime
 from sqlalchemy import delete, insert
 from sqlmodel import select
 
-from src.db.mka_goals import MkaGoalSnapshot
+from src.db.mka_goals import MkaGoalMilestone, MkaGoalSnapshot
 from src.db.mka_member import MkaMember, MkaMemberCourse
 from src.db.trail_steps import TrailStep
 from src.services.mka.compliance_scope import Scope
+from src.services.mka.goals_metrics import summarize
 from src.services.mka.goals_programs import add_milestone, create_program
 from src.services.mka.goals_snapshots import cells_at, write_snapshots
 from src.tests.routers.mka_compliance_world import NOW, add_course, add_user
@@ -194,3 +195,48 @@ async def test_cells_at_returns_none_when_no_snapshot(db, org):
     _ids, program = await _setup_program(db, org)
     result = await cells_at(db, ALL(org), program, date(2099, 1, 1), [], [])
     assert result is None
+
+
+async def test_cells_at_unknown_filter_fails_closed(db, org):
+    _ids, program = await _setup_program(db, org)
+    await add_user(db, org.id, 11, "u11@example.invalid")
+    await _add_members(db, [_member(org.id, 1, user_id=11)])
+    day = date(2027, 1, 31)
+    await write_snapshots(db, org.id, day, dry_run=False)
+
+    def filtered(field, value):
+        return Scope("filtered", org.id, "attribute_filter", 7, filter_field=field, filter_value=value)
+
+    for scope in (filtered(None, "Dallas"), filtered("tanzeem", "khuddam"), filtered("majlis", ""), filtered("region", None)):
+        result = await cells_at(db, scope, program, day, [], [])
+        assert result is not None
+        assert result[0] == []
+
+    # A department filter limits courses, not members: all rows stay.
+    result = await cells_at(db, filtered("department", "Tarbiyyat"), program, day, [], [])
+    assert result is not None and len(result[0]) == 1
+
+
+async def test_invalid_milestone_stays_absent_in_snapshot(db, org):
+    ids, program = await _setup_program(db, org)
+    good = await add_milestone(db, ALL(org), program, name="Half", anchor_activity_id=ids[1])
+    other_ids = await add_course(db, org.id, 99, "course_other", "Other", 1, base=900)
+    bad = MkaGoalMilestone(program_id=program.id, name="Bad", anchor_activity_id=other_ids[0],
+                           created_at=datetime.now().isoformat())
+    db.add(bad)
+    await db.commit()
+    await db.refresh(bad)
+
+    await add_user(db, org.id, 11, "u11@example.invalid")
+    await _add_members(db, [_member(org.id, 1, user_id=11)])
+    day = date(2027, 1, 31)
+    await write_snapshots(db, org.id, day, dry_run=False)
+
+    result = await cells_at(db, ALL(org), program, day, [good.id, bad.id], [])
+    assert result is not None
+    cells, _ = result
+    assert all(bad.id not in c.milestones for c in cells)
+    assert all(good.id in c.milestones for c in cells)
+    s = summarize(cells, [good.id, bad.id], [])
+    assert s["m1"][bad.id] is None
+    assert s["m1"][good.id] == 0.0
