@@ -49,6 +49,7 @@ import { MilestoneFunnel } from './MilestoneFunnel'
 import { RegionTable } from './RegionTable'
 import { SeriesChart } from './SeriesChart'
 import { GoalsErrorState, GoalsFrame, linkBtn, PageLoading } from './states'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 const TODAY = 'today'
 const CUSTOM = 'custom'
@@ -161,7 +162,7 @@ export default function ProgramReport({
             <SelectTrigger aria-label="As of" className="h-9 w-64 bg-white">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className={PORTAL_PRIVACY_CLASSES}>
               {options.map((o) => (
                 <SelectItem
                   key={o.label}
@@ -295,7 +296,7 @@ export default function ProgramReport({
                     >
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className={PORTAL_PRIVACY_CLASSES}>
                       {validMilestones.map((m) => (
                         <SelectItem key={m.id} value={String(m.id)}>
                           {m.name}

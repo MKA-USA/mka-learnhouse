@@ -23,6 +23,7 @@ import { createProgram, goalsKeys, GoalsApiError } from '@services/mka/goals'
 import { useDepartmentCourses, useGoalsToken } from './hooks'
 import { MEMBER_COURSES_HELP } from './format'
 import { termOf } from './logic'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 export function NewProgramDialog({
   orgslug,
@@ -89,7 +90,7 @@ export function NewProgramDialog({
           New program
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className={PORTAL_PRIVACY_CLASSES}>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>New program</DialogTitle>
