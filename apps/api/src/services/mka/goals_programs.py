@@ -287,10 +287,15 @@ async def copy_to_next_term(db: AsyncSession, scope: Scope, program: MkaGoalProg
 # --- lessons and milestones ----------------------------------------------------------------------------------------
 
 
-async def program_lessons(db: AsyncSession, program: MkaGoalProgram) -> list[dict]:
-    """Published lessons of the program's courses: courses in ``position`` order, ``index`` runs 0.. across all of them."""
+async def program_lessons(
+    db: AsyncSession, program: MkaGoalProgram, course_ids: Optional[list[int]] = None
+) -> list[dict]:
+    """Published lessons of the program's courses: courses in ``position`` order, ``index`` runs 0.. across all of them.
+
+    Pass ``course_ids`` (from ``program_course_ids``) to skip re-reading them.
+    """
     lessons: list[dict] = []
-    for course_id in await program_course_ids(db, program):
+    for course_id in course_ids if course_ids is not None else await program_course_ids(db, program):
         for a in await course_activities(db, course_id, program.org_id):
             lessons.append({
                 "activity_id": a["activity_id"], "activity_uuid": a["activity_uuid"], "name": a["name"],

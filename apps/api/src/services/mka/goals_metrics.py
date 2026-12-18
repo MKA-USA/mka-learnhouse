@@ -181,11 +181,15 @@ async def reconstruct(
     *,
     with_scores: bool,
 ) -> dict[str, list[Cell]]:
-    """Per-cutoff lists of per-(region, majlis) cells. Fixed query count regardless of roster size."""
+    """Per-cutoff lists of per-(region, majlis) cells. Fixed query count regardless of roster size.
+
+    Scores are current values, not as-of values: pass ``with_scores=True`` only for today's cutoff.
+    """
     if len(cutoffs) > MAX_CUTOFFS:
         raise HTTPException(status_code=422, detail=f"Too many cutoffs (max {MAX_CUTOFFS})")
 
-    lessons = await program_lessons(db, program)
+    course_ids = await program_course_ids(db, program)
+    lessons = await program_lessons(db, program, course_ids)
     milestones = await list_milestones(db, program)
 
     valid_ms: list[tuple[int, list[int]]] = []
@@ -215,9 +219,8 @@ async def reconstruct(
     scores: dict[int, float] = {}
     passed_data: dict[int, set[int]] = {}
     if with_scores:
-        cids = await program_course_ids(db, program)
-        if cids and linked_ids:
-            scores, passed_data = await _score_data(db, cids, linked_ids)
+        if course_ids and linked_ids:
+            scores, passed_data = await _score_data(db, course_ids, linked_ids)
 
     result: dict[str, list[Cell]] = {c: [] for c in cutoffs}
     cell_map: dict[str, dict[tuple[str, str], Cell]] = {c: {} for c in cutoffs}

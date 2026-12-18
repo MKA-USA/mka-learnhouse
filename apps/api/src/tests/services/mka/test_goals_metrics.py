@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-import pytest
 from sqlalchemy import event, insert
 from sqlmodel import select
 
@@ -155,10 +154,36 @@ async def test_cutoff_excludes_later_steps(db, org):
 
 
 async def test_duplicate_steps_counted_once(db, org):
-    pytest.skip(
-        "TrailStep has a unique constraint on (trailrun_id, activity_id, user_id) "
-        "that blocks duplicate insertion on SQLite"
-    )
+    ids, program = await _setup_program(db, org, n_lessons=4)
+    milestone = await add_milestone(db, ALL(org), program, name="Half", anchor_activity_id=ids[1])
+    await add_user(db, org.id, 11, "u11@example.invalid")
+    await _add_members(db, [_member(org.id, 1, user_id=11)])
+    await _add_step(db, org.id, 11, 1, 101, "2027-01-15")
+
+    # Same (user, activity) completed again through a SECOND Trail + TrailRun (the unique keys are per trail/run).
+    trail = Trail(id=9011, user_id=11, org_id=org.id, trail_uuid="trail_dup_11", creation_date=NOW, update_date=NOW)
+    db.add(trail)
+    await db.commit()
+    run2 = TrailRun(trail_id=trail.id, course_id=1, org_id=org.id, user_id=11,
+                    status=StatusEnum.STATUS_IN_PROGRESS, creation_date=NOW, update_date=NOW)
+    db.add(run2)
+    await db.commit()
+    await db.refresh(run2)
+    db.add(TrailStep(complete=True, teacher_verified=False, grade="", data={},
+                     trailrun_id=run2.id, trail_id=trail.id, activity_id=101, course_id=1,
+                     org_id=org.id, user_id=11, creation_date="2027-01-16 10:00:00.000000",
+                     update_date="2027-01-16 10:00:00.000000"))
+    await db.commit()
+    rows = (await db.execute(select(TrailStep).where(TrailStep.user_id == 11, TrailStep.activity_id == 101))).scalars().all()
+    assert len(rows) == 2
+
+    c = cutoff(date(2027, 1, 31))
+    data = await reconstruct(db, ALL(org), program, [c], with_scores=False)
+    cell = data[c][0]
+    assert cell.lessons_done_sum == 1
+    assert cell.in_progress == 1
+    s = summarize(data[c], [milestone.id], [])
+    assert s["m1"][milestone.id] == 0.0  # prefix needs 101 and 102
 
 
 async def test_incomplete_step_ignored(db, org):
@@ -377,6 +402,7 @@ async def test_query_budget_constant(db, org, engine):
             db, ALL(org), department="Tarbiyyat", term="2026-27", name="QB Course",
             objective=None, course_ids=[1],
         )
+        await add_milestone(db, ALL(org), program, name="QB half", anchor_activity_id=102)
 
         statements: list[str] = []
         sync_engine = engine.sync_engine
@@ -386,7 +412,7 @@ async def test_query_budget_constant(db, org, engine):
         event.listen(sync_engine, "before_cursor_execute", listener)
         try:
             c = cutoff(date(2027, 1, 31))
-            await reconstruct(db, ALL(org), program, [c], with_scores=False)
+            await reconstruct(db, ALL(org), program, [c], with_scores=True)
         finally:
             event.remove(sync_engine, "before_cursor_execute", listener)
 
@@ -401,7 +427,8 @@ async def test_query_budget_constant(db, org, engine):
     count_10 = await _populate_and_measure(10, uid_start=10000, member_start=1)
 
     # Clean up member-related data only (keep course/program structure)
-    from src.db.mka_goals import MkaGoalProgram, MkaGoalProgramCourse
+    from src.db.mka_goals import MkaGoalMilestone, MkaGoalProgram, MkaGoalProgramCourse
+    await db.execute(delete(MkaGoalMilestone))
     await db.execute(delete(MkaGoalProgramCourse))
     await db.execute(delete(MkaGoalProgram))
     await db.execute(delete(TrailStep))
@@ -416,3 +443,4 @@ async def test_query_budget_constant(db, org, engine):
     count_1000 = await _populate_and_measure(1000, uid_start=20000, member_start=100)
 
     assert count_10 == count_1000, f"Query count differs: {count_10} vs {count_1000}"
+    assert count_1000 <= 6, f"Query budget exceeded: {count_1000}"
