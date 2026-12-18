@@ -318,9 +318,12 @@ async def upsert_profile_with_claim(
     if actor == "self":
         stored_amc = row.amc_id if row is not None else None
         member = await _linked_member(db_session, user_id)
+        # M2: only a CONFIRMED link locks majlis/tanzeem. While the link is provisional the account must be
+        # indistinguishable from one with a pending claim (no 422 only the hit would see).
+        locked = member is not None and member.link_status != "provisional"
         if data.amc_id is not None and data.amc_id != stored_amc and member is None:
             claim_amc_id = data.amc_id  # an already-linked user has nothing to claim
-        if member is not None:
+        if locked:
             if data.tanzeem == Tanzeem.TIFL.value:
                 raise _locked_field_error("tanzeem", "Tanzeem comes from Salesforce; contact your Qaid to change it")
             # majlis/tanzeem come from the roster: keep the stored values rather than erroring

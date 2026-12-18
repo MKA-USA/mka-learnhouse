@@ -63,12 +63,13 @@ async def api_put_me(
     every outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited)."""
     uid = _uid(current_user)
     _row, claim_amc_id = await upsert_profile_with_claim(db_session, uid, body)
-    # Read BEFORE the claim runs: a link rewrites amc_id / majlis / region / tanzeem from the roster, so reading after
-    # would show the claim outcome. Every outcome answers with the profile as it was saved.
-    out = await profile_status(db_session, uid)
     outcome = None
     if claim_amc_id:
         outcome = await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
+    # M2: read AFTER the claim and through the same helper as GET /me. Every claim attempt leaves the account "in
+    # flight", so a hit, a miss, an unknown AMC, a contest and a rate limit all answer with the same blanked profile,
+    # on this save and on every later one while the claim is open.
+    out = await self_profile_status(db_session, uid)
     if body.amc_id:
         # "office_account" is the one distinct answer: it depends only on the account, never on the AMC ID.
         out["claim"] = "office_account" if outcome == "office_account" else "submitted"
