@@ -32,8 +32,6 @@ def ALL(org):  # noqa: N802
 def MAJLIS(org, m):  # noqa: N802
     return Scope("filtered", org.id, "attribute_filter", 7, filter_field="majlis", filter_value=m)
 
-MEMBER_ROWS: list = []
-
 
 def _member(org_id: int, n: int, *, majlis: str = "Dallas", region: str = "Gulf", user_id=None, link_status=None):
     return {
@@ -214,8 +212,6 @@ async def test_incomplete_step_ignored(db, org):
 
 async def test_empty_program_and_empty_scope_give_none(db, org):
     # Empty program: no courses, no lessons
-    program = await create_program.__wrapped__(db, ALL(org), department="Tarbiyyat", term="2026-27",
-                                                name="Empty", objective=None, course_ids=[]) if hasattr(create_program, "__wrapped__") else None
     # create_program requires at least one course, so we build one manually
     from src.db.mka_goals import MkaGoalProgram
     now = datetime.now().isoformat()
@@ -342,6 +338,47 @@ async def test_scores_graded_only_and_coverage(db, org):
     assert s["m5"] == 70.0  # mean(80, 60)
     assert s["m5_coverage"] == {"scored": 2, "roster": 4}
     assert s["m5p"][501] == 25.0  # 1 of 4 passed (only uid 21 with 80% >= threshold 70)
+
+
+async def test_null_ungraded_assignment_is_scored(db, org):
+    ids, program = await _setup_program(db, org, n_lessons=1)
+    await add_user(db, org.id, 31, "u31@example.invalid")
+    await _add_members(db, [_member(org.id, 1, user_id=31)])
+    db.add(Assignment(id=511, title="A", description="d", grading_type=GradingTypeEnum.PERCENTAGE,
+                      org_id=org.id, course_id=1, chapter_id=1, activity_id=ids[0],
+                      assignment_uuid="asg_511", ungraded=None, creation_date=NOW, update_date=NOW))
+    db.add(AssignmentTask(id=611, assignment_task_uuid="at_611", assignment_id=511, org_id=org.id,
+                          course_id=1, chapter_id=1, activity_id=ids[0], max_grade_value=100,
+                          title="T", description="d", hint="h",
+                          assignment_type=AssignmentTaskTypeEnum.NUMBER_ANSWER,
+                          creation_date=NOW, update_date=NOW))
+    db.add(AssignmentUserSubmission(
+        user_id=31, assignment_id=511, grade=90, submission_status=AssignmentUserSubmissionStatus.GRADED,
+        attempt_number=1, creation_date=NOW, update_date=NOW, assignmentusersubmission_uuid="aus_31_511"))
+    await db.commit()
+
+    c = cutoff(date(2027, 1, 31))
+    data = await reconstruct(db, ALL(org), program, [c], with_scores=True)
+    s = summarize(data[c], [], [511])
+    assert s["m5"] == 90.0
+    assert s["m5_coverage"] == {"scored": 1, "roster": 1}
+
+
+async def test_provisional_link_counts_as_claimed_and_unconfirmed(db, org):
+    _ids, program = await _setup_program(db, org, n_lessons=2)
+    for uid in (41, 42):
+        await add_user(db, org.id, uid, f"u{uid}@example.invalid")
+    await _add_members(db, [
+        _member(org.id, 1, user_id=41, link_status="provisional"),
+        _member(org.id, 2, user_id=42, link_status="confirmed"),
+        _member(org.id, 3),
+    ])
+    c = cutoff(date(2027, 1, 31))
+    data = await reconstruct(db, ALL(org), program, [c], with_scores=False)
+    s = summarize(data[c], [], [])
+    assert s["claimed"] == 2
+    assert s["unconfirmed"] == 1
+    assert s["not_claimed"] == 1
 
 
 async def test_scope_majlis_viewer_sees_only_own_cells(db, org):

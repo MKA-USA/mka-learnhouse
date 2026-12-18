@@ -151,7 +151,7 @@ async def _score_data(
             AssignmentUserSubmission.submission_status == AssignmentUserSubmissionStatus.GRADED,
             AssignmentUserSubmission.user_id.in_(user_ids),
             Assignment.course_id.in_(course_ids),
-            Assignment.ungraded.is_(False),
+            Assignment.ungraded.is_not(True),  # NULL counts as graded (upstream treats None as graded)
             task_sum.c.sum_max > 0,
         )
     )
