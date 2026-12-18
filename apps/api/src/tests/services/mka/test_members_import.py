@@ -297,3 +297,26 @@ async def test_import_after_unlink_does_not_restore_profile_amc(db, org, regular
     prof = await db.get(MkaUserProfile, uid)
     await db.refresh(prof)
     assert prof.amc_id is None
+
+
+async def test_reimport_skips_a_provisional_link_without_counting_or_syncing_it(db, org, regular_user, monkeypatch):
+    """Round 3, m1: a provisional link takes no roster values (they land at confirmation), so the import must neither
+    count it as a profile update nor trigger a group sync for it."""
+    calls = []
+
+    async def fake_sync(_db, user_id):
+        calls.append(user_id)
+
+    monkeypatch.setattr("src.services.mka.members_import.sync_member_groups_after_save", fake_sync)
+    await do_import(db, org, [row(1, amc="101", majlis="Chicago")])
+    m = (await members(db, org))[0]
+    m.user_id, m.link_status = regular_user.id, "provisional"
+    db.add(MkaUserProfile(user_id=regular_user.id, majlis="Chicago", region="Midwest", amc_id=None))
+    await db.commit()
+    uid = regular_user.id
+    report = await do_import(db, org, [row(1, amc="101", majlis="Dallas")])
+    assert report.profile_updates == 0
+    assert calls == []
+    prof = await db.get(MkaUserProfile, uid)
+    await db.refresh(prof)
+    assert (prof.majlis, prof.amc_id) == ("Chicago", None)
