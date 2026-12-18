@@ -17,7 +17,7 @@ from src.db.mka_goals import MkaGoalProgram, MkaGoalSnapshot
 from src.services.mka.compliance_scope import Scope
 from src.services.mka.goals_calendar import cutoff, term_of
 from src.services.mka.goals_metrics import Cell, reconstruct
-from src.services.mka.goals_programs import ensure_default_programs
+from src.services.mka.goals_programs import can_read, ensure_default_programs
 
 
 def _now() -> str:
@@ -109,9 +109,14 @@ async def cells_at(
     field or an empty value yields no rows (fails closed).
     """
     day_str = day.isoformat()
+    if scope.org_id != program.org_id or not can_read(scope, program):
+        # Fail closed: foreign org, none/own, or a department viewer of another department see no rows.
+        return [], {"m2": "snapshot", "m3": "snapshot", "m4": "snapshot", "m5": "snapshot", "m5p": "snapshot",
+                    **{f"m1:{mid}": "reconstructed" for mid in milestone_ids}}
     rows = (
         await db.execute(
             select(MkaGoalSnapshot).where(
+                MkaGoalSnapshot.org_id == scope.org_id,
                 MkaGoalSnapshot.program_id == program.id,
                 MkaGoalSnapshot.snapshot_date == day_str,
             )
@@ -121,7 +126,7 @@ async def cells_at(
     if not rows:
         return None
 
-    # Scope filtering mirrors member_reports._scope_clauses: fails closed on an unknown field or empty value.
+    # Row scoping mirrors member_reports._scope_clauses: fails closed on an unknown field or empty value.
     filtered_rows = list(rows)
     if scope.kind == "filtered" and scope.filter_field != "department":
         wanted = (scope.filter_value or "").strip().casefold()

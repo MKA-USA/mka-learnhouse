@@ -12,7 +12,7 @@ from src.db.mka_member import MkaMember, MkaMemberCourse
 from src.db.trail_steps import TrailStep
 from src.services.mka.compliance_scope import Scope
 from src.services.mka.goals_metrics import summarize
-from src.services.mka.goals_programs import add_milestone, create_program
+from src.services.mka.goals_programs import add_milestone, can_read, create_program
 from src.services.mka.goals_snapshots import cells_at, write_snapshots
 from src.tests.routers.mka_compliance_world import NOW, add_course, add_user
 
@@ -240,3 +240,33 @@ async def test_invalid_milestone_stays_absent_in_snapshot(db, org):
     s = summarize(cells, [good.id, bad.id], [])
     assert s["m1"][bad.id] is None
     assert s["m1"][good.id] == 0.0
+
+
+async def _snapshotted(db, org):
+    _ids, program = await _setup_program(db, org)
+    await add_user(db, org.id, 11, "u11@example.invalid")
+    await _add_members(db, [_member(org.id, 1, user_id=11)])
+    day = date(2027, 1, 31)
+    await write_snapshots(db, org.id, day, dry_run=False)
+    return program, day
+
+
+async def test_cells_at_foreign_org_scope_gets_no_rows(db, org):
+    program, day = await _snapshotted(db, org)
+    foreign = Scope("all", org.id + 999, "admin_role", 1)
+    result = await cells_at(db, foreign, program, day, [], [])
+    assert result is None or result[0] == []
+
+
+async def test_cells_at_none_scope_gets_no_rows(db, org):
+    program, day = await _snapshotted(db, org)
+    result = await cells_at(db, Scope("none", org.id, "none"), program, day, [], [])
+    assert result is not None and result[0] == []
+
+
+async def test_cells_at_own_scope_follows_can_read(db, org):
+    program, day = await _snapshotted(db, org)
+    own = Scope("own", org.id, "author", 5, own_course_ids=frozenset({1}))
+    assert can_read(own, program) is False
+    result = await cells_at(db, own, program, day, [], [])
+    assert result is not None and result[0] == []
