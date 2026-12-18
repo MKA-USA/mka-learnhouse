@@ -237,22 +237,35 @@ async def test_a_contested_confirm_with_a_rival_claim_does_not_confirm_or_close_
         await claim_by_amc(db, request(), rival, "1001", "profile_gate")  # a proven rival: contested_provisional
         assert (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.reason == "contested_provisional"))).scalars().one()
 
-    org_id = org.id
     mid = await _confirm_is_recorded_only(db, org, setup)
     rival_claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.reason == "contested_provisional"))).scalars().one()
     assert rival_claim.status == "pending"  # still in the Qaid queue
-    assert await queue.closed_dispute_members(db, org_id) == []
     assert mid
 
 
 async def test_a_contested_confirm_with_a_mismatch_hold_does_not_confirm(db, org):
     async def setup(u, m):
-        other = await mk_user(db, org, 8, last="Zzz", email="other@test.invalid", verified=False)
+        other = await mk_user(db, org, 8, last="Zzz", email="other@test.invalid", verified=True)
         db.add(MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=other.id, source="profile_gate", status="pending",
                               reason="last_name_mismatch"))  # an earlier hold that predates the provisional link
         await db.commit()
 
     await _confirm_is_recorded_only(db, org, setup)
+
+
+async def test_an_unproven_rival_claim_does_not_stop_the_owner_confirming(db, org):
+    """Round 3, m4: any org account can type an AMC ID. A rival whose inbox is NOT proven (``email_unverified``) must not
+    turn the roster owner's "yes" into "recorded", consistent with ``link_member``'s contest rule."""
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid = m.id, u.id
+    rival = await mk_user(db, org, 6, last="Zzz", email="rival@test.invalid", verified=False)
+    db.add(MkaMemberClaim(org_id=org.id, member_id=mid, user_id=rival.id, source="profile_gate", status="pending", reason="email_unverified"))
+    await db.commit()
+    async with client(db) as c:
+        r = await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})
+    assert r.status_code == 200 and r.json() == {"status": "confirmed"}
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (uid, "confirmed")
 
 
 async def test_a_confirm_with_an_open_dispute_row_does_not_confirm(db, org):

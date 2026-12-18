@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import update
 
-from src.db.mka_member import MkaMemberAudit, MkaMemberClaim, utcnow
+from src.db.mka_member import MkaMemberAudit, MkaMemberClaim
 from src.services.mka import member_queue as queue
 from src.services.mka.member_link import link_member
 from src.tests.security_mka.conftest import PROFILE_BASE, mk_user, put_profile, session_client

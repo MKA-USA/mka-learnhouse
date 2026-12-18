@@ -45,7 +45,7 @@ from src.services.mka import automation_config as cfg
 from src.services.mka.automation_send import _is_suppressed
 from src.services.mka.automation_templates import _esc, _plain, _url
 from src.services.mka.member_claim_token import ClaimSecretMissing, _b64, _secret, _ts, _unb64
-from src.services.mka.member_link import CONTESTED_REASON, apply_confirmed_link, audit, resync_groups, unlink_in_transaction
+from src.services.mka.member_link import _proven_users, apply_confirmed_link, audit, resync_groups, unlink_in_transaction
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 
@@ -348,12 +348,17 @@ async def describe(db: AsyncSession, token: str, action: str) -> Optional[dict]:
 
 
 async def _is_contested(db: AsyncSession, member_id: int, holder: int) -> bool:
-    """An open dispute (a ``contested_provisional`` claim), a last-name mismatch hold, or any pending claim by another
-    account (more than one pending claimant). The owner's "yes" cannot settle any of these."""
-    pending = (
-        await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.status == "pending"))
-    ).scalars().all()
-    return any(c.user_id != holder or c.reason in (CONTESTED_REASON, "last_name_mismatch") for c in pending)
+    """Another account has a pending claim on the member AND has proven its inbox (verified email). That is a real
+    dispute the owner's "yes" cannot settle. An unproven claimant (``email_unverified``: anybody can type an AMC ID)
+    blocks nothing, the same rule ``link_member`` uses when it decides on a contest."""
+    rivals = [
+        int(c.user_id)
+        for c in (
+            await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.status == "pending"))
+        ).scalars().all()
+        if c.user_id != holder
+    ]
+    return bool(rivals) and bool(await _proven_users(db, rivals))
 
 
 async def _burn_one(db: AsyncSession, jti: str) -> bool:
