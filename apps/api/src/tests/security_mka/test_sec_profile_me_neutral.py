@@ -15,8 +15,8 @@ from src.db.mka_member import MkaMemberAudit, MkaMemberClaim
 from src.services.mka import member_queue as queue
 from src.services.mka.member_link import link_member
 from src.tests.security_mka.conftest import PROFILE_BASE, mk_user, put_profile, session_client
-from src.tests.security_mka.test_sec_self_claim_oracle import (  # noqa: F401  (autouse fixture)
-    AUSTIN_AMC, DALLAS_AMC, INACTIVE_AMC, ROSTER_MARKERS, UNKNOWN_AMC, _no_background_ownership_email, every_outcome,
+from src.tests.security_mka.test_sec_self_claim_oracle import (
+    AUSTIN_AMC, DALLAS_AMC, INACTIVE_AMC, ROSTER_MARKERS, UNKNOWN_AMC, every_outcome,
 )
 
 

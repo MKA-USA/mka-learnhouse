@@ -19,6 +19,8 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 import fakeredis
+from unittest.mock import patch
+
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -278,6 +280,16 @@ async def profile_of(db, uid: int) -> Optional[MkaUserProfile]:
 # ---------------------------------------------------------------------------
 # fixtures
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _no_background_ownership_email():
+    """Every provisional link schedules the ownership email as a fire-and-forget task with its own session on the same
+    bind. Under the test engine's single shared connection (SQLite StaticPool) that task fails (mail is unconfigured)
+    and its rollback can wipe a later request's rows mid-test, which made replay tests flaky. These suites are about
+    claim outcomes, not mail, so the task is never scheduled. A test that cares patches it again itself."""
+    with patch("src.services.mka.member_claim._schedule_ownership_email"):
+        yield
+
 
 @pytest.fixture(autouse=True)
 def claim_secret(monkeypatch):

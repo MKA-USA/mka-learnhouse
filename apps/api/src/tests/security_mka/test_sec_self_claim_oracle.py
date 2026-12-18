@@ -10,9 +10,7 @@ Rate limits run against a REAL ``check_rate_limit`` over fakeredis (see ``confte
 day and 200 per IP per hour, failing CLOSED when the limiter errors.
 """
 
-from unittest.mock import patch
 
-import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 
@@ -29,14 +27,6 @@ BOSTON_AMC = "9001003"
 INACTIVE_AMC = "9001004"
 UNKNOWN_AMC = "7777777"
 
-
-@pytest.fixture(autouse=True)
-def _no_background_ownership_email():
-    """The ownership email runs as a fire-and-forget task with its own session on the same bind. With the test
-    engine's single shared connection, its failure rollback could undo this test's rows mid-run (flaky). The oracle
-    is about claim responses, not mail, so the task is not scheduled here."""
-    with patch("src.services.mka.member_claim._schedule_ownership_email"):
-        yield
 
 # Every marker that would tell the caller which roster row answered.
 ROSTER_MARKERS = ("Zebraquill", "Yarrowmint", "Windrift", "Sunmarsh", "Crossvault",
