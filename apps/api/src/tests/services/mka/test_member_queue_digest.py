@@ -18,7 +18,7 @@ SCOPE_PATCH = "src.services.mka.member_queue.resolve_scope"
 
 
 async def member(db, org, n, region):
-    m = MkaMember(org_id=org.id, sf_contact_id=f"003{n:015d}", first_name="F", last_name="L", majlis=f"M{n}",
+    m = MkaMember(org_id=org.id, sf_contact_id=f"003{n:015d}", first_name="F", last_name="L", majlis="Dallas",  # a real majlis: confirming now writes the profile region
                   region=region, tanzeem="khuddam", sf_status="Active", active=True)
     db.add(m)
     await db.commit()
@@ -186,7 +186,7 @@ async def test_a_digest_dry_run_does_not_auto_confirm_stale_provisional_links(db
     holder = 95
     await add_user(db, org.id, holder, "holder@example.invalid")
     m = await member(db, org, 1, "Northeast")
-    m.user_id, m.link_status = holder, "provisional"
+    m.user_id, m.link_status, m.owner_notice = holder, "provisional", "sent"  # owner told (M2)
     m.provisional_until = utcnow() - timedelta(days=1)  # past its 30 days
     await db.commit()
     member_id = m.id

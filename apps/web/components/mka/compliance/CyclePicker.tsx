@@ -4,6 +4,7 @@ import { CalendarDays } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@components/ui/select'
 import type { ComplianceCycle } from '@services/mka/compliance.types'
 import { deadlineLabel, fmtDate } from './format'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 /**
  * Cycle picker. The frozen contract has no "list cycles" endpoint, so the list
@@ -29,7 +30,7 @@ export function CyclePicker({
           <SelectTrigger aria-label="Compliance cycle" className="h-9 w-40 bg-white">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className={PORTAL_PRIVACY_CLASSES}>
             {cycles!.map((c) => (
               <SelectItem key={c.id} value={String(c.id)}>
                 Cycle {c.label}

@@ -21,6 +21,7 @@ import {
   type TargetMetric,
 } from '@services/mka/goals'
 import { quarterMonths } from './format'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 import {
   Tooltip,
   TooltipContent,
@@ -247,7 +248,7 @@ export function TargetsGrid({
                                   )}
                                 </span>
                               </TooltipTrigger>
-                              <TooltipContent className="max-w-xs">
+                              <TooltipContent className={`max-w-xs ${PORTAL_PRIVACY_CLASSES}`}>
                                 {warning}
                               </TooltipContent>
                             </Tooltip>

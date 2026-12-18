@@ -92,6 +92,29 @@ async def test_the_email_goes_to_the_roster_address_without_pii(db, org):
     assert "/mka/ownership?action=confirm&token=" in text
 
 
+async def test_the_email_names_the_linked_account_by_masked_email_and_first_initial(db, org):
+    """M1: the owner must be able to recognise WHICH account was linked, without the email giving it away."""
+    u, _m, box = await provisional_with_email(db, org)
+    (msg,) = box.sent
+    for part in (msg["body"], msg["text"]):
+        assert "m***@t***.invalid" in part  # masked account email: first char, first char of the domain label, the TLD
+        assert "starting with U" in part  # the account's first-name initial (the roster member is "F")
+        assert "me1@test.invalid" not in part and u.username not in part  # never the full email or the username
+    assert "m***@t***.invalid" in msg["text"].split("Yes, this is me:")[0]  # shown BEFORE the confirm link
+
+
+def test_account_hint_masks_the_email_and_gives_the_first_initial():
+    class U:
+        email, first_name = "Jane.Doe@Gmail.com", " jane"
+
+    assert own.account_hint(U()) == ("J***@G***.com", "J")  # first characters as stored: only the tail is hidden
+
+    class V:
+        email, first_name = "x@y.org", ""
+
+    assert own.account_hint(V()) == ("x***@y***.org", "")
+
+
 async def test_at_most_one_email_per_member_per_24_hours(db, org):
     u, m, box = await provisional_with_email(db, org)
     with patch(DELIVER, side_effect=box):
@@ -159,7 +182,10 @@ async def test_get_never_changes_anything(db, org):
     token = box.tokens()["confirm"]
     async with client(db) as c:
         r = await c.post(f"{BASE}/confirm/check", json={"token": token})
-        assert r.status_code == 200 and r.json() == {"status": "ready", "action": "confirm"}
+        assert r.status_code == 200 and r.json() == {
+            "status": "ready", "action": "confirm", "account": {"email": "m***@t***.invalid", "initial": "U"},
+        }
+        assert "me1@test.invalid" not in r.text  # the page shows the masked account only
         assert (await c.post(f"{BASE}/reject/check", json={"token": token})).status_code == 400  # wrong action for the token
         assert (await c.get(f"{BASE}/confirm", params={"token": token})).status_code == 405  # no token in a GET query string
     m = await db.get(MkaMember, m.id, populate_existing=True)
@@ -184,18 +210,79 @@ async def test_confirm_makes_the_link_confirmed_and_approves_the_claim(db, org):
     assert "ownership_confirmed" in actions
 
 
-async def test_confirm_closes_rival_claims(db, org):
+async def _confirm_is_recorded_only(db, org, setup):
+    """An owner's "Yes" on a CONTESTED claim only records the answer: nothing confirms, nothing closes (M1)."""
     u, m, box = await provisional_with_email(db, org)
-    rival = await mk_user(db, org, 9, last="Khan")
-    await claim_by_amc(db, request(), rival, "1001", "profile_gate")  # a contest
+    mid, uid = m.id, u.id
+    await setup(u, m)
     async with client(db) as c:
-        assert (await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})).status_code == 200
-    contest = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.user_id == rival.id))).scalars().one()
-    assert contest.status == "superseded"
-    # I-2: the loser's claim is visible: one audit row per rival, and the majlis digest lists the closed dispute
-    audits = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_superseded"))).scalars().all()
-    assert [a.user_id for a in audits] == [rival.id]
-    assert [x.id for x in await queue.closed_dispute_members(db, org.id)] == [m.id]
+        r = await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})
+        assert r.status_code == 200 and r.json() == {"status": "recorded"}
+        assert (await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})).status_code == 400  # single use
+        # "This wasn't me" is still available: the answer "yes" did not burn it
+        assert (await c.post(f"{BASE}/reject/check", json={"token": box.tokens()["reject"]})).status_code == 200
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (uid, "provisional")  # not confirmed
+    pending = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid, MkaMemberClaim.status == "pending"))).scalars().all()
+    assert len(pending) >= 2 or any(c.reason in ("contested_provisional", "last_name_mismatch") for c in pending)
+    actions = [a.action for a in (await db.execute(select(MkaMemberAudit))).scalars().all()]
+    assert "ownership_confirm_recorded" in actions
+    assert "ownership_confirmed" not in actions and "claim_superseded" not in actions and "dispute_closed_by_owner" not in actions
+    return mid
+
+
+async def test_a_contested_confirm_with_a_rival_claim_does_not_confirm_or_close_the_dispute(db, org):
+    async def setup(u, m):
+        rival = await mk_user(db, org, 9, last="Khan")
+        await claim_by_amc(db, request(), rival, "1001", "profile_gate")  # a proven rival: contested_provisional
+        assert (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.reason == "contested_provisional"))).scalars().one()
+
+    mid = await _confirm_is_recorded_only(db, org, setup)
+    rival_claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.reason == "contested_provisional"))).scalars().one()
+    assert rival_claim.status == "pending"  # still in the Qaid queue
+    assert mid
+
+
+async def test_a_contested_confirm_with_a_mismatch_hold_does_not_confirm(db, org):
+    async def setup(u, m):
+        other = await mk_user(db, org, 8, last="Zzz", email="other@test.invalid", verified=True)
+        db.add(MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=other.id, source="profile_gate", status="pending",
+                              reason="last_name_mismatch"))  # an earlier hold that predates the provisional link
+        await db.commit()
+
+    await _confirm_is_recorded_only(db, org, setup)
+
+
+async def test_an_unproven_rival_claim_does_not_stop_the_owner_confirming(db, org):
+    """Round 3, m4: any org account can type an AMC ID. A rival whose inbox is NOT proven (``email_unverified``) must not
+    turn the roster owner's "yes" into "recorded", consistent with ``link_member``'s contest rule."""
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid = m.id, u.id
+    rival = await mk_user(db, org, 6, last="Zzz", email="rival@test.invalid", verified=False)
+    db.add(MkaMemberClaim(org_id=org.id, member_id=mid, user_id=rival.id, source="profile_gate", status="pending", reason="email_unverified"))
+    await db.commit()
+    async with client(db) as c:
+        r = await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})
+    assert r.status_code == 200 and r.json() == {"status": "confirmed"}
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (uid, "confirmed")
+
+
+async def test_a_confirm_with_an_open_dispute_row_does_not_confirm(db, org):
+    async def setup(u, m):
+        other = await mk_user(db, org, 7, last="Khan")
+        db.add(MkaMemberClaim(org_id=org.id, member_id=m.id, user_id=other.id, source="profile_gate", status="pending",
+                              reason="contested_provisional"))
+        await db.commit()
+
+    await _confirm_is_recorded_only(db, org, setup)
+
+
+async def test_an_uncontested_confirm_still_confirms(db, org):
+    u, m, box = await provisional_with_email(db, org)
+    async with client(db) as c:
+        assert (await c.post(f"{BASE}/confirm", json={"token": box.tokens()["confirm"]})).json() == {"status": "confirmed"}
+    assert (await db.get(MkaMember, m.id, populate_existing=True)).link_status == "confirmed"
 
 
 async def test_reject_unlinks_blocks_and_flags(db, org):
@@ -342,3 +429,56 @@ async def test_a_case_b_link_only_auto_confirms_after_the_owner_tokens_expire(db
     # and after the auto-confirm the (expired) reject link is dead
     async with client(db) as c:
         assert (await c.post(f"{BASE}/reject", json={"token": box.tokens()["reject"]})).status_code == 400
+
+
+# --- CodeRabbit review of PR 82: confirmation and roster values commit together --------------------------------------
+
+
+WRITE = "src.services.mka.member_link._write_profile"
+
+
+async def test_an_owner_confirm_whose_roster_write_fails_confirms_nothing_and_keeps_the_token(db, org):
+    """The link must never end up confirmed without its roster values: both commit together or neither does."""
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid = m.id, u.id
+    token = box.tokens()["confirm"]
+    with patch(WRITE, side_effect=RuntimeError("profile write failed")), pytest.raises(RuntimeError):
+        await own.redeem(db, token, "confirm")
+    await db.rollback()
+    m = await db.get(MkaMember, mid, populate_existing=True)
+    assert (m.user_id, m.link_status) == (uid, "provisional")
+    assert (await own.redeem(db, token, "confirm")) == "confirmed"  # the same email link still works afterwards
+
+
+async def test_a_qaid_confirm_whose_roster_write_fails_confirms_nothing(db, org):
+    u, m, _box = await provisional_with_email(db, org)
+    mid, uid, oid = m.id, u.id, org.id
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == mid))).scalars().one()
+    cid = claim.id
+    with patch(WRITE, side_effect=RuntimeError("profile write failed")), pytest.raises(RuntimeError):
+        await queue.confirm_provisional(db, claim_id=cid, member_id=mid, org_id=oid, claimant=uid, actor=99)
+    await db.rollback()
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "provisional"
+    assert (await db.get(MkaMemberClaim, cid, populate_existing=True)).status == "pending"
+
+
+async def test_a_confirm_writes_the_roster_values_in_the_same_commit(db, org):
+    from src.db.mka_user_profile import MkaUserProfile
+
+    u, m, box = await provisional_with_email(db, org)
+    uid = u.id
+    assert (await own.redeem(db, box.tokens()["confirm"], "confirm")) == "confirmed"
+    profile = (await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == uid))).scalars().one()
+    assert (profile.majlis, profile.amc_id) == ("Dallas", "1001")
+
+
+async def test_an_owner_confirm_succeeds_when_the_roster_majlis_is_no_longer_mapped(db, org):
+    """R2-I1: a renamed/merged majlis must not make the owner's "yes" a 500."""
+    u, m, box = await provisional_with_email(db, org)
+    mid, uid = m.id, u.id
+    m.majlis = "Atlantis"
+    await db.commit()
+    assert (await own.redeem(db, box.tokens()["confirm"], "confirm")) == "confirmed"
+    assert (await db.get(MkaMember, mid, populate_existing=True)).link_status == "confirmed"
+    audited = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "confirm_unknown_majlis"))).scalars().all()
+    assert [a.user_id for a in audited] == [uid]

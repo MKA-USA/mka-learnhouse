@@ -266,7 +266,7 @@ async def _claim_by_amc(
             await note("already_linked", member.id, "member already claimed", member.org_id)
     elif last_name_matches(user_last, member.last_name):
         if await _link_provisionally(db, member, user_id, source, amc_id):
-            if (member.sf_email or "").strip() and not _same_email(user.email, member.sf_email):  # type: ignore[union-attr]
+            if await _owner_may_be_emailed(db, member, user.email):  # type: ignore[union-attr]
                 send_ownership_for = int(member.id)  # type: ignore[arg-type]
         else:
             await note("already_linked", member.id, "member already claimed", member.org_id)
@@ -380,6 +380,17 @@ async def _displace_provisional(db: AsyncSession, member: MkaMember, user_id: in
     return False
 
 
+async def _owner_may_be_emailed(db: AsyncSession, member: MkaMember, account_email: Optional[str]) -> bool:
+    """The ownership email goes only to a roster address that is NOT the claimant's own and NOT a shared family inbox
+    (whoever holds a shared inbox proves nothing about which member it is): otherwise only the Qaid confirms."""
+    roster_email = (member.sf_email or "").strip()
+    return (
+        bool(roster_email)
+        and not _same_email(account_email, roster_email)
+        and not await email_is_shared(db, int(member.org_id), roster_email)  # type: ignore[arg-type]
+    )
+
+
 async def _link_provisionally(db: AsyncSession, member: MkaMember, user_id: int, source: str, amc_id: str) -> bool:
     """Provisional link plus the Qaid's confirm item, atomically (``link_member`` commits the staged claim with the
     link; a refused link discards it). False when nothing was linked: the Qaid already rejected this account for this
@@ -392,9 +403,8 @@ async def _link_provisionally(db: AsyncSession, member: MkaMember, user_id: int,
     ):
         await staged.rollback()
         return False
-    roster_email = (member.sf_email or "").strip().lower()
-    account_email = ((await db.get(User, user_id)).email or "").strip().lower()  # type: ignore[union-attr]
-    notice = "required" if roster_email and roster_email != account_email else None
+    account_email = (await db.get(User, user_id)).email  # type: ignore[union-attr]
+    notice = "required" if await _owner_may_be_emailed(db, member, account_email) else None
     if await link_member(db, member_id, user_id, "signup_amc", None, provisional=True, owner_notice=notice):
         return True
     await staged.rollback()

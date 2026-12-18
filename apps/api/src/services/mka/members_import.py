@@ -368,7 +368,7 @@ async def run_import(
         to_update.append((m, c, changed))
         if m.active and not c.active:
             report.deactivated += 1
-        if m.user_id is not None and ({"amc_id", "majlis"} & changed.keys()):
+        if m.user_id is not None and m.link_status != "provisional" and ({"amc_id", "majlis"} & changed.keys()):  # a provisional link takes the roster values only when confirmed
             profile_targets.append(m.id)
     for cid, m in existing.items():
         if not m.active or cid in candidate_ids or cid in protected:

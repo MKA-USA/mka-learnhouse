@@ -48,11 +48,12 @@ async def api_ownership_check(
     current_user=Depends(get_current_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    """Is this link still good? Reads only."""
+    """Is this link still good? Reads only. Names the linked account by masked email and first-name initial (M1)."""
     _ownership_guard(action, request, response, current_user)
-    if not await ownership.check(db_session, (body.token if body and body.token else ""), action):
+    account = await ownership.describe(db_session, (body.token if body and body.token else ""), action)
+    if account is None:
         raise HTTPException(status_code=400, detail="This link is no longer valid")
-    return {"status": "ready", "action": action}
+    return {"status": "ready", "action": action, "account": account}
 
 
 @router.post("/{action}")

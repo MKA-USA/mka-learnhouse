@@ -39,7 +39,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.db.courses.courses import Course
 from src.db.mka_member import MkaMember, MkaMemberCourse
 from src.services.mka import trail_counts
-from src.services.mka.compliance_scope import Scope, uuid_candidates
+from src.services.mka.compliance_scope import Scope, require_national_roster, uuid_candidates
 from src.services.mka.member_identity import is_majlis_tier, tier_identity
 
 STATES = ("not_claimed", "not_started", "in_progress", "completed")
@@ -47,9 +47,10 @@ MEMBER_COLUMNS = {"region": MkaMember.region, "majlis": MkaMember.majlis}
 
 
 def require_report_viewer(scope: Scope) -> None:
-    """Whole-org (``all``) and filtered viewers may read member reports; everybody else gets 403."""
+    """Whole-org (``all``, national tier only) and filtered viewers may read member reports; everybody else gets 403."""
     if scope.kind not in ("all", "filtered"):
         raise HTTPException(status_code=403, detail="Member report access required")
+    require_national_roster(scope, "Member report access required")
 
 
 def _same(a: Optional[str], b: Optional[str]) -> bool:

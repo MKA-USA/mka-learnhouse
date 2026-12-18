@@ -18,6 +18,7 @@ import { MemberCoursesLink } from './MemberCoursesLink'
 import { NewProgramDialog } from './NewProgramDialog'
 import { ProgramCard } from './ProgramCard'
 import { GoalsErrorState, GoalsFrame, PageLoading } from './states'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 const ALL = '__all__'
 
@@ -114,7 +115,7 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
               <SelectTrigger aria-label="Term" className="h-9 w-48 bg-white">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className={PORTAL_PRIVACY_CLASSES}>
                 {terms.map((t) => (
                   <SelectItem key={t} value={t}>
                     {fmtTerm(t)}
@@ -131,7 +132,7 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className={PORTAL_PRIVACY_CLASSES}>
                   <SelectItem value={ALL}>All departments</SelectItem>
                   {sections.map((s) => (
                     <SelectItem key={s.department} value={s.department}>

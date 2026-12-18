@@ -61,6 +61,7 @@ import {
   PageLoading,
 } from './states'
 import { TargetsGrid, type TargetsFigures } from './TargetsGrid'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 const MAX_MILESTONES = 10
 const NO_SCORES =
@@ -627,7 +628,7 @@ function MilestonesCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
             <SelectTrigger id="ms-lesson" className="h-9 w-72 bg-white">
               <SelectValue placeholder="Choose a lesson" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className={PORTAL_PRIVACY_CLASSES}>
               {groups.map((g) => (
                 <SelectGroup key={g.key}>
                   <SelectLabel>{g.label}</SelectLabel>
@@ -808,7 +809,7 @@ function DangerCard({ orgslug, p }: { orgslug: string; p: ProgramDetail }) {
         <DialogTrigger asChild>
           <Button variant="destructive">Delete program</Button>
         </DialogTrigger>
-        <DialogContent>
+        <DialogContent className={PORTAL_PRIVACY_CLASSES}>
           <DialogHeader>
             <DialogTitle>Delete {p.name}?</DialogTitle>
             <DialogDescription>

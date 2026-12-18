@@ -60,3 +60,15 @@ async def office_user_ids(db: AsyncSession, user_ids: Iterable[int]) -> set[int]
 
 async def is_office_account(db: AsyncSession, user_id: int) -> bool:
     return int(user_id) in await office_user_ids(db, [user_id])
+
+
+async def is_office_mailbox(db: AsyncSession, user_id: int) -> bool:
+    """The identity parser's view of the account's EMAIL only (a role mailbox such as ``qaid.<majlis>@...``). Unlike
+    :func:`is_office_account` this ignores the stored effective flag, which an admin override can change: used by the
+    office-account handover, a destructive action that must not be unlockable (or blockable) by an override."""
+    from src.db.users import User
+    from src.services.mka.attributes import get_rules, normalize_email
+    from src.services.mka.identity_parser import parse_identity
+
+    email = (await db.execute(select(User.email).where(User.id == int(user_id)))).scalars().first()
+    return bool(email) and parse_identity(normalize_email(email), get_rules()).is_officeholder is True

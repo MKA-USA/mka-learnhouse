@@ -61,8 +61,13 @@ def test_last_name_match_variants():
     assert last_name_matches("Zoë", "ZOE")
     assert last_name_matches("O\u2019Brien", "O'Brien")
     assert last_name_matches("Ahmad.", "Ahmad")
-    assert last_name_matches("Khan", "Rana Khan")
-    assert last_name_matches("Rana Khan", "Khan")
+    assert not last_name_matches("Khan", "Rana Khan")  # M2: no suffix rule: the full normalised last name must be equal
+    assert not last_name_matches("Rana Khan", "Khan")
+    assert not last_name_matches("Khan", "Khan Rana")
+    assert not last_name_matches("Khan", "Khanzada")  # no substring
+    assert not last_name_matches("Ali Khan", "Khan Ali")  # no token-subset
+    assert last_name_matches("  Rana   KHAN ", "rana khan")  # casefold, strip, collapse whitespace
+    assert last_name_matches("Ünal", "Unal") and last_name_matches("Çelik", "CELIK")  # diacritics (NFKD)
     assert not last_name_matches("Ahmad", "Ahmed")
     assert not last_name_matches("Khan", "Khan Rana")  # prefix is not a suffix
     assert not last_name_matches("an", "Khan")  # whole words only
@@ -91,7 +96,8 @@ async def test_link_member_confirmed_by_default_provisional_on_request(db, org):
     await db.refresh(m2)
     assert (m1.link_status, m1.provisional_until) == ("confirmed", None)
     assert m2.link_status == "provisional" and timedelta(days=29, hours=23) < m2.provisional_until - utcnow() <= timedelta(days=30)
-    assert (await profile_status(db, b.id))["amc_id"] == "1002"  # the roster writes the profile either way
+    assert (await profile_status(db, a.id))["amc_id"] == "1001"  # a confirmed link writes the roster values
+    assert (await profile_status(db, b.id)).get("amc_id") is None  # M2: a provisional one writes none until confirmed
     assert [a.reason for a in await audits(db, "linked")] == ["admin", "signup_amc (provisional)"]
 
 

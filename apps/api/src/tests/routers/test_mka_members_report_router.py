@@ -141,6 +141,7 @@ async def test_report_auto_confirms_stale_provisional_links_and_counts_unconfirm
                            member_values(org.id, 4, user_id=22, link_status="provisional")])
     old, young = (await db.execute(select(MkaMember).where(MkaMember.amc_id.in_(["AMC0003", "AMC0004"])).order_by(MkaMember.amc_id))).scalars().all()
     old.provisional_until, young.provisional_until = utcnow() - timedelta(days=1), utcnow() + timedelta(days=3)
+    old.owner_notice = young.owner_notice = "sent"  # M2: the clock only confirms a link whose owner was told
     await db.commit()
     body = (await call(db, admin_user.id, "get", report(org))).json()
     assert body["rollup"]["overall"]["claimed"] == 2 and body["rollup"]["overall"]["unconfirmed"] == 1  # the old one is hard now

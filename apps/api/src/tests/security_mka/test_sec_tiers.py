@@ -201,7 +201,7 @@ REPORT_VIEWERS = {
     "mohtamim_tabligh": ("all", "course_sec_tabligh",
                          {"dallas", "austin", "boston", "provisional_dallas"}),
     "national_sadr": ("all", "course_sec_general", {"dallas", "austin", "boston", "provisional_dallas"}),
-    "maintainer": ("all", "course_sec_general", {"dallas", "austin", "boston", "provisional_dallas"}),
+    # maintainer: NOT here any more (owner decision 2026-12-18, M5); see test_sec_national_tier.py
     "admin": ("all", "course_sec_general", {"dallas", "austin", "boston", "provisional_dallas"}),
 }
 
@@ -247,7 +247,7 @@ async def test_the_region_report_tier_has_no_mailbox_and_no_surname(db, world):
         assert value not in r.text, value
 
 
-@pytest.mark.parametrize("name", ("mohtamim_tabligh", "national_sadr", "maintainer", "admin"))
+@pytest.mark.parametrize("name", ("mohtamim_tabligh", "national_sadr", "admin"))
 async def test_the_org_wide_report_tier_is_first_name_and_amc_only(db, world, name):
     await queue_world(db, world)
     uuid = "course_sec_tabligh" if name == "mohtamim_tabligh" else "course_sec_general"

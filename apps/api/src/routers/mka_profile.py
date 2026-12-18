@@ -44,6 +44,7 @@ async def api_get_me(
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
+    # M2: nothing roster-derived is written while a claim is provisional, so this is the same for hit and miss
     return await profile_status(db_session, _uid(current_user))
 
 
@@ -61,12 +62,12 @@ async def api_put_me(
     every outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited)."""
     uid = _uid(current_user)
     _row, claim_amc_id = await upsert_profile_with_claim(db_session, uid, body)
-    # Read BEFORE the claim runs: a link rewrites amc_id / majlis / region / tanzeem from the roster, so reading after
-    # would show the claim outcome. Every outcome answers with the profile as it was saved.
-    out = await profile_status(db_session, uid)
     outcome = None
     if claim_amc_id:
         outcome = await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
+    # M2: a provisional link writes nothing to the profile, so the profile read after the claim is the account's own
+    # stored one for a hit, a miss, an unknown AMC, a contest and a rate limit alike (no blanking, no time window).
+    out = await profile_status(db_session, uid)
     if body.amc_id:
         # "office_account" is the one distinct answer: it depends only on the account, never on the AMC ID.
         out["claim"] = "office_account" if outcome == "office_account" else "submitted"

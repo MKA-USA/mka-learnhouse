@@ -10,9 +10,7 @@ Rate limits run against a REAL ``check_rate_limit`` over fakeredis (see ``confte
 day and 200 per IP per hour, failing CLOSED when the limiter errors.
 """
 
-from unittest.mock import patch
 
-import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 
@@ -29,14 +27,6 @@ BOSTON_AMC = "9001003"
 INACTIVE_AMC = "9001004"
 UNKNOWN_AMC = "7777777"
 
-
-@pytest.fixture(autouse=True)
-def _no_background_ownership_email():
-    """The ownership email runs as a fire-and-forget task with its own session on the same bind. With the test
-    engine's single shared connection, its failure rollback could undo this test's rows mid-run (flaky). The oracle
-    is about claim responses, not mail, so the task is not scheduled here."""
-    with patch("src.services.mka.member_claim._schedule_ownership_email"):
-        yield
 
 # Every marker that would tell the caller which roster row answered.
 ROSTER_MARKERS = ("Zebraquill", "Yarrowmint", "Windrift", "Sunmarsh", "Crossvault",
@@ -108,7 +98,7 @@ async def test_each_outcome_writes_exactly_what_the_spec_says(db, world):
     dallas = await reload(db, world.row("dallas"))
     assert (dallas.user_id, dallas.link_status, dallas.claim_method) == (400, "provisional", "signup_amc")
     assert dallas.provisional_until is not None
-    assert (await profile_of(db, 400)).amc_id == DALLAS_AMC  # the holder's profile, not the caller's response
+    assert (await profile_of(db, 400)).amc_id is None  # M2: a provisional link writes no roster value to the profile
 
     austin = await reload(db, world.row("austin"))
     assert austin.user_id is None and austin.link_status is None  # the rate-limited attempt linked nothing

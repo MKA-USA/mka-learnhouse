@@ -49,6 +49,7 @@ import { MilestoneFunnel } from './MilestoneFunnel'
 import { RegionTable } from './RegionTable'
 import { SeriesChart } from './SeriesChart'
 import { GoalsErrorState, GoalsFrame, linkBtn, PageLoading } from './states'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 const TODAY = 'today'
 const CUSTOM = 'custom'
@@ -161,7 +162,7 @@ export default function ProgramReport({
             <SelectTrigger aria-label="As of" className="h-9 w-64 bg-white">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className={PORTAL_PRIVACY_CLASSES}>
               {options.map((o) => (
                 <SelectItem
                   key={o.label}
@@ -244,7 +245,7 @@ export default function ProgramReport({
                       {sourceLabel(s)}
                     </span>
                   </TooltipTrigger>
-                  <TooltipContent className="max-w-xs">
+                  <TooltipContent className={`${PORTAL_PRIVACY_CLASSES} max-w-xs`}>
                     {report.caveats.length > 0 ? (
                       <ul className="list-disc space-y-1 ps-4">
                         {report.caveats.map((c) => (
@@ -295,7 +296,7 @@ export default function ProgramReport({
                     >
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className={PORTAL_PRIVACY_CLASSES}>
                       {validMilestones.map((m) => (
                         <SelectItem key={m.id} value={String(m.id)}>
                           {m.name}
@@ -348,7 +349,7 @@ export default function ProgramReport({
                     {fmtCount(national.not_claimed)} not signed up yet
                   </span>
                 </TooltipTrigger>
-                <TooltipContent>
+                <TooltipContent className={PORTAL_PRIVACY_CLASSES}>
                   Members on the roster who haven&apos;t created an account yet.
                 </TooltipContent>
               </Tooltip>{' '}

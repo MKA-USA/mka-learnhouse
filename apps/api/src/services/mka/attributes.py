@@ -12,7 +12,7 @@ Nothing here is writable by a user. The only user-facing read is
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
@@ -46,7 +46,7 @@ LAYER_FIELDS = (
     "status", "is_officeholder", "level", "department", "role", "role_title", "majlis", "region",
 )
 PUBLIC_FIELDS = LAYER_FIELDS  # what /me returns (no source, no flags)
-AUDIT_ACTIONS = ("derive", "recompute", "override_set", "override_clear", "roster_apply", "preview_as")
+AUDIT_ACTIONS = ("derive", "recompute", "override_set", "override_clear", "roster_apply", "preview_as", "office_handover", "office_handover_refused")
 
 _PRESERVE_FLAGS_DROP = {"needs_review", "ambiguous_slug", "unconfirmed_slug"}
 
@@ -174,6 +174,12 @@ class CrossOrgConflict(Exception):
     """A write would change what a user appears as in another organization."""
 
 
+async def lock_user_row(db: AsyncSession, user_id: int) -> None:
+    """``SELECT ... FOR UPDATE`` on the ``user`` row (a no-op on SQLite): the caller's check-then-write section
+    serializes with other writers of this account until its commit/rollback."""
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
 async def assert_exclusive_to_org(db: AsyncSession, user_id: int, org_id: int) -> None:
     """The attribute store is deployment-global BY DESIGN (MKA is single-org): one row per
     user, whichever org's admin writes. This guard keeps multi-org installs safe: a write
@@ -183,7 +189,7 @@ async def assert_exclusive_to_org(db: AsyncSession, user_id: int, org_id: int) -
     # and the write share one locked section, and callers re-run this check immediately
     # before committing (``_recheck_then_commit``). Residual risk: an org-join racing the
     # final re-check. Acceptable: the store is deployment-global by design (MKA is single-org).
-    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+    await lock_user_row(db, user_id)
     orgs = set(
         (await db.execute(select(UserOrganization.org_id).where(UserOrganization.user_id == user_id)))
         .scalars().all()
@@ -336,6 +342,30 @@ def _add_audit(
             before=before, after=after, reason=reason, at=_now(),
         )
     )
+
+
+def add_handover_audit(db: AsyncSession, user_id: int, actor_user_id: Optional[int], reason: str) -> None:
+    """Office-account handover (security review M6). No commit. ``reason`` never carries a password or hash."""
+    _add_audit(db, user_id, "office_handover", None, None, actor_user_id=actor_user_id, reason=reason)
+
+
+async def recent_handover(db: AsyncSession, user_id: int, hours: int = 24) -> bool:
+    """An ``office_handover`` audit row for this account in the last ``hours`` hours."""
+    since = _now() - timedelta(hours=hours)
+    row = (
+        await db.execute(
+            select(MkaUserAttributesAudit.id).where(
+                MkaUserAttributesAudit.user_id == user_id, MkaUserAttributesAudit.action == "office_handover",
+                MkaUserAttributesAudit.at >= since,
+            )
+        )
+    ).first()
+    return row is not None
+
+
+def add_handover_refused_audit(db: AsyncSession, user_id: int, actor_user_id: Optional[int], reason: str) -> None:
+    """A handover that was refused (security review round 2). No commit."""
+    _add_audit(db, user_id, "office_handover_refused", None, None, actor_user_id=actor_user_id, reason=reason)
 
 
 def _snapshot(row: MkaUserAttributes) -> dict:

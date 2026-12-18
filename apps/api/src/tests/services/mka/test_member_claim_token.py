@@ -24,9 +24,10 @@ def secret(monkeypatch):
     monkeypatch.setenv("MKA_MEMBER_CLAIM_SECRET", "test-secret-not-real")
 
 
-async def mk_user(db, org_id, n, *, verified=True, role_id=4):
+async def mk_user(db, org_id, n, *, verified=True, role_id=4, last="L", email=None):
+    """``last`` defaults to the roster row's last name (``mk_member``), because redeem needs the names to match (M3)."""
     u = User(
-        username=f"ct{n}", first_name="U", last_name=str(n), email=f"ct{n}@test.invalid", password="x",
+        username=f"ct{n}", first_name="U", last_name=last, email=email or f"ct{n}@test.invalid", password="x",
         user_uuid=f"user_ct{n}", email_verified=verified,
         creation_date=str(datetime.now()), update_date=str(datetime.now()),
     )
@@ -39,9 +40,9 @@ async def mk_user(db, org_id, n, *, verified=True, role_id=4):
     return u
 
 
-async def mk_member(db, org_id, n=1, majlis="Dallas", region="Gulf"):
+async def mk_member(db, org_id, n=1, majlis="Dallas", region="Gulf", *, last="L", email=None):
     m = MkaMember(
-        org_id=org_id, sf_contact_id=f"003{n:015d}", first_name="F", last_name="L",
+        org_id=org_id, sf_contact_id=f"003{n:015d}", first_name="F", last_name=last, sf_email=email,
         majlis=majlis, region=region, tanzeem="khuddam", sf_status="Active", active=True,
     )
     db.add(m)
@@ -315,3 +316,252 @@ async def test_redeem_refuses_a_qaid_rejected_account_and_burns_the_link(db, org
     assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is not None  # terminal
     why = (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "claim_link_rejected"))).scalars().one()
     assert why.reason.startswith("not_linked")
+
+
+# --- M3: hardening ---------------------------------------------------------------------------------------------------
+
+SCHEDULE = "src.services.mka.member_claim._schedule_ownership_email"
+SYNC = "src.services.mka.member_link.sync_member_groups_after_save"
+
+
+@pytest.fixture
+def mail():
+    """No group sync, and the ownership email is only SCHEDULED (the mock records who it would go to)."""
+    with patch(SYNC), patch(SCHEDULE) as scheduled:
+        yield scheduled
+
+
+async def test_redeem_needs_the_same_last_name_and_does_not_burn_the_token(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    wrong = await mk_user(db, org.id, 2, last="Someone Else")
+    right = await mk_user(db, org.id, 3, last="  l ")  # normalised: case, whitespace
+    m = await mk_member(db, org.id)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, wrong) is False
+        assert (await reload(db, m)).user_id is None
+        row = (await db.execute(select(MkaMemberClaimToken))).scalars().one()
+        assert row.used_at is None  # a wrong account must not burn the link for the rightful recipient
+        assert [a.reason.split(" ")[0] for a in await audits(db, "claim_link_rejected")] == ["last_name_mismatch"]
+        assert await mct.redeem(db, token, right) is True
+    assert (await reload(db, m)).user_id == right.id
+
+
+async def test_redeem_with_a_partial_last_name_is_refused(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    partial = await mk_user(db, org.id, 2, last="Khan")
+    m = await mk_member(db, org.id, last="Ali Khan")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, partial) is False
+    assert (await reload(db, m)).user_id is None
+
+
+async def test_redeem_with_a_different_roster_email_is_provisional_and_sends_the_ownership_email(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2, email="me@test.invalid")
+    m = await mk_member(db, org.id, email="parent@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is True
+    m = await reload(db, m)
+    assert (m.user_id, m.link_status, m.claim_method, m.owner_notice) == (a.id, "provisional", "claim_link", "required")
+    assert m.provisional_until is not None
+    mail.assert_called_once()
+    assert mail.call_args.args[2:] == (m.id, a.id)  # (db, request, member_id, user_id)
+    from src.db.mka_member import MkaMemberClaim
+
+    claim = (await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == m.id))).scalars().one()
+    assert (claim.user_id, claim.status, claim.reason) == (a.id, "pending", "provisional_link")  # the Qaid's confirm item
+
+
+async def test_redeem_by_the_roster_email_owner_is_confirmed_without_an_email(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2, email=" Parent@Test.Invalid")
+    m = await mk_member(db, org.id, email="parent@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is True
+    m = await reload(db, m)
+    assert (m.user_id, m.link_status, m.claim_method) == (a.id, "confirmed", "claim_link")
+    mail.assert_not_called()
+
+
+async def test_redeem_with_no_roster_email_is_provisional_for_the_qaid(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2)
+    m = await mk_member(db, org.id, email=None)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is True
+    m = await reload(db, m)
+    assert (m.link_status, m.owner_notice) == ("provisional", None)  # nobody to tell: the Qaid confirms (never the clock)
+    mail.assert_not_called()
+
+
+async def test_a_claim_link_lives_seven_days(db, org):
+    qaid = await mk_user(db, org.id, 1)
+    m = await mk_member(db, org.id)
+    token, expires_at = await mct.mint_token(db, m, qaid.id)
+    assert mct.TOKEN_TTL == timedelta(days=7)
+    assert timedelta(days=6, hours=23) < expires_at - utcnow() <= timedelta(days=7)
+    row = (await db.execute(select(MkaMemberClaimToken))).scalars().one()
+    assert row.expires_at - row.issued_at == timedelta(days=7)
+    assert token
+
+
+async def test_minting_a_new_link_invalidates_the_earlier_unredeemed_ones(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2)
+    m = await mk_member(db, org.id)
+    other = await mk_member(db, org.id, 2)
+    old, _ = await mct.mint_token(db, m, qaid.id)
+    untouched, _ = await mct.mint_token(db, other, qaid.id)  # another member's link is not affected
+    new, _ = await mct.mint_token(db, m, qaid.id)
+    assert [x.reason for x in await audits(db, "claim_link_revoked")] == ["superseded by a new link (1)"]
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, old, a) is False
+        assert (await reload(db, m)).user_id is None
+        assert await mct.redeem(db, new, a) is True
+    other_user = await mk_user(db, org.id, 3)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, untouched, other_user) is True
+
+
+async def test_revoke_invalidates_every_unredeemed_link_and_is_audited(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2)
+    m = await mk_member(db, org.id)
+    t1, _ = await mct.mint_token(db, m, qaid.id)
+    assert await mct.revoke_tokens(db, m, qaid.id) == 1
+    assert await mct.revoke_tokens(db, m, qaid.id) == 0  # nothing left
+    audited = await audits(db, "claim_link_revoked")
+    assert [x.actor_user_id for x in audited][-1] == qaid.id and "revoked by" in audited[-1].reason
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, t1, a) is False
+    assert (await reload(db, m)).user_id is None
+
+
+async def test_the_minter_cannot_redeem_their_own_link(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)  # same last name as the roster row: only the minter rule stops them
+    m = await mk_member(db, org.id)
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, qaid) is False
+    assert (await reload(db, m)).user_id is None
+    assert [a.reason.split(" ")[0] for a in await audits(db, "claim_link_rejected")] == ["minter_cannot_redeem"]
+    row = (await db.execute(select(MkaMemberClaimToken))).scalars().one()
+    assert row.used_at is None  # the link still works for the real recipient
+
+
+async def test_a_shared_roster_email_never_confirms_a_claim_link(db, org, mail):
+    """M3 parity with self-claim rule (a): a family inbox shared by several active members proves nothing about WHICH."""
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2, email="family@test.invalid")
+    m = await mk_member(db, org.id, 1, email="family@test.invalid")
+    await mk_member(db, org.id, 2, email=" Family@Test.Invalid")  # a second active member on the same address
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is True
+    m = await reload(db, m)
+    # the roster address IS the redeemer's own: an ownership email would land in their inbox and let them confirm
+    # themselves (round 3, I1). No email, no notice: only the Qaid can confirm.
+    assert (m.link_status, m.owner_notice) == ("provisional", None)
+    mail.assert_not_called()
+
+
+async def test_a_sibling_on_a_shared_inbox_is_never_auto_confirmed(db, org, mail):
+    from src.services.mka import member_queue as queue
+
+    qaid = await mk_user(db, org.id, 1)
+    sibling = await mk_user(db, org.id, 2, email="family@test.invalid")
+    m = await mk_member(db, org.id, 1, email="family@test.invalid")
+    await mk_member(db, org.id, 2, email="family@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, sibling) is True
+    mail.assert_not_called()
+    m = await reload(db, m)
+    m.provisional_until = utcnow() - timedelta(days=1)  # 30 days later
+    db.add(m)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, org.id) == 0
+    assert (await reload(db, m)).link_status == "provisional"  # the Qaid decides
+
+
+async def test_an_unproven_inbox_never_redeems_even_with_the_roster_email(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2, email="parent@test.invalid", verified=False)
+    m = await mk_member(db, org.id, email="parent@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is False
+    assert (await reload(db, m)).user_id is None
+
+
+# --- CodeRabbit review of PR 82 ---------------------------------------------------------------------------------------
+
+
+async def test_a_shared_roster_inbox_gets_no_ownership_email_even_for_a_different_account_email(db, org, mail):
+    """A family inbox proves nothing about WHICH member: whoever holds it must not be able to confirm (or auto-confirm)
+    a link, whatever address the redeeming account itself has."""
+    qaid = await mk_user(db, org.id, 1)
+    redeemer = await mk_user(db, org.id, 2, email="personal@test.invalid")
+    m = await mk_member(db, org.id, 1, email="family@test.invalid")
+    await mk_member(db, org.id, 2, email=" Family@Test.Invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, redeemer) is True
+    m = await reload(db, m)
+    assert (m.link_status, m.owner_notice) == ("provisional", None)
+    mail.assert_not_called()
+
+
+async def test_an_unshared_roster_inbox_still_gets_the_ownership_email(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    redeemer = await mk_user(db, org.id, 2, email="personal@test.invalid")
+    m = await mk_member(db, org.id, 1, email="owner@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, redeemer) is True
+    assert (await reload(db, m)).owner_notice == "required"
+    mail.assert_called_once()
+
+
+async def test_a_refused_provisional_link_does_not_use_up_the_token(db, org, mail):
+    """``_add_pending`` refuses an account whose earlier claim was rejected by the OWNER ("not me"); the rejection is
+    recoverable-by-design (the Qaid can still link), so the jti must NOT stay consumed."""
+    from src.db.mka_member import MkaMemberClaim
+
+    qaid = await mk_user(db, org.id, 1)
+    redeemer = await mk_user(db, org.id, 2, email="personal@test.invalid")
+    m = await mk_member(db, org.id, 1, email="owner@test.invalid")
+    mid, rid, oid = m.id, redeemer.id, org.id
+    db.add(MkaMemberClaim(org_id=oid, member_id=mid, user_id=rid, source="profile_gate", status="rejected", reason="owner_rejected"))
+    await db.commit()
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(oid, qaid.id)):
+        assert await mct.redeem(db, token, redeemer) is False
+    assert (await db.get(MkaMember, mid, populate_existing=True)).user_id is None
+    assert (await db.execute(select(MkaMemberClaimToken))).scalars().one().used_at is None
+    assert len(await audits(db, "claim_link_rejected")) == 1
+
+
+async def test_minting_locks_the_member_row_before_revoking_open_links(db, org, mail):
+    """CodeRabbit (PR 82): two concurrent mints for one member must serialize, or both commit a live link and the
+    older one is never revoked."""
+    from src.tests.lock_spy import watch_row_locks
+
+    qaid = await mk_user(db, org.id, 1)
+    m = await mk_member(db, org.id)
+    log = watch_row_locks(db)
+    real = mct._revoke_open
+
+    async def spy(session, member_id, now):
+        log.append("revoke_open")
+        return await real(session, member_id, now)
+
+    with patch.object(mct, "_revoke_open", spy):
+        await mct.mint_token(db, m, qaid.id)
+    locks = [i for i, e in enumerate(log) if e != "revoke_open" and "mka_member" in e[1]]
+    assert locks and min(locks) < log.index("revoke_open")

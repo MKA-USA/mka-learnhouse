@@ -49,12 +49,11 @@ def _name_words(name: str) -> list[str]:
 
 
 def last_name_matches(a: str, b: str) -> bool:
-    """Accent/case/hyphen-insensitive: equal, or one is a whole-word suffix of the other. Empty never matches."""
+    """Full-name equality after normalising: casefold, strip, collapse whitespace, strip diacritics (NFKD) and fold
+    ``.``/``'``/hyphens. NO suffix, substring or token-subset rule: "Khan" does not match "Ali Khan" (security review M2:
+    the account's last name is typed by the account holder). Empty never matches."""
     wa, wb = _name_words(a), _name_words(b)
-    if not wa or not wb:
-        return False
-    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
-    return long_[len(long_) - len(short):] == short
+    return bool(wa) and bool(wb) and wa == wb
 
 
 async def _proven_users(db: AsyncSession, user_ids: list[int]) -> set[int]:
@@ -88,14 +87,15 @@ async def email_is_shared(db: AsyncSession, org_id: int, email: Optional[str]) -
 
 
 def mask_amc(value: Optional[str]) -> str:
-    """Audit/log form of an AMC ID: ``***`` + its last 4 characters (4 or fewer: just ``***``; none: ``none``).
+    """Audit/log form of an AMC ID: ``***`` + its last 2 characters (2 or fewer: just ``***``; none: ``none``).
 
-    A typed AMC ID (a wrong guess included) is personal data the audit trail does not need: only the tail stays,
-    enough to tell two attempts apart. Never a hash (a short numeric ID would be trivially reversible)."""
+    A typed AMC ID (a wrong guess included) is personal data the audit trail does not need. AMC IDs are about 5
+    digits, so keeping 4 would leave 10 candidates (security review L1); 2 keeps two attempts roughly comparable
+    without narrowing a real ID. Never a hash (a short numeric ID would be trivially reversible)."""
     if value is None:
         return "none"
     text = str(value).strip()
-    return f"***{text[-4:]}" if len(text) > 4 else "***"
+    return f"***{text[-2:]}" if len(text) > 2 else "***"
 
 
 async def audit(
@@ -147,10 +147,23 @@ async def _write_profile(db: AsyncSession, member: MkaMember, user_id: int, acto
     profile = (
         await db.execute(select(MkaUserProfile).where(MkaUserProfile.user_id == user_id))  # type: ignore[arg-type]
     ).scalars().first()
+    try:
+        region: Optional[str] = region_for(member.majlis)
+    except KeyError:
+        # A stored roster majlis the code no longer maps (a renamed/merged majlis): never fail the confirmation over it.
+        # Keep the profile's current majlis/region, still write AMC + tanzeem, and leave a trail for the Qaid.
+        region = None
+        await audit(
+            db, org_id=member.org_id, actor_user_id=actor_user_id, member_id=member.id, user_id=user_id,
+            action="confirm_unknown_majlis", reason="roster majlis is not in the region map; profile majlis/region kept",
+        )
+        if profile is None:
+            return  # a profile row needs a majlis and a region: the member fills it in, nothing else to write
     if profile is None:
-        profile = MkaUserProfile(user_id=user_id, created_at=now, majlis=member.majlis, region=region_for(member.majlis))
-    profile.majlis = member.majlis
-    profile.region = region_for(member.majlis)
+        profile = MkaUserProfile(user_id=user_id, created_at=now, majlis=member.majlis, region=region)  # type: ignore[arg-type]
+    if region is not None:
+        profile.majlis = member.majlis
+        profile.region = region
     profile.tanzeem = profile_tanzeem(member.tanzeem)
     profile.amc_id = member.amc_id
     profile.updated_at = now
@@ -160,8 +173,31 @@ async def _write_profile(db: AsyncSession, member: MkaMember, user_id: int, acto
 
 async def apply_member_to_profile(db: AsyncSession, member: MkaMember, user_id: int) -> None:
     """Import hook: push a linked member's current roster values to the profile and commit. No group sync here."""
+    if member.link_status == "provisional":  # M2: roster values land only once the link is confirmed
+        return
     await _write_profile(db, member, user_id, actor_user_id=None)
     await db.commit()
+
+
+async def apply_confirmed_values(db: AsyncSession, member_id: int, actor_user_id: Optional[int] = None) -> Optional[int]:
+    """A provisional link is being confirmed (Qaid, ownership email or the 30-day clock): put the roster values on the
+    holder's profile INSIDE the caller's transaction, so the confirmation and the values commit together or not at
+    all (a failure propagates and the caller's rollback keeps the link provisional and any token usable). No commit.
+    The caller has already flipped ``link_status`` to ``confirmed`` (that UPDATE also holds the member row lock until
+    the commit, so a concurrent unlink/relink cannot move the holder under this write). Returns the holder's user id,
+    for the post-commit group sync (:func:`resync_groups`), or ``None`` when there is nothing to apply."""
+    # plain column values, not an ORM instance: nothing is added to the caller's identity map for its commit to expire
+    row = (
+        await db.execute(
+            select(MkaMember.id, MkaMember.org_id, MkaMember.user_id, MkaMember.link_status, MkaMember.amc_id,
+                   MkaMember.majlis, MkaMember.tanzeem).where(MkaMember.id == member_id)
+        )
+    ).first()
+    if row is None or row.user_id is None or row.link_status != "confirmed":
+        return None
+    user_id = int(row.user_id)
+    await _write_profile(db, row, user_id, actor_user_id)  # type: ignore[arg-type]  # reads id/org_id/amc_id/majlis/tanzeem
+    return user_id
 
 
 async def link_member(
@@ -210,7 +246,8 @@ async def link_member(
         member = (
             await db.execute(select(MkaMember).where(MkaMember.id == member_id).execution_options(populate_existing=True))
         ).scalars().one()
-        await _write_profile(db, member, user_id, actor_user_id)
+        if not provisional:  # M2: a provisional link writes nothing the account can see (hit == miss)
+            await _write_profile(db, member, user_id, actor_user_id)
 
         pending = (
             await db.execute(
@@ -250,7 +287,8 @@ async def link_member(
         await db.rollback()
         raise
     logger.info("mka member %s linked to user %s via %s (org %s)", member_id, user_id, method, org_id)
-    await sync_member_groups_after_save(db, user_id)
+    if not provisional:
+        await sync_member_groups_after_save(db, user_id)
     return True
 
 

@@ -258,12 +258,13 @@ async def test_report_non_member_wide_course_404(db, org, other_org):
     assert (await resolve_report_course(db, ALL(org), "mw2"))[1].id == 2  # the bare uuid resolves too (stored as course_mw2)
 
 
-async def test_report_token_scope_has_no_rows(db, org):
+async def test_report_token_scope_is_refused(db, org):
+    """m8: the token scope is outside the national tier; an admin still gets rows."""
     course = await world(db, org)
-    report = await member_report(db, Scope("all", org.id, "token"), course)
-    assert "rows" not in report
-    assert report["rollup"]["overall"]["total"] > 0 and report["lessons"]
-    assert "rows" in await member_report(db, ALL(org), course)  # an admin still gets rows
+    with pytest.raises(HTTPException) as exc:
+        await member_report(db, Scope("all", org.id, "token"), course)
+    assert exc.value.status_code == 403
+    assert "rows" in await member_report(db, ALL(org), course)
 
 
 async def test_course_activities_keeps_lessons_whose_chapter_row_is_missing(db, org):

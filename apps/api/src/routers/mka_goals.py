@@ -38,7 +38,7 @@ from src.services.mka import attributes as attrs
 from src.services.mka.compliance import dept_name
 from src.services.mka.identity_sync import EXCLUDED_DEPARTMENTS
 from src.services.mka import member_view_audit as view_audit
-from src.services.mka.compliance_scope import Scope, resolve_scope
+from src.services.mka.compliance_scope import Scope, require_national_roster, resolve_scope
 from src.services.mka.goals_calendar import cutoff, parse_term, quarter_ends, quarter_of, term_bounds, term_of
 from src.services.mka.goals_metrics import MAX_CUTOFFS, Cell, group, reconstruct, summarize
 from src.services.mka.goals_snapshots import cells_at, cells_on, latest_cells
@@ -107,7 +107,9 @@ async def _ctx(db: AsyncSession, program: MkaGoalProgram) -> Ctx:
 
 
 async def _scope(request: Request, current_user, org_slug: str, db: AsyncSession) -> Scope:
-    return await resolve_scope(request, current_user, None, org_slug, db)
+    scope = await resolve_scope(request, current_user, None, org_slug, db)
+    require_national_roster(scope)  # org maintainers / custom update roles are outside the national tier (M5)
+    return scope
 
 
 async def _can_manage_member_courses(current_user, org_slug: str, db: AsyncSession) -> bool:

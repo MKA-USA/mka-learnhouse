@@ -9,6 +9,7 @@ import { TONE_CLASS } from '@components/mka/compliance/badges'
 import { fmtPct, quarterEndText, quarterLabel } from './format'
 import { targetChipLabel } from './logic'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@components/ui/tooltip'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 import { Panel } from '@/design'
 
 const stateTone = (state: string) =>
@@ -130,7 +131,7 @@ export function ProgramCard({
                       {targetChipLabel(t)}
                     </span>
                   </TooltipTrigger>
-                  <TooltipContent className="max-w-xs">
+                  <TooltipContent className={`${PORTAL_PRIVACY_CLASSES} max-w-xs`}>
                     {paceHelp(t, program.term)}
                   </TooltipContent>
                 </Tooltip>

@@ -34,7 +34,7 @@ from src.services.mka.compliance_scope import Scope, resolve_scope
 from src.services.mka.member_claim_token import scope_manages_member
 from src.services.mka.member_identity import full_account_view, tier_identity
 from src.services.users.users import inbox_proven
-from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, audit, last_name_matches
+from src.services.mka.member_link import CONTESTED_REASON, PROVISIONAL_REASON, apply_confirmed_values, audit, last_name_matches, resync_groups
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +171,9 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
     """Auto-confirm this org's provisional links past ``provisional_until`` and commit. Like :func:`expire_stale`, one
     ``UPDATE ... RETURNING`` decides which rows THIS call flipped, so concurrent readers never double-process. For
     each: the claimant's pending ``provisional_link`` claim becomes ``approved`` (``decided_by`` NULL, reason
-    ``auto_confirmed``) and one ``auto_confirmed`` audit row is written. A member with a pending claim from another
+    ``auto_confirmed``) and one ``auto_confirmed`` audit row is written. Only a link whose ownership email was actually
+    SENT to the roster address (``owner_notice = 'sent'``) is hardened by the clock (security review M2): no roster
+    email, a notice still due, or a test-redirected mail wait for the Qaid. A member with a pending claim from another
     account is skipped (and its contests are never superseded here). Returns the number of links confirmed."""
     now = utcnow()
     in_org = exists().where(UserOrganization.user_id == MkaMember.user_id, UserOrganization.org_id == MkaMember.org_id)
@@ -196,42 +198,70 @@ async def confirm_stale_provisional(db: AsyncSession, org_id: int) -> int:
                 db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
                 action="auto_confirm_skipped", reason="account is not a member of the org",
             )
-    flipped = (
-        await db.execute(
-            update(MkaMember)
-            .where(
-                MkaMember.org_id == org_id,
-                MkaMember.active.is_(True),  # an import-deactivated member keeps its provisional link; the clock never hardens it
-                MkaMember.link_status == "provisional",
-                MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
-                MkaMember.provisional_until < now,  # type: ignore[operator]
-                in_org,
-                ~_owner_not_notified(),
-                ~_owner_can_still_reject(now),  # a case-(b) link waits until the roster email owner's links expire
-                ~_other_pending_claim(),  # a dispute (or any rival claim) is the Qaid's to decide, never the clock's
+    eligible = [
+        MkaMember.org_id == org_id,
+        MkaMember.active.is_(True),  # an import-deactivated member keeps its provisional link; the clock never hardens it
+        MkaMember.link_status == "provisional",
+        MkaMember.user_id.is_not(None),  # type: ignore[union-attr]
+        MkaMember.provisional_until < now,  # type: ignore[operator]
+        in_org,
+        MkaMember.owner_notice == "sent",  # M2: only a link whose owner email actually reached the roster address
+        ~_owner_can_still_reject(now),  # a case-(b) link waits until the roster email owner's links expire
+        ~_other_pending_claim(),  # a dispute (or any rival claim) is the Qaid's to decide, never the clock's
+    ]
+    candidates = (await db.execute(select(MkaMember.id, MkaMember.user_id).where(*eligible))).all()
+    flipped: list[tuple[int, int]] = []
+    holders: list[Optional[int]] = []
+    for member_id, user_id in candidates:
+        # One savepoint per member: a row that cannot be confirmed (profile write error, ...) is skipped and audited, and
+        # every other member of the org still confirms. The conditional UPDATE re-checks the eligibility under the lock.
+        staged = await db.begin_nested()
+        try:
+            result = await db.execute(
+                update(MkaMember).where(MkaMember.id == member_id, *eligible)
+                .values(link_status="confirmed", provisional_until=None, owner_notice=None, updated_at=now)
             )
-            .values(link_status="confirmed", provisional_until=None, owner_notice=None, updated_at=now)
-            .returning(MkaMember.id, MkaMember.user_id)
-        )
-    ).all()
-    for member_id, user_id in flipped:
-        await db.execute(
-            update(MkaMemberClaim)
-            .where(
-                MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
-                MkaMemberClaim.status == "pending", MkaMemberClaim.reason == PROVISIONAL,
+            if result.rowcount != 1:
+                await staged.rollback()
+                continue
+            await db.execute(
+                update(MkaMemberClaim)
+                .where(
+                    MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id,
+                    MkaMemberClaim.status == "pending", MkaMemberClaim.reason == PROVISIONAL,
+                )
+                .values(status="approved", decided_by=None, decided_at=now, reason="auto_confirmed")
             )
-            .values(status="approved", decided_by=None, decided_at=now, reason="auto_confirmed")
-        )
-        await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="auto_confirmed")
+            await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="auto_confirmed")
+            holder = await apply_confirmed_values(db, member_id)  # M2: same commit as the confirmation
+            await staged.commit()
+        except Exception:  # noqa: BLE001 - one bad row must not stop the others
+            await staged.rollback()
+            logger.exception("MKA auto-confirm skipped member %s (org %s)", member_id, org_id)
+            already = (
+                await db.execute(
+                    select(MkaMemberAudit.id).where(MkaMemberAudit.member_id == member_id, MkaMemberAudit.action == "auto_confirm_failed")
+                )
+            ).first()
+            if already is None:
+                await audit(
+                    db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
+                    action="auto_confirm_failed", reason="roster values could not be applied; left for the Qaid",
+                )
+            continue
+        flipped.append((member_id, user_id))
+        holders.append(holder)
     await db.commit()
+    for holder in holders:
+        await resync_groups(db, holder)  # best effort, after the commit (never raises)
     return len(flipped)
 
 
 async def confirm_stale_provisional_safely(db: AsyncSession, org_id: int) -> int:
     """:func:`confirm_stale_provisional` for READ paths (queue list, member report): a deadlock or serialization
     failure against a concurrent Qaid decision skips the auto-confirm for this request (the next read retries it)
-    instead of failing the read (security review M4). Other database errors still propagate."""
+    instead of failing the read (security review M4). Other DATABASE errors still propagate; any non-database error is
+    logged and skipped (a read path never 500s because of an auto-confirm)."""
     try:
         return await confirm_stale_provisional(db, org_id)
     except DBAPIError as exc:
@@ -240,6 +270,10 @@ async def confirm_stale_provisional_safely(db: AsyncSession, org_id: int) -> int
         if code not in {"40P01", "40001"}:
             raise
         logger.info("MKA auto-confirm skipped for org %s: lock conflict with a concurrent decision", org_id)
+        await db.rollback()
+        return 0
+    except Exception:  # noqa: BLE001 - never fail a read because of the clock-driven confirm
+        logger.exception("MKA auto-confirm skipped for org %s: unexpected error", org_id)
         await db.rollback()
         return 0
 
@@ -263,7 +297,9 @@ async def confirm_provisional(
         await db.rollback()
         return False
     await audit(db, org_id=org_id, actor_user_id=actor, member_id=member_id, user_id=claimant, action="link_confirmed")
+    holder = await apply_confirmed_values(db, member_id, actor)  # M2: the roster values land only now, in the SAME commit
     await db.commit()
+    await resync_groups(db, holder)  # best effort, after the commit (never raises)
     return True
 
 
@@ -305,7 +341,8 @@ def _row(
             # live, not stored: an email_unverified / amc_conflict claim can still carry a matching name
             "last_name_matches": last_name_matches(user.last_name or "", member.last_name),
             "auto_confirms_at": (
-                member.provisional_until.isoformat() if c.reason == PROVISIONAL and member.provisional_until else None
+                member.provisional_until.isoformat()
+                if c.reason == PROVISIONAL and member.provisional_until and member.owner_notice == "sent" else None
             ),
         }
         if full_account_view(scope):
@@ -465,24 +502,6 @@ async def flagged_members(db: AsyncSession, org_id: int) -> list[MkaMember]:
                 )
             )
         ).scalars().all()
-    )
-
-
-async def closed_dispute_members(db: AsyncSession, org_id: int) -> list[MkaMember]:
-    """Members whose dispute the roster-email owner closed by confirming an account in the last 30 days (audit
-    ``dispute_closed_by_owner``): the digest says so, so the losing claimant's Qaid is not left guessing."""
-    return list(
-        (
-            await db.execute(
-                select(MkaMember)
-                .join(MkaMemberAudit, MkaMemberAudit.member_id == MkaMember.id)
-                .where(
-                    MkaMember.org_id == org_id,
-                    MkaMemberAudit.action == "dispute_closed_by_owner",
-                    MkaMemberAudit.created_at >= utcnow() - timedelta(days=30),  # type: ignore[operator]
-                )
-            )
-        ).scalars().unique().all()
     )
 
 

@@ -15,14 +15,15 @@ from src.tests.services.mka.test_member_claim import fake_rate_limit, mk_member,
 TYPED = "AMC-98765432"
 
 
-def test_mask_amc_keeps_only_the_last_four():
-    assert mask_amc("1234567") == "***4567"
-    assert mask_amc("AMC-98765432") == "***5432"
-    assert mask_amc("12345") == "***2345"
-    assert mask_amc("1234") == "***"
+def test_mask_amc_keeps_only_the_last_two():
+    assert mask_amc("1234567") == "***67"
+    assert mask_amc("AMC-98765432") == "***32"
+    assert mask_amc("12345") == "***45"  # a 5-digit AMC ID must not keep 4 of its 5 digits (security review L1)
+    assert mask_amc("123") == "***23"
     assert mask_amc("12") == "***"
+    assert mask_amc("1") == "***"
     assert mask_amc("") == "***"
-    assert mask_amc(" 123456 ") == "***3456"
+    assert mask_amc(" 123456 ") == "***56"
     assert mask_amc(None) == "none"
 
 
@@ -34,7 +35,7 @@ async def _reasons(db) -> list[str]:
 def _assert_masked(reasons: list[str]) -> None:
     assert reasons, "the outcome wrote no audit row"
     assert not any("98765432" in r or TYPED in r for r in reasons), reasons
-    assert any("amc=***5432" in r for r in reasons), reasons
+    assert any("amc=***32" in r for r in reasons), reasons
 
 
 async def test_unknown_amc_audit_is_masked(db, org):

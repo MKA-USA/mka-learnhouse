@@ -81,8 +81,7 @@ async def test_self_claim_match_links_provisionally(db, org):
     m = await mk_member(db, org.id, 1, "1001")
     with patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()) as sync:
         await claim_by_amc(db, request(), u, "1001", "profile_gate")
-    sync.assert_awaited_once()  # course groups follow at once: the member gets access right away
-    assert sync.await_args.args[1] == u.id
+    sync.assert_not_awaited()  # M2: nothing roster-derived (groups, enrolments) before the link is confirmed
     m = await fresh(db, MkaMember, m.id)
     assert (m.user_id, m.claim_method, m.link_status) == (u.id, "signup_amc", "provisional")
     assert timedelta(days=29, hours=23) < m.provisional_until - utcnow() <= timedelta(days=30)
@@ -185,6 +184,20 @@ async def test_claim_name_mismatch_creates_pending(db, org):
     assert "claim_pending" in await audit_actions(db)
 
 
+async def test_a_partial_last_name_does_not_link(db, org):
+    """M2: "Khan" must not claim "Ali Khan" (no suffix rule); an exact name still does, diacritics aside."""
+    u = await mk_user(db, org, 1, last="Khan")
+    m = await mk_member(db, org.id, 1, "1001", last="Ali Khan")
+    await claim_by_amc(db, request(), u, "1001", "profile_gate")
+    assert (await fresh(db, MkaMember, m.id)).user_id is None
+    (c,) = await claims(db)
+    assert (c.status, c.reason) == ("pending", "last_name_mismatch")
+    exact = await mk_user(db, org, 2, last="ALI  khan")
+    m2 = await mk_member(db, org.id, 2, "1002", last="Ali Khan")
+    await claim_by_amc(db, request(), exact, "1002", "profile_gate")
+    assert (await fresh(db, MkaMember, m2.id)).user_id == exact.id
+
+
 async def test_claim_already_linked_creates_no_link_and_is_silent(db, org):
     owner = await mk_user(db, org, 1)
     thief = await mk_user(db, org, 2)
@@ -277,7 +290,7 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
     non_linking["limited"] = await put_me(db, limited, "1001")
     fake_rate_limit.side_effect = working_limiter
     expected = {"complete": True, "majlis": "Dallas", "region": "Gulf", "mobile": None, "amc_id": None,
-                "tanzeem": None, "claim": "submitted"}
+                "tanzeem": None, "claim": "submitted"}  # M2: the account's own profile for every outcome
     for name, out in non_linking.items():
         assert out == expected, name
     contested_user = await mk_user(db, org, 7)
@@ -288,9 +301,8 @@ async def test_profile_put_returns_neutral_claim(db, org, fake_rate_limit):
         assert out == expected
     held = (await db.execute(select(MkaMember.user_id).where(MkaMember.amc_id == "1001"))).scalar_one()
     assert held == match_id  # the linked case DID link (the response just does not show it)
-    assert "claim" not in await r.api_put_me(
-        body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db
-    )
+    again = await r.api_put_me(body=MkaProfileIn(majlis="Dallas"), request=request(), current_user=match, db_session=db)
+    assert "claim" not in again and "claim_status" not in again
 
 
 async def test_google_signup_claims_via_profile_put(db, org):
@@ -505,3 +517,27 @@ async def test_run_import_automatch_failure_does_not_fail_import(db, org):
         report = await do_import(db, org, [row(1)], apply=True)
     assert report.automatch == {"error": "RuntimeError"} and report.created == 1
     assert len((await db.execute(select(MkaMember))).scalars().all()) == 1
+
+
+async def test_self_claim_on_a_shared_roster_inbox_sends_no_ownership_email(db, org):
+    """CodeRabbit (PR 82): a family inbox shared by several members must not get an ownership email, whatever the
+    claimant's own address is; only the Qaid confirms."""
+    u = await mk_user(db, org, 61, email="personal61@test.invalid")
+    m = await mk_member(db, org.id, 61, "6101", email="family61@test.invalid")
+    await mk_member(db, org.id, 62, "6102", email="Family61@test.invalid")
+    with patch("src.services.mka.member_claim._schedule_ownership_email") as scheduled, \
+            patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()):
+        await claim_by_amc(db, request(), u, "6101", "profile_gate")
+    scheduled.assert_not_called()
+    m = await fresh(db, MkaMember, m.id)
+    assert (m.link_status, m.owner_notice) == ("provisional", None)
+
+
+async def test_self_claim_on_an_unshared_roster_inbox_still_sends_the_ownership_email(db, org):
+    u = await mk_user(db, org, 63, email="personal63@test.invalid")
+    m = await mk_member(db, org.id, 63, "6301", email="owner63@test.invalid")
+    with patch("src.services.mka.member_claim._schedule_ownership_email") as scheduled, \
+            patch("src.services.mka.member_link.sync_member_groups_after_save", new=AsyncMock()):
+        await claim_by_amc(db, request(), u, "6301", "profile_gate")
+    scheduled.assert_called_once()
+    assert (await fresh(db, MkaMember, m.id)).owner_notice == "required"
