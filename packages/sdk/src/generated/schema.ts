@@ -1163,6 +1163,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mka/automation/goal-snapshots/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Run Goal Snapshots */
+        post: operations["api_run_goal_snapshots_api_v1_mka_automation_goal_snapshots_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mka/identity/sync": {
         parameters: {
             query?: never;
@@ -1441,6 +1458,193 @@ export interface paths {
          * @description Replace the whole list. Every course must belong to the org (404 otherwise, nothing is written).
          */
         put: operations["api_set_member_courses_api_v1_mka_members_courses_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/departments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Departments
+         * @description Departments the viewer can see with each program's headline (latest snapshot, no reconstruct) and, for the
+         *     term's most recently closed quarter, its verdict read from the snapshot at that quarter's end date.
+         */
+        get: operations["api_departments_api_v1_mka_goals_departments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Create Program */
+        post: operations["api_create_program_api_v1_mka_goals_programs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get Program */
+        get: operations["api_get_program_api_v1_mka_goals_programs__program_uuid__get"];
+        put?: never;
+        post?: never;
+        /** Api Delete Program */
+        delete: operations["api_delete_program_api_v1_mka_goals_programs__program_uuid__delete"];
+        options?: never;
+        head?: never;
+        /** Api Update Program */
+        patch: operations["api_update_program_api_v1_mka_goals_programs__program_uuid__patch"];
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Copy Program
+         * @description Copy the program (courses and milestones, not targets) into the following term.
+         */
+        post: operations["api_copy_program_api_v1_mka_goals_programs__program_uuid__copy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/milestones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Add Milestone */
+        post: operations["api_add_milestone_api_v1_mka_goals_programs__program_uuid__milestones_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/milestones/{milestone_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Api Delete Milestone */
+        delete: operations["api_delete_milestone_api_v1_mka_goals_programs__program_uuid__milestones__milestone_id__delete"];
+        options?: never;
+        head?: never;
+        /** Api Rename Milestone */
+        patch: operations["api_rename_milestone_api_v1_mka_goals_programs__program_uuid__milestones__milestone_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get Targets */
+        get: operations["api_get_targets_api_v1_mka_goals_programs__program_uuid__targets_get"];
+        /**
+         * Api Put Targets
+         * @description Replace the program's whole target set (department head of the program's department, or an admin).
+         */
+        put: operations["api_put_targets_api_v1_mka_goals_programs__program_uuid__targets_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Report */
+        get: operations["api_report_api_v1_mka_goals_programs__program_uuid__report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Series
+         * @description Values at the end of each past quarter of the term, plus today.
+         */
+        get: operations["api_series_api_v1_mka_goals_programs__program_uuid__series_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/goals/programs/{program_uuid}/report.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Report Csv */
+        get: operations["api_report_csv_api_v1_mka_goals_programs__program_uuid__report_csv_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -24571,6 +24775,18 @@ export interface components {
              */
             skipped?: string[];
         };
+        /** MilestoneIn */
+        MilestoneIn: {
+            /** Name */
+            name: string;
+            /** Anchor Activity Id */
+            anchor_activity_id: number;
+        };
+        /** MilestonePatch */
+        MilestonePatch: {
+            /** Name */
+            name: string;
+        };
         /**
          * MkaProfileIn
          * @description Client-supplied profile. Unknown keys (e.g. `region`) are ignored.
@@ -26395,6 +26611,28 @@ export interface components {
             rules: {
                 [key: string]: unknown;
             };
+        };
+        /** ProgramIn */
+        ProgramIn: {
+            /** Department */
+            department: string;
+            /** Term */
+            term: string;
+            /** Name */
+            name: string;
+            /** Objective */
+            objective?: string | null;
+            /** Course Ids */
+            course_ids?: number[];
+        };
+        /** ProgramPatch */
+        ProgramPatch: {
+            /** Name */
+            name?: string | null;
+            /** Objective */
+            objective?: string | null;
+            /** Course Ids */
+            course_ids?: number[] | null;
         };
         /** PublishBody */
         PublishBody: {
@@ -28556,6 +28794,19 @@ export interface components {
         };
         /** SyncParams */
         SyncParams: Record<string, never>;
+        /** TargetIn */
+        TargetIn: {
+            /** Quarter */
+            quarter: number;
+            /** Metric */
+            metric: string;
+            /** Milestone Id */
+            milestone_id?: number | null;
+            /** Assignment Id */
+            assignment_id?: number | null;
+            /** Value */
+            value: number;
+        };
         /** TaskGrade */
         TaskGrade: {
             /**
@@ -32806,6 +33057,44 @@ export interface operations {
             };
         };
     };
+    api_run_goal_snapshots_api_v1_mka_automation_goal_snapshots_run_post: {
+        parameters: {
+            query?: {
+                /** @description Preview only (default). Nothing is written. */
+                dry_run?: boolean;
+                /** @description YYYY-MM-DD to backfill; before today (UTC). Default yesterday. Earlier days store no scores. */
+                day?: string | null;
+            };
+            header?: {
+                "X-MKA-Cron-Secret"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     api_sync_api_v1_mka_identity_sync_post: {
         parameters: {
             query?: {
@@ -33467,6 +33756,536 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_departments_api_v1_mka_goals_departments_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+                /** @description e.g. 2026-27; defaults to the current term */
+                term?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_create_program_api_v1_mka_goals_programs_post: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProgramIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_get_program_api_v1_mka_goals_programs__program_uuid__get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_delete_program_api_v1_mka_goals_programs__program_uuid__delete: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_update_program_api_v1_mka_goals_programs__program_uuid__patch: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProgramPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_copy_program_api_v1_mka_goals_programs__program_uuid__copy_post: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_add_milestone_api_v1_mka_goals_programs__program_uuid__milestones_post: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MilestoneIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_delete_milestone_api_v1_mka_goals_programs__program_uuid__milestones__milestone_id__delete: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+                milestone_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_rename_milestone_api_v1_mka_goals_programs__program_uuid__milestones__milestone_id__patch: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+                milestone_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MilestonePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_get_targets_api_v1_mka_goals_programs__program_uuid__targets_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_put_targets_api_v1_mka_goals_programs__program_uuid__targets_put: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetIn"][];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_report_api_v1_mka_goals_programs__program_uuid__report_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+                /** @description YYYY-MM-DD, defaults to today, never in the future */
+                as_of?: string | null;
+                group?: "national" | "region" | "majlis";
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_series_api_v1_mka_goals_programs__program_uuid__series_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+                /** @description e.g. 2026-27; defaults to the program's term */
+                term?: string | null;
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_report_csv_api_v1_mka_goals_programs__program_uuid__report_csv_get: {
+        parameters: {
+            query: {
+                /** @description Org slug */
+                org_slug: string;
+                /** @description YYYY-MM-DD, defaults to today, never in the future */
+                as_of?: string | null;
+                group?: "national" | "region" | "majlis";
+            };
+            header?: never;
+            path: {
+                program_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
