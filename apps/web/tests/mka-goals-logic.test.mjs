@@ -12,6 +12,7 @@ import {
   signedUpShare,
   summaryValue,
   targetsContextLine,
+  quarterClosed,
   buildRegionTree,
   cellKey,
   cellsToTargets,
@@ -372,6 +373,13 @@ describe('targets context', () => {
       'Percentages count all 40 members in your area, signed up or not. 25 (62.5%) are signed up so far.'
     )
     expect(targetsContextLine(0, 0)).toBeNull()
+    expect(targetsContextLine(25, 40, true)).toContain(
+      'Average score is the exception: it counts only members with a score.'
+    )
+  })
+  test('a quarter result shows only after its end date has passed (UTC)', () => {
+    expect(quarterClosed('2027-01-31', '2027-01-31')).toBe(false)
+    expect(quarterClosed('2027-01-31', '2027-02-01')).toBe(true)
   })
   test('ceiling warning only for roster-based metrics above the signed-up share', () => {
     const msg =
@@ -469,7 +477,7 @@ describe('targets grid context render', () => {
           points: [
             {
               label: 'Q1',
-              as_of: '2027-01-31',
+              as_of: '2026-01-31',
               sources: {},
               national: sum({ m2: 5 }),
               by_region: [],

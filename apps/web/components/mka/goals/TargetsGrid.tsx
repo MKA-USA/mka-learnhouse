@@ -29,6 +29,7 @@ import {
   fmtMetricValue,
   summaryValue,
   targetsContextLine,
+  quarterClosed,
   targetsToCells,
   type CellKey,
 } from './logic'
@@ -120,10 +121,18 @@ export function TargetsGrid({
 
   const national = figures?.national ?? null
   const contextLine = national
-    ? targetsContextLine(national.claimed, national.roster)
+    ? targetsContextLine(
+        national.claimed,
+        national.roster,
+        cols.some((c) => c.metric === 'M5')
+      )
     : null
-  const closed = (q: number) =>
-    figures?.points.find((p) => p.label === `Q${q}`)?.national ?? null
+  // /series includes a quarter point on its last day; show a result only once the quarter has closed (server rule).
+  const todayUtc = new Date().toISOString().slice(0, 10)
+  const closed = (q: number) => {
+    const p = figures?.points.find((x) => x.label === `Q${q}`)
+    return p && quarterClosed(p.as_of, todayUtc) ? p.national : null
+  }
 
   return (
     <div className="space-y-3">

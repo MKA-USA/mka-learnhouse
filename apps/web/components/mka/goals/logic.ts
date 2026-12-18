@@ -357,11 +357,20 @@ export function signedUpShare(claimed: number, roster: number): number | null {
 /** Context line above the targets grid; null with an empty roster. */
 export function targetsContextLine(
   claimed: number,
-  roster: number
+  roster: number,
+  hasAverageScore = false
 ): string | null {
   const share = signedUpShare(claimed, roster)
   if (share == null) return null
-  return `Percentages count all ${fmtCount(roster)} members in your area, signed up or not. ${fmtCount(claimed)} (${fmtPct(share)}) are signed up so far.`
+  const base = `Percentages count all ${fmtCount(roster)} members in your area, signed up or not. ${fmtCount(claimed)} (${fmtPct(share)}) are signed up so far.`
+  return hasAverageScore
+    ? `${base} Average score is the exception: it counts only members with a score.`
+    : base
+}
+
+/** True once a quarter-end date (YYYY-MM-DD) is before today's UTC date, matching the server's closure rule. */
+export function quarterClosed(quarterEnd: string, todayUtc: string): boolean {
+  return quarterEnd < todayUtc
 }
 
 /** Non-blocking warning for a target above the signed-up share; null when fine, blank, or not roster-based. */
