@@ -4,9 +4,11 @@ Reconstructs per-(region, majlis) metric cells across multiple cutoff dates with
 regardless of roster size. Four queries cover roster, completion (conditional), and scores (conditional); lesson
 discovery is bounded by the program's course count, not the member count.
 
-Completion is derived from ``trail_step`` rows with ``complete=true``, counted as distinct activity ids per user.
+Completion is derived from ``trail_step`` rows with ``complete=true``, counted as distinct activity ids per user. The
+completion query is ONE grouped statement using ``COUNT(DISTINCT CASE WHEN ... END)`` per (cutoff) and per
+(milestone, cutoff), so the database aggregates and the row count is one per member, not one per step.
 Cutoff comparison is a plain string ``creation_date < cutoff`` (both sides are ``YYYY-MM-DD HH:MM:SS`` strings;
-no casting, works on SQLite and Postgres alike). Scores come from ``assignment_user_submission`` rows with
+no casting; SQLite and Postgres both support COUNT(DISTINCT expr)). Scores come from ``assignment_user_submission`` rows with
 ``submission_status = GRADED`` for graded assignments in the program's courses; percent is ``grade / sum_max * 100``
 clamped to [0, 100], and a member's score is the mean across their graded submissions.
 """
@@ -17,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import and_, case, distinct, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -72,53 +74,55 @@ async def _completion_data(
     valid_milestones: list[tuple[int, list[int]]],
     cutoffs: list[str],
 ) -> dict[int, dict]:
-    """One query: fetch all (user_id, activity_id, creation_date) completed steps, then aggregate in Python.
-
-    ``COUNT(DISTINCT CASE WHEN ... END)`` is not portable to SQLite, so the distinct-per-cutoff counting
-    is done in Python after a single set-based read. The query count is still one regardless of roster size.
+    """ONE grouped query: per user, distinct completed lessons per cutoff and per (milestone, cutoff).
 
     Returns ``{user_id: {"total": {cutoff: n}, "milestones": {mid: {cutoff: n}}}}``.
     """
+    columns = []
+    total_labels: dict[str, str] = {}
+    for ci, c in enumerate(cutoffs):
+        label = f"t_{ci}"
+        total_labels[label] = c
+        columns.append(func.count(distinct(case((TrailStep.creation_date < c, TrailStep.activity_id)))).label(label))
+    ms_labels: dict[str, tuple[int, str]] = {}
+    for mid, pfx in valid_milestones:
+        for ci, c in enumerate(cutoffs):
+            label = f"m_{mid}_{ci}"
+            ms_labels[label] = (mid, c)
+            columns.append(
+                func.count(
+                    distinct(case((and_(TrailStep.activity_id.in_(pfx), TrailStep.creation_date < c), TrailStep.activity_id)))
+                ).label(label)
+            )
+
     result = await db.execute(
-        select(TrailStep.user_id, TrailStep.activity_id, TrailStep.creation_date).where(
+        select(TrailStep.user_id, *columns)
+        .where(
             TrailStep.complete.is_(True),
             TrailStep.user_id.in_(user_ids),
             TrailStep.activity_id.in_(lesson_ids),
         )
+        .group_by(TrailStep.user_id)
     )
 
-    # Build prefix membership sets for O(1) lookup
-    prefix_sets: dict[int, set[int]] = {mid: set(pfx) for mid, pfx in valid_milestones}
-
-    # Per-user: {activity_id: creation_date} keeping the earliest date per activity (for distinct counting)
-    user_activities: dict[int, dict[int, str]] = {}
-    for uid, aid, cdate in result.all():
-        existing = user_activities.setdefault(uid, {}).get(aid)
-        if existing is None or cdate < existing:
-            user_activities[uid][aid] = cdate
-
     out: dict[int, dict] = {}
-    for uid, activities in user_activities.items():
-        totals: dict[str, int] = {}
-        for c in cutoffs:
-            totals[c] = sum(1 for d in activities.values() if d < c)
-
+    for row in result.mappings().all():
         milestone_data: dict[int, dict[str, int]] = {}
-        for mid, pfx in valid_milestones:
-            pfx_set = prefix_sets[mid]
-            mc: dict[str, int] = {}
-            for c in cutoffs:
-                mc[c] = sum(1 for aid, d in activities.items() if aid in pfx_set and d < c)
-            milestone_data[mid] = mc
-
-        out[uid] = {"total": totals, "milestones": milestone_data}
+        for label, (mid, c) in ms_labels.items():
+            milestone_data.setdefault(mid, {})[c] = row[label]
+        out[row["user_id"]] = {
+            "total": {c: row[label] for label, c in total_labels.items()},
+            "milestones": milestone_data,
+        }
     return out
 
 
 # --- score query ---------------------------------------------------------------------------------------------------
 
 
-async def _score_data(db: AsyncSession, course_ids: list[int]) -> tuple[dict[int, float], dict[int, set[int]]]:
+async def _score_data(
+    db: AsyncSession, course_ids: list[int], user_ids: list[int]
+) -> tuple[dict[int, float], dict[int, set[int]]]:
     """One query: per-user mean score (%) and per-assignment pass flags.
 
     Only ``GRADED`` submissions for non-ungraded assignments in the program's courses.
@@ -145,6 +149,7 @@ async def _score_data(db: AsyncSession, course_ids: list[int]) -> tuple[dict[int
         .join(task_sum, task_sum.c.assignment_id == Assignment.id)
         .where(
             AssignmentUserSubmission.submission_status == AssignmentUserSubmissionStatus.GRADED,
+            AssignmentUserSubmission.user_id.in_(user_ids),
             Assignment.course_id.in_(course_ids),
             Assignment.ungraded.is_(False),
             task_sum.c.sum_max > 0,
@@ -211,8 +216,8 @@ async def reconstruct(
     passed_data: dict[int, set[int]] = {}
     if with_scores:
         cids = await program_course_ids(db, program)
-        if cids:
-            scores, passed_data = await _score_data(db, cids)
+        if cids and linked_ids:
+            scores, passed_data = await _score_data(db, cids, linked_ids)
 
     result: dict[str, list[Cell]] = {c: [] for c in cutoffs}
     cell_map: dict[str, dict[tuple[str, str], Cell]] = {c: {} for c in cutoffs}
@@ -221,7 +226,12 @@ async def reconstruct(
         for c in cutoffs:
             key = (m.region, m.majlis)
             if key not in cell_map[c]:
-                cell_map[c][key] = Cell(region=m.region, majlis=m.majlis, lesson_count=lesson_count)
+                cell_map[c][key] = Cell(
+                    region=m.region,
+                    majlis=m.majlis,
+                    lesson_count=lesson_count,
+                    milestones={mid: 0 for mid, _ in valid_ms},
+                )
                 result[c].append(cell_map[c][key])
             cell = cell_map[c][key]
 
@@ -286,9 +296,9 @@ def summarize(cells: list[Cell], milestone_ids: list[int], assessment_ids: list[
         total = sum(c.milestones.get(mid, 0) for c in cells)
         if roster == 0 or lesson_count == 0:
             m1[mid] = None
-        elif any(mid in c.milestones for c in cells):
+        elif any(mid in c.milestones for c in cells):  # valid milestone (cells seed it with 0)
             m1[mid] = round(total / roster * 100, 1)
-        else:
+        else:  # invalid or unknown milestone
             m1[mid] = None
 
     out: dict = {

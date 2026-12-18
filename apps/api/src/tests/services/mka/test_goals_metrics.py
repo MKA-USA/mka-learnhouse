@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 import pytest
 from sqlalchemy import event, insert
+from sqlmodel import select
 
 from src.db.courses.assignments import (
     Assignment,
@@ -25,8 +26,12 @@ from src.services.mka.goals_metrics import reconstruct, summarize
 from src.services.mka.goals_programs import add_milestone, create_program
 from src.tests.routers.mka_compliance_world import NOW, add_course, add_user
 
-ALL = lambda org: Scope("all", org.id, "admin_role", 1)
-MAJLIS = lambda org, m: Scope("filtered", org.id, "attribute_filter", 7, filter_field="majlis", filter_value=m)
+def ALL(org):  # noqa: N802
+    return Scope("all", org.id, "admin_role", 1)
+
+
+def MAJLIS(org, m):  # noqa: N802
+    return Scope("filtered", org.id, "attribute_filter", 7, filter_field="majlis", filter_value=m)
 
 MEMBER_ROWS: list = []
 
@@ -69,9 +74,6 @@ async def _add_step(db, org_id: int, uid: int, cid: int, aid: int, day: str):
                      org_id=org_id, user_id=uid, creation_date=f"{day} 10:00:00.000000",
                      update_date=f"{day} 10:00:00.000000"))
     await db.commit()
-
-
-from sqlmodel import select
 
 
 async def _setup_program(db, org, cid=1, n_lessons=4):
@@ -244,6 +246,19 @@ async def test_invalid_milestone_reports_none(db, org):
     assert s["m1"][bad_milestone.id] is None
 
 
+async def test_valid_milestone_nobody_reached_is_zero(db, org):
+    ids, program = await _setup_program(db, org, n_lessons=4)
+    milestone = await add_milestone(db, ALL(org), program, name="Half", anchor_activity_id=ids[1])
+    await add_user(db, org.id, 11, "u11@example.invalid")
+    await _add_members(db, [_member(org.id, 1, user_id=11)])
+    await _add_step(db, org.id, 11, 1, 101, "2027-01-15")  # only 1 of the 2 prefix lessons
+
+    c = cutoff(date(2027, 1, 31))
+    data = await reconstruct(db, ALL(org), program, [c], with_scores=False)
+    s = summarize(data[c], [milestone.id], [])
+    assert s["m1"][milestone.id] == 0.0
+
+
 async def test_scores_graded_only_and_coverage(db, org):
     ids, program = await _setup_program(db, org, n_lessons=1)
     for uid in (21, 22, 23, 24):
@@ -365,7 +380,9 @@ async def test_query_budget_constant(db, org, engine):
 
         statements: list[str] = []
         sync_engine = engine.sync_engine
-        listener = lambda conn, cursor, statement, params, context, executemany: statements.append(statement)
+        def listener(conn, cursor, statement, params, context, executemany):
+            statements.append(statement)
+
         event.listen(sync_engine, "before_cursor_execute", listener)
         try:
             c = cutoff(date(2027, 1, 31))
