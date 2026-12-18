@@ -29,6 +29,7 @@ import {
   fmtPct,
   quarterOptions,
   sourceLabel,
+  fmtTerm,
 } from './format'
 import {
   useGoalsToken,
@@ -461,7 +462,7 @@ export default function ProgramReport({
           p ? (
             <p className="pt-1">
               <span className="inline-flex items-center rounded-full bg-gray-100 px-3 py-1 text-sm font-semibold text-gray-700">
-                {p.term.replace('-', '–')}
+                {fmtTerm(p.term)}
               </span>
             </p>
           ) : null

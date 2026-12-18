@@ -11,7 +11,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { ProgramSeries } from '@services/mka/goals'
-import { fmtPct } from './format'
+import { fmtPct, pointLabel } from './format'
 import { buildChartData } from './logic'
 
 type Metric = 'm2' | 'm4' | 'm1'
@@ -123,7 +123,11 @@ export function SeriesChart({
                 margin={{ top: 8, right: 16, bottom: 0, left: 0 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 12 }}
+                  tickFormatter={pointLabel}
+                />
                 <YAxis
                   domain={[0, 100]}
                   unit="%"
@@ -131,6 +135,7 @@ export function SeriesChart({
                   width={44}
                 />
                 <Tooltip
+                  labelFormatter={(l) => pointLabel(String(l))}
                   formatter={(v) => fmtPct(typeof v === 'number' ? v : null)}
                 />
                 <Legend />
@@ -175,7 +180,7 @@ export function SeriesChart({
             <tbody>
               {data.rows.map((r) => (
                 <tr key={r.label}>
-                  <th scope="row">{r.label}</th>
+                  <th scope="row">{pointLabel(r.label)}</th>
                   {names.map((n) => (
                     <td key={n}>
                       {fmtPct(

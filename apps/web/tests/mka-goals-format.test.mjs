@@ -3,6 +3,11 @@ import {
   coverageText,
   fmtCount,
   fmtPct,
+  fmtTerm,
+  quarterEndText,
+  quarterLabel,
+  quarterMonths,
+  quarterOfDate,
   quarterOptions,
   sourceLabel,
   statusLabel,
@@ -117,13 +122,13 @@ describe('sourceLabel', () => {
 describe('quarterOptions', () => {
   test('Q1 label for term 2026-27', () => {
     const opts = quarterOptions('2026-27', '2027-06-15')
-    expect(opts[0].label).toBe('Q1 (ends 31 Jan 2027)')
+    expect(opts[0].label).toBe('Q1 (Nov–Jan, ends 31 Jan 2027)')
     expect(opts[0].asOf).toBe('2027-01-31')
   })
 
   test('Q4 label for term 2026-27', () => {
     const opts = quarterOptions('2026-27', '2027-06-15')
-    expect(opts[3].label).toBe('Q4 (ends 31 Oct 2027)')
+    expect(opts[3].label).toBe('Q4 (Aug–Oct, ends 31 Oct 2027)')
     expect(opts[3].asOf).toBe('2027-10-31')
   })
 
@@ -186,7 +191,7 @@ describe('quarterOptions', () => {
 
   test('term crossing century: 2099-00', () => {
     const opts = quarterOptions('2099-00', '2100-06-01')
-    expect(opts[0].label).toBe('Q1 (ends 31 Jan 2100)')
+    expect(opts[0].label).toBe('Q1 (Nov–Jan, ends 31 Jan 2100)')
     expect(opts[0].asOf).toBe('2100-01-31')
     expect(opts[0].disabled).toBe(false)
   })
@@ -209,5 +214,42 @@ describe('coverageText', () => {
 
   test('scored zero with non-zero roster', () => {
     expect(coverageText(0, 500)).toBe('Based on 0 of 500 members')
+  })
+})
+
+// ── quarter months and terms ────────────────────────────────────────
+
+describe('quarterMonths / quarterLabel', () => {
+  test('MKA year starts in November', () => {
+    expect([1, 2, 3, 4].map((q) => quarterMonths(q))).toEqual([
+      'Nov–Jan',
+      'Feb–Apr',
+      'May–Jul',
+      'Aug–Oct',
+    ])
+  })
+  test('label adds the months', () => {
+    expect(quarterLabel(2)).toBe('Q2 (Feb–Apr)')
+  })
+})
+
+describe('fmtTerm', () => {
+  test('uses an en dash', () => {
+    expect(fmtTerm('2026-27')).toBe('2026–27')
+  })
+})
+
+describe('quarterOfDate / quarterEndText', () => {
+  test('maps dates to quarters', () => {
+    expect(quarterOfDate('2026-11-01')).toBe(1)
+    expect(quarterOfDate('2027-01-31')).toBe(1)
+    expect(quarterOfDate('2027-02-01')).toBe(2)
+    expect(quarterOfDate('2027-07-31')).toBe(3)
+    expect(quarterOfDate('2027-10-31')).toBe(4)
+    expect(quarterOfDate('2026-12-18')).toBe(1)
+  })
+  test('quarter end text', () => {
+    expect(quarterEndText('2026-27', 1)).toBe('31 Jan 2027')
+    expect(quarterEndText('2026-27', 4)).toBe('31 Oct 2027')
   })
 })

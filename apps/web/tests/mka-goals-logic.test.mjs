@@ -20,6 +20,7 @@ import {
   termOf,
   todayLocal,
 } from '../components/mka/goals/logic.ts'
+import { TooltipProvider } from '../components/ui/tooltip.tsx'
 import { ProgramCard } from '../components/mka/goals/ProgramCard.tsx'
 import { RegionTable } from '../components/mka/goals/RegionTable.tsx'
 
@@ -176,35 +177,69 @@ describe('goals components render', () => {
       React.createElement(ProgramCard, { program: prog, orgslug: 'mka' })
     )
     expect(html).toContain('Figures appear after the first nightly update.')
-    expect(html).toContain('No objective set')
-    expect(html).toContain('2026–27')
+    // Read-only viewers see no objective prompt and no term chip.
+    expect(html).not.toContain('Add an objective')
+    expect(html).not.toContain('2026–27')
     expect(html).not.toContain('0.0%')
     expect(html).toContain('/dash/goals/p1')
   })
+  test('card prompts: writers get setup links, readers a muted note', () => {
+    const writer = renderToStaticMarkup(
+      React.createElement(ProgramCard, {
+        program: prog,
+        orgslug: 'mka',
+        canWrite: true,
+        currentQuarter: 2,
+      })
+    )
+    expect(writer).toContain('Add an objective')
+    expect(writer).toContain('/dash/goals/p1/settings#details')
+    expect(writer).toContain('Set Q2 targets')
+    expect(writer).toContain('/dash/goals/p1/settings#targets')
+    const reader = renderToStaticMarkup(
+      React.createElement(ProgramCard, {
+        program: prog,
+        orgslug: 'mka',
+        canWrite: false,
+        currentQuarter: 2,
+      })
+    )
+    expect(reader).toContain('No targets this quarter')
+    expect(reader).not.toContain('Set Q2 targets')
+  })
   test('card with a headline and a behind target uses amber, never red', () => {
     const html = renderToStaticMarkup(
-      React.createElement(ProgramCard, {
-        orgslug: 'mka',
-        program: {
-          ...prog,
-          objective: 'Finish it',
-          first_snapshot_pending: false,
-          headline: { m2: 20, m4: 35, roster: 5, snapshot_date: '2027-02-09' },
-          current_targets: [
-            {
-              quarter: 2,
-              metric: 'M2',
-              milestone_id: null,
-              assignment_id: null,
-              target: 40,
-              actual: 20,
-              gap: -20,
-              pace: null,
-              state: 'behind',
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(ProgramCard, {
+          orgslug: 'mka',
+          program: {
+            ...prog,
+            objective: 'Finish it',
+            first_snapshot_pending: false,
+            headline: {
+              m2: 20,
+              m4: 35,
+              roster: 5,
+              snapshot_date: '2027-02-09',
             },
-          ],
-        },
-      })
+            current_targets: [
+              {
+                quarter: 2,
+                metric: 'M2',
+                milestone_id: null,
+                assignment_id: null,
+                target: 40,
+                actual: 20,
+                gap: -20,
+                pace: null,
+                state: 'behind',
+              },
+            ],
+          },
+        })
+      )
     )
     expect(html).toContain('20.0%')
     expect(html).toContain('As of 2027-02-09')

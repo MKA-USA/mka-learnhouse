@@ -21,6 +21,7 @@ import { Textarea } from '@components/ui/textarea'
 import { getUriWithOrg } from '@services/config/config'
 import { createProgram, goalsKeys, GoalsApiError } from '@services/mka/goals'
 import { useDepartmentCourses, useGoalsToken } from './hooks'
+import { MEMBER_COURSES_HELP } from './format'
 import { termOf } from './logic'
 
 export function NewProgramDialog({
@@ -127,8 +128,8 @@ export function NewProgramDialog({
               </p>
             ) : (courses.data ?? []).length === 0 ? (
               <p className="text-sm text-gray-500">
-                No member-wide courses for {departmentName} yet. An admin
-                chooses them under Members, then Report.
+                No member-wide courses for {departmentName} yet.{' '}
+                {MEMBER_COURSES_HELP}
               </p>
             ) : (
               (courses.data ?? []).map((c) => (
