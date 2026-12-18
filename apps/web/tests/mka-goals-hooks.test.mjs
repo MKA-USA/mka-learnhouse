@@ -14,7 +14,7 @@ describe("department goals nav hooks (MKA fork)", () => {
     const line = left.slice(0, j).split("\n").slice(-3).join("\n");
     expect(line).toContain("mkaScope !== 'none'");
     expect(left).toContain('label="Department goals"');
-    expect(left).toContain("{/* MKA fork */}");
+    expect(line).toContain("// MKA fork");
   });
   test("DashMobileMenu has the Department goals entry after Compliance, gated and marked", () => {
     const m = mobile.split("\n").find((l) => l.includes("/dash/goals"));
