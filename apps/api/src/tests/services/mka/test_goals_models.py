@@ -96,13 +96,17 @@ async def test_program_course_and_snapshot_unique(db, org, course):
         await db.commit()
 
 
-def test_single_alembic_head():
+def test_single_alembic_head_descending_from_the_goals_revision():
+    """Not pinned to a literal: a later fork migration or an upstream-sync merge revision must not turn this red."""
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        heads = ScriptDirectory.from_config(config).get_heads()
-    assert heads == ["mka_20261218_goals"]
+        script = ScriptDirectory.from_config(config)
+        heads = script.get_heads()
+        assert len(heads) == 1, heads
+        ancestry = {rev.revision for rev in script.iterate_revisions(heads[0], "base")}
+    assert "mka_20261218_goals" in ancestry
 
 
 # --- migration ---------------------------------------------------------------------------------------------------
