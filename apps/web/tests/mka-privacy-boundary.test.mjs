@@ -30,6 +30,7 @@ describe("PrivacyBoundary", () => {
 const PORTALED = [
   "components/mka/goals/DepartmentHome.tsx",
   "components/mka/goals/NewProgramDialog.tsx",
+  "components/mka/goals/ProgramCard.tsx",
   "components/mka/goals/ProgramReport.tsx",
   "components/mka/goals/ProgramSettings.tsx",
   "components/mka/compliance/CyclePicker.tsx",
@@ -38,9 +39,9 @@ const PORTALED = [
 ];
 
 describe("portaled content", () => {
-  test.each(PORTALED)("%s marks every DialogContent and SelectContent", (file) => {
+  test.each(PORTALED)("%s marks every portaled content", (file) => {
     const src = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
-    const tags = [...src.matchAll(/<(DialogContent|SelectContent)\b[^>]*>/g)].map((m) => m[0]);
+    const tags = [...src.matchAll(/<(DialogContent|SelectContent|TooltipContent)\b[^>]*>/g)].map((m) => m[0]);
     expect(tags.length).toBeGreaterThan(0);
     for (const tag of tags) expect(tag).toContain("PORTAL_PRIVACY_CLASSES");
     expect(src).toContain("PORTAL_PRIVACY_CLASSES");
