@@ -4417,6 +4417,88 @@
         }
       }
     },
+    "/api/v1/mka/automation/goal-snapshots/run": {
+      "post": {
+        "tags": [
+          "mka-automation"
+        ],
+        "summary": "Api Run Goal Snapshots",
+        "operationId": "api_run_goal_snapshots_api_v1_mka_automation_goal_snapshots_run_post",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Preview only (default). Nothing is written.",
+              "default": true,
+              "title": "Dry Run"
+            },
+            "description": "Preview only (default). Nothing is written."
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "YYYY-MM-DD to backfill; before today (UTC). Default yesterday. Earlier days store no scores.",
+              "title": "Day"
+            },
+            "description": "YYYY-MM-DD to backfill; before today (UTC). Default yesterday. Earlier days store no scores."
+          },
+          {
+            "name": "X-MKA-Cron-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Mka-Cron-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Run Goal Snapshots Api V1 Mka Automation Goal Snapshots Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/identity/sync": {
       "post": {
         "tags": [
@@ -5481,6 +5563,937 @@
                   },
                   "title": "Response Api Set Member Courses Api V1 Mka Members Courses Put"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/departments": {
+      "get": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Departments",
+        "description": "Departments the viewer can see with each program's headline (latest snapshot, no reconstruct) and, for the\nterm's most recently closed quarter, its verdict read from the snapshot at that quarter's end date.",
+        "operationId": "api_departments_api_v1_mka_goals_departments_get",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          },
+          {
+            "name": "term",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 20
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "e.g. 2026-27; defaults to the current term",
+              "title": "Term"
+            },
+            "description": "e.g. 2026-27; defaults to the current term"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api Departments Api V1 Mka Goals Departments Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs": {
+      "post": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Create Program",
+        "operationId": "api_create_program_api_v1_mka_goals_programs_post",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgramIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Create Program Api V1 Mka Goals Programs Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}": {
+      "get": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Get Program",
+        "operationId": "api_get_program_api_v1_mka_goals_programs__program_uuid__get",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Get Program Api V1 Mka Goals Programs  Program Uuid  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Update Program",
+        "operationId": "api_update_program_api_v1_mka_goals_programs__program_uuid__patch",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgramPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Update Program Api V1 Mka Goals Programs  Program Uuid  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Delete Program",
+        "operationId": "api_delete_program_api_v1_mka_goals_programs__program_uuid__delete",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Delete Program Api V1 Mka Goals Programs  Program Uuid  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/copy": {
+      "post": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Copy Program",
+        "description": "Copy the program (courses and milestones, not targets) into the following term.",
+        "operationId": "api_copy_program_api_v1_mka_goals_programs__program_uuid__copy_post",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Copy Program Api V1 Mka Goals Programs  Program Uuid  Copy Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/milestones": {
+      "post": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Add Milestone",
+        "operationId": "api_add_milestone_api_v1_mka_goals_programs__program_uuid__milestones_post",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MilestoneIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Add Milestone Api V1 Mka Goals Programs  Program Uuid  Milestones Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/milestones/{milestone_id}": {
+      "patch": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Rename Milestone",
+        "operationId": "api_rename_milestone_api_v1_mka_goals_programs__program_uuid__milestones__milestone_id__patch",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "milestone_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Milestone Id"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MilestonePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Rename Milestone Api V1 Mka Goals Programs  Program Uuid  Milestones  Milestone Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Delete Milestone",
+        "operationId": "api_delete_milestone_api_v1_mka_goals_programs__program_uuid__milestones__milestone_id__delete",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "milestone_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Milestone Id"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Delete Milestone Api V1 Mka Goals Programs  Program Uuid  Milestones  Milestone Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/targets": {
+      "get": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Get Targets",
+        "operationId": "api_get_targets_api_v1_mka_goals_programs__program_uuid__targets_get",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api Get Targets Api V1 Mka Goals Programs  Program Uuid  Targets Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Put Targets",
+        "description": "Replace the program's whole target set (department head of the program's department, or an admin).",
+        "operationId": "api_put_targets_api_v1_mka_goals_programs__program_uuid__targets_put",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TargetIn"
+                },
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Api Put Targets Api V1 Mka Goals Programs  Program Uuid  Targets Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/report": {
+      "get": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Report",
+        "operationId": "api_report_api_v1_mka_goals_programs__program_uuid__report_get",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "YYYY-MM-DD, defaults to today, never in the future",
+              "title": "As Of"
+            },
+            "description": "YYYY-MM-DD, defaults to today, never in the future"
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "national",
+                "region",
+                "majlis"
+              ],
+              "type": "string",
+              "default": "region",
+              "title": "Group"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Report Api V1 Mka Goals Programs  Program Uuid  Report Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/series": {
+      "get": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Series",
+        "description": "Values at the end of each past quarter of the term, plus today.",
+        "operationId": "api_series_api_v1_mka_goals_programs__program_uuid__series_get",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          },
+          {
+            "name": "term",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 20
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "e.g. 2026-27; defaults to the program's term",
+              "title": "Term"
+            },
+            "description": "e.g. 2026-27; defaults to the program's term"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Series Api V1 Mka Goals Programs  Program Uuid  Series Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/goals/programs/{program_uuid}/report.csv": {
+      "get": {
+        "tags": [
+          "mka-goals"
+        ],
+        "summary": "Api Report Csv",
+        "operationId": "api_report_csv_api_v1_mka_goals_programs__program_uuid__report_csv_get",
+        "parameters": [
+          {
+            "name": "program_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Program Uuid"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Org slug",
+              "title": "Org Slug"
+            },
+            "description": "Org slug"
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "YYYY-MM-DD, defaults to today, never in the future",
+              "title": "As Of"
+            },
+            "description": "YYYY-MM-DD, defaults to today, never in the future"
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "national",
+                "region",
+                "majlis"
+              ],
+              "type": "string",
+              "default": "majlis",
+              "title": "Group"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -75138,6 +76151,39 @@
         "title": "MigrationUploadResponse",
         "description": "Response from bulk file upload."
       },
+      "MilestoneIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name"
+          },
+          "anchor_activity_id": {
+            "type": "integer",
+            "title": "Anchor Activity Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "anchor_activity_id"
+        ],
+        "title": "MilestoneIn"
+      },
+      "MilestonePatch": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "MilestonePatch"
+      },
       "MkaProfileIn": {
         "properties": {
           "majlis": {
@@ -79648,6 +80694,97 @@
           "rules"
         ],
         "title": "PreviewRulesParams"
+      },
+      "ProgramIn": {
+        "properties": {
+          "department": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Department"
+          },
+          "term": {
+            "type": "string",
+            "maxLength": 20,
+            "title": "Term"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Name"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "course_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Course Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "department",
+          "term",
+          "name"
+        ],
+        "title": "ProgramIn"
+      },
+      "ProgramPatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "course_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Ids"
+          }
+        },
+        "type": "object",
+        "title": "ProgramPatch"
       },
       "PublishBody": {
         "properties": {
@@ -84859,6 +85996,51 @@
         "properties": {},
         "type": "object",
         "title": "SyncParams"
+      },
+      "TargetIn": {
+        "properties": {
+          "quarter": {
+            "type": "integer",
+            "title": "Quarter"
+          },
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "milestone_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Milestone Id"
+          },
+          "assignment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Id"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "quarter",
+          "metric",
+          "value"
+        ],
+        "title": "TargetIn"
       },
       "TaskGrade": {
         "properties": {

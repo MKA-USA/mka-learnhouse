@@ -48,6 +48,7 @@ import {
   Garage,
   Newspaper,
   ShieldCheck, // MKA fork
+  Target, // MKA fork
 } from '@phosphor-icons/react'
 import type { Icon as PhosphorIcon } from '@phosphor-icons/react'
 import { AIMark } from '@components/Objects/AI/AIBrand'
@@ -736,6 +737,16 @@ function DashLeftMenu() {
                 collapsed={isCollapsed}
                 tooltipSide={tooltipSide}
                 active={isActivePath('/dash/compliance')}
+              />
+            )}
+            {mkaScope !== 'none' && ( // MKA fork
+              <NavRow
+                href="/dash/goals"
+                icon={Target}
+                label="Department goals" // MKA fork
+                collapsed={isCollapsed}
+                tooltipSide={tooltipSide}
+                active={isActivePath('/dash/goals')}
               />
             )}
             {canSeeUsers && (

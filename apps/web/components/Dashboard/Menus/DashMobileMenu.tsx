@@ -33,6 +33,7 @@ import {
   Newspaper,
   SealCheck,
   ShieldCheck, // MKA fork
+  Target, // MKA fork
 } from '@phosphor-icons/react'
 import { DiscordIcon } from '@components/Objects/Icons/DiscordIcon'
 import Link from 'next/link'
@@ -136,6 +137,7 @@ function DashMobileMenu() {
     isEnabled('required_training') && { href: '/dash/training/compliance', Icon: SealCheck, label: t('hr.training.nav'), match: '/dash/training' },
     canModerate && { href: '/dash/moderation', Icon: ShieldCheck, label: t('moderation.nav') }, // MKA fork
     mkaScope !== 'none' && { href: '/dash/compliance', Icon: ShieldCheck, label: 'Compliance' }, // MKA fork
+    mkaScope !== 'none' && { href: '/dash/goals', Icon: Target, label: 'Department goals' }, // MKA fork
     isOrgAnalyticsAvailable() && { href: '/dash/analytics', Icon: ChartBar, label: t('common.analytics') },
     { href: '/dash/org/settings/overview', Icon: Buildings, label: t('common.organization'), match: '/dash/org' },
     { href: '/dash/developers', Icon: Code, label: t('dashboard.developers.breadcrumb', { defaultValue: 'Developers' }), match: '/dash/developers' },

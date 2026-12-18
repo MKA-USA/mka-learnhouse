@@ -23,6 +23,7 @@
 * ``GET`` / ``PUT /courses`` (``org_slug``): the member-wide course list; org ADMIN (role 1) or superadmin, no API tokens.
 """
 
+from datetime import date
 from typing import Any, Optional
 
 import logging
@@ -58,6 +59,7 @@ from src.services.mka.member_office import (
     is_office_account,
 )
 from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
+from src.services.mka.goals_programs import ensure_default_programs
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
 
@@ -676,4 +678,9 @@ async def api_set_member_courses(
         action="member_courses_set", reason=f"{len(wanted)} courses",
     )
     await db_session.commit()
+    try:  # a new member-wide course with a department gets its default goals program (the list above is already saved)
+        await ensure_default_programs(db_session, admin.org_id, date.today())
+    except Exception:  # noqa: BLE001 - the nightly snapshot job retries; the saved list must still answer
+        logger.exception("MKA default goals programs failed for org %s (ignored)", admin.org_id)
+        await db_session.rollback()
     return await _member_courses(db_session, admin.org_id)
