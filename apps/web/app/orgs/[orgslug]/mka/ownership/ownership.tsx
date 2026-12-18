@@ -4,10 +4,11 @@ import React, { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Button } from '@components/ui/button'
 import { checkOwnershipLink, decideOwnershipLink, OwnershipAction } from '@services/mka/memberOwnership'
+import { accountLine, OwnershipAccount } from '@components/mka/ownership/accountLine'
 
 const STORAGE_KEY = 'mka_ownership_token'
 
-type Phase = 'loading' | 'ready' | 'invalid' | 'working' | 'confirmed' | 'rejected' | 'error'
+type Phase = 'loading' | 'ready' | 'invalid' | 'working' | 'confirmed' | 'recorded' | 'rejected' | 'error'
 
 /**
  * Landing page of the ownership email (/mka/ownership?action=confirm|reject&token=...). No sign-in: the emailed token
@@ -19,6 +20,7 @@ export default function OwnershipClient() {
   const params = useSearchParams()
   const action: OwnershipAction = params.get('action') === 'reject' ? 'reject' : 'confirm' // not secret: stays in the URL
   const [phase, setPhase] = useState<Phase>('loading')
+  const [account, setAccount] = useState<OwnershipAccount | null>(null) // masked email + first initial (never the full email)
   // In-memory copy of the token: sessionStorage is only a reload fallback, so a browser that blocks it still works.
   const tokenRef = useRef<string | null>(null)
 
@@ -46,11 +48,13 @@ export default function OwnershipClient() {
     }
     const token = readToken()
     // State is only set from the promise callbacks, never synchronously in the effect body.
-    const check = token ? checkOwnershipLink(action, token) : Promise.resolve(false)
+    const check = token ? checkOwnershipLink(action, token) : Promise.resolve(null)
     let cancelled = false
     check
-      .then((ok) => {
-        if (!cancelled) setPhase(ok ? 'ready' : 'invalid')
+      .then((found) => {
+        if (cancelled) return
+        setAccount(found)
+        setPhase(found ? 'ready' : 'invalid')
       })
       .catch(() => {
         if (!cancelled) setPhase('error')
@@ -74,7 +78,7 @@ export default function OwnershipClient() {
         } catch {
           /* nothing to clean */
         }
-        setPhase(done ? (action === 'confirm' ? 'confirmed' : 'rejected') : 'invalid')
+        setPhase(done ?? 'invalid')
       })
       .catch(() => setPhase('error'))
   }
@@ -88,6 +92,7 @@ export default function OwnershipClient() {
     invalid: 'This link is no longer valid. If you still need help, contact your Qaid.',
     working: 'One moment...',
     confirmed: 'Thank you. The link is confirmed.',
+    recorded: 'Thank you. We recorded your answer. Your Qaid will make the final decision.',
     rejected: 'Thank you. We removed the link and let your Qaid know.',
     error: 'Something went wrong. Please open the link from your email again.',
   }
@@ -98,6 +103,11 @@ export default function OwnershipClient() {
         <p role="status" className="text-lg">
           {copy[phase]}
         </p>
+        {(phase === 'ready' || phase === 'working') && accountLine(account) ? (
+          <p className="text-base" data-testid="ownership-account">
+            Linked account: <strong>{accountLine(account)}</strong>
+          </p>
+        ) : null}
         {phase === 'ready' || phase === 'working' ? (
           <Button type="button" onClick={submit} disabled={phase === 'working'}>
             {action === 'confirm' ? 'Yes, this is me' : "This wasn't me"}

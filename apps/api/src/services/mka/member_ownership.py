@@ -5,7 +5,10 @@ linked PROVISIONALLY and one email goes to the roster address: "An Ilm account w
 with a "Yes, this is me" button and a "This wasn't me" link. The inbox is the proof, so the two public endpoints need
 no login:
 
-* confirm -> the link becomes confirmed, the claim is approved (``email_confirmed``), audit ``ownership_confirmed``;
+* confirm -> the link becomes confirmed, the claim is approved (``email_confirmed``), audit ``ownership_confirmed``.
+  EXCEPT on a CONTESTED claim (an open dispute, a last-name mismatch hold, or more than one pending claimant): the
+  owner's "yes" is only RECORDED (audit ``ownership_confirm_recorded``, answer ``recorded``); the link stays
+  provisional and every claim stays in the Qaid queue, so one click can never close a dispute (security review M1);
 * reject  -> the link is removed, the claim is rejected (``owner_rejected``: the account can never self-claim this
   member again, an admin link still works), audit ``ownership_rejected``; the majlis digest lists the member as
   "flagged" (:func:`member_queue.flagged_members`).
@@ -13,7 +16,8 @@ no login:
 Tokens are HMAC-signed with ``MKA_MEMBER_CLAIM_SECRET`` like Qaid claim links (``member_claim_token``) but live in
 their own table: bound to (member, account, ``claim_epoch``), carry an ``action``, single use, 30 days. Confirming
 or rejecting burns BOTH tokens of the pair. A GET never changes anything (link scanners); the page POSTs. An invalid,
-used, expired or stale token always answers the same way. The email carries no AMC ID and no account email. Tokens
+used, expired or stale token always answers the same way. The email carries no AMC ID and no full account email: it names the linked account only by a masked email and the
+first-name initial, so the owner can recognise it (M1). Tokens
 and signatures are never logged. At most one email per member per 24 hours.
 """
 
@@ -33,6 +37,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_member import MkaMember, MkaMemberClaim, MkaMemberOwnershipToken, OWNERSHIP_ACTIONS, utcnow
 from src.db.organizations import Organization
+from src.db.users import User
 from src.security.org_auth import get_user_org
 from src.services.email import pipeline as email_pipeline
 from src.services.email.utils import get_org_signup_base_url
@@ -40,7 +45,7 @@ from src.services.mka import automation_config as cfg
 from src.services.mka.automation_send import _is_suppressed
 from src.services.mka.automation_templates import _esc, _plain, _url
 from src.services.mka.member_claim_token import ClaimSecretMissing, _b64, _secret, _ts, _unb64
-from src.services.mka.member_link import audit, resync_groups, unlink_in_transaction
+from src.services.mka.member_link import CONTESTED_REASON, audit, resync_groups, unlink_in_transaction
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
 
@@ -113,15 +118,31 @@ def mask_address(address: str) -> str:
     return f"{local[0]}***@{(host[:1] + '***') if host else '***'}{dot}{tld}"
 
 
+def account_hint(user) -> tuple[str, str]:
+    """``(masked email, first-name initial)`` of the linked account: enough for the roster owner to recognise it,
+    never the full email or the username. The initial is ``""`` when the account has no first name."""
+    masked = mask_address(getattr(user, "email", "") or "")
+    initial = (getattr(user, "first_name", "") or "").strip()[:1].upper()
+    return masked, initial
+
+
+def _account_line(masked_email: str, initial: str) -> str:
+    who = f"The linked account is {masked_email}"
+    return f"{who} (first name starting with {initial})." if initial else f"{who}."
+
+
 def render_ownership_email(
-    *, first_name: str, confirm_url: str, reject_url: str, test_note: Optional[str] = None
+    *, first_name: str, confirm_url: str, reject_url: str, test_note: Optional[str] = None,
+    account_email: str = "", account_initial: str = "",
 ) -> tuple[str, str, str]:
-    """``(subject, html, text)``. No AMC ID, no account email, no other personal data: just the first name.
-    ``test_note`` (test-recipient redirect only) is shown first; the caller then passes inert, token-free links."""
+    """``(subject, html, text)``. No AMC ID, no full account email, no other personal data: the first name, and the
+    linked account as a masked email plus first-name initial. ``test_note`` (test-recipient redirect only) is shown
+    first; the caller then passes inert, token-free links."""
     who = _plain(first_name)
     confirm_url, reject_url = _url(confirm_url), _url(reject_url)
     hello = f"Hello {who}," if who else "Hello,"
     line = "An Ilm account was linked to your MKA membership."
+    account = _account_line(_plain(account_email), _plain(account_initial)) if account_email else ""
     ask = "If this was you, please confirm it. If it was not you, tell us and we will remove the link."
     subject = "An Ilm account was linked to your MKA membership"
     html = (
@@ -129,14 +150,15 @@ def render_ownership_email(
         + (f'<p style="margin:0 0 12px;padding:8px;background:#fff3cd">{_esc(test_note)}</p>' if test_note else "")
         + f'<p style="margin:0 0 12px">{_esc(hello)}</p>'
         f'<p style="margin:0 0 12px">{_esc(line)}</p>'
-        f'<p style="margin:0 0 16px">{_esc(ask)}</p>'
+        + (f'<p style="margin:0 0 12px"><b>{_esc(account)}</b></p>' if account else "")
+        + f'<p style="margin:0 0 16px">{_esc(ask)}</p>'
         f'<p style="margin:0 0 16px"><a href="{_esc(confirm_url)}" style="display:inline-block;padding:10px 18px;'
         'background:#1f6f43;color:#fff;text-decoration:none;border-radius:6px">Yes, this is me</a></p>'
         f'<p style="margin:0 0 12px"><a href="{_esc(reject_url)}">This wasn\'t me</a></p>'
         '<p style="margin:16px 0 0;color:#666;font-size:12px">This is an automatic notice from MKA USA.</p></div>'
     )
     text = "\n\n".join(
-        ([test_note] if test_note else []) + [hello, line, ask, f"Yes, this is me: {confirm_url}", f"This wasn't me: {reject_url}", "This is an automatic notice from MKA USA."]
+        ([test_note] if test_note else []) + [hello, line] + ([account] if account else []) + [ask, f"Yes, this is me: {confirm_url}", f"This wasn't me: {reject_url}", "This is an automatic notice from MKA USA."]
     ) + "\n"
     return subject, html, text
 
@@ -198,8 +220,10 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
         return False
 
     org = await db.get(Organization, member.org_id)
-    if org is None:
+    account = await db.get(User, user_id)
+    if org is None or account is None:
         return False
+    account_email, account_initial = account_hint(account)
     base = (await get_org_signup_base_url(org.slug, request, db_session=db, org_id=org.id)).rstrip("/")
     now = utcnow()
     confirm_token, confirm_row = _mint(secret, member, user_id, "confirm", now)
@@ -225,6 +249,7 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
             confirm_url=f"{base}{PAGE_PATH}?test_redirect=1",
             reject_url=f"{base}{PAGE_PATH}?test_redirect=1",
             test_note=f"TEST REDIRECT: this notice would have gone to {masked}. The links below are inert.",
+            account_email=account_email, account_initial=account_initial,
         )
         subject = f"[TEST -> {masked}] {subject}"
     else:
@@ -232,6 +257,7 @@ async def send_ownership_email(db: AsyncSession, request: Optional[Request], mem
             first_name=first_name,
             confirm_url=f"{base}{PAGE_PATH}?action=confirm&token={confirm_token}",
             reject_url=f"{base}{PAGE_PATH}?action=reject&token={reject_token}",
+            account_email=account_email, account_initial=account_initial,
         )
     to = redirect or address
     try:
@@ -307,6 +333,38 @@ async def check(db: AsyncSession, token: str, action: str) -> bool:
     return await _live_row(db, token, action) is not None
 
 
+async def describe(db: AsyncSession, token: str, action: str) -> Optional[dict]:
+    """GET-side of the confirm page: ``{"email": masked, "initial": "J"}`` of the linked account when the link is still
+    good, else ``None``. Reads only. The owner sees WHICH account was linked, never its full email (security review M1)."""
+    live = await _live_row(db, token, action)
+    if live is None:
+        return None
+    (_a, _jti, _member_id, user_id, _epoch, _exp), _row, _member = live
+    account = await db.get(User, user_id)
+    if account is None:
+        return None
+    masked, initial = account_hint(account)
+    return {"email": masked, "initial": initial}
+
+
+async def _is_contested(db: AsyncSession, member_id: int, holder: int) -> bool:
+    """An open dispute (a ``contested_provisional`` claim), a last-name mismatch hold, or any pending claim by another
+    account (more than one pending claimant). The owner's "yes" cannot settle any of these."""
+    pending = (
+        await db.execute(select(MkaMemberClaim).where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.status == "pending"))
+    ).scalars().all()
+    return any(c.user_id != holder or c.reason in (CONTESTED_REASON, "last_name_mismatch") for c in pending)
+
+
+async def _burn_one(db: AsyncSession, jti: str) -> bool:
+    result = await db.execute(
+        update(MkaMemberOwnershipToken)
+        .where(MkaMemberOwnershipToken.jti == jti, MkaMemberOwnershipToken.used_at.is_(None))  # type: ignore[union-attr]
+        .values(used_at=utcnow())
+    )
+    return result.rowcount == 1
+
+
 async def _burn_pair(db: AsyncSession, member_id: int, user_id: int, epoch: int, jti: str) -> bool:
     """Atomic single use: exactly one caller flips the presented token; its sibling is burned with it."""
     now = utcnow()
@@ -329,7 +387,7 @@ async def _burn_pair(db: AsyncSession, member_id: int, user_id: int, epoch: int,
 
 
 async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
-    """POST: ``"confirmed"`` / ``"rejected"`` when this call did it, else ``None`` (invalid, used, expired, stale).
+    """POST: ``"confirmed"`` / ``"rejected"`` / ``"recorded"`` (a contested confirm: answer logged, nothing decided) when this call did it, else ``None`` (invalid, used, expired, stale).
     Never raises for token problems; one transaction."""
     live = await _live_row(db, token, action)
     if live is None:
@@ -353,6 +411,18 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
         if await get_user_org(user_id, org_id, db) is None:  # M7: only an account of the member's org gets the link
             await db.rollback()
             return None
+        if await _is_contested(db, member_id, user_id):
+            # M1: one click from an inbox must not decide a dispute. Record the answer (this confirm token is used up,
+            # the "This wasn't me" token stays live) and leave the link and every claim for the Qaid.
+            if not await _burn_one(db, jti):
+                await db.rollback()
+                return None
+            await audit(
+                db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
+                action="ownership_confirm_recorded", reason="contested: left for the Qaid",
+            )
+            await db.commit()
+            return "recorded"
         if not await _burn_pair(db, member_id, user_id, epoch, jti):
             await db.rollback()
             return None
@@ -366,30 +436,6 @@ async def redeem(db: AsyncSession, token: str, action: str) -> Optional[str]:
             .where(MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id == user_id, MkaMemberClaim.status == "pending")
             .values(status="approved", reason="email_confirmed", decided_by=None, decided_at=now)
         )
-        # The inbox owner vouched for this account: rival claims on the member are closed, each one audited, and a
-        # closed dispute is flagged for the majlis digest.
-        rivals = (
-            await db.execute(
-                select(MkaMemberClaim).where(
-                    MkaMemberClaim.member_id == member_id, MkaMemberClaim.user_id != user_id,  # type: ignore[arg-type]
-                    MkaMemberClaim.status == "pending",
-                )
-            )
-        ).scalars().all()
-        had_contest = False
-        for rival in rivals:
-            had_contest = had_contest or rival.reason == "contested_provisional"
-            rival.status, rival.decided_by, rival.decided_at = "superseded", None, now
-            db.add(rival)
-            await audit(
-                db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=rival.user_id,
-                action="claim_superseded", reason="roster email owner confirmed another account",
-            )
-        if had_contest:
-            await audit(
-                db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id,
-                action="dispute_closed_by_owner",
-            )
         await audit(db, org_id=org_id, actor_user_id=None, member_id=member_id, user_id=user_id, action="ownership_confirmed")
         await db.commit()
         return "confirmed"
