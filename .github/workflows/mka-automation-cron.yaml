@@ -1,7 +1,7 @@
 name: MKA Automation Cron
 
 # Daily trigger for the compliance automation (spec 2026-10-05, seam C). There is no scheduler inside LearnHouse in our
-# mode, so GitHub calls protected endpoints on the dev deployment (1-3 and 4 on dev) and one on production (4b):
+# mode, so GitHub calls protected endpoints on the dev deployment (1-4) and one on production (3b, separate job):
 #   1. POST /api/v1/mka/automation/receipts/sweep   (seam B; any non-2xx answer, a 404 included, fails the job)
 #   2. POST /api/v1/mka/automation/member-retention/run   (roster audit rows past 3 years; counts only)
 #   3. POST /api/v1/mka/automation/goal-snapshots/run   (department goals: aggregate counts for yesterday, dev; 3b = production)
@@ -15,7 +15,8 @@ name: MKA Automation Cron
 #     MKA_GOAL_SNAPSHOTS_DRY_RUN is exactly `false` (unset = dry-run). Dispatch input `goal_snapshot_day` (YYYY-MM-DD,
 #     before today UTC) backfills a missed day; such a day is stored without scores. See docs/runbooks/mka-department-goals.md.
 #   * Production (3b) uses https://ilm.mkausa.org and its own secret MKA_AUTOMATION_CRON_SECRET_PROD (skipped with a
-#     notice when unset, like the dev secret). Both secrets are read from the `development` environment of this job.
+#     notice when unset, like the dev secret). The dev secret is read from the `development` environment; the production secret ONLY from the `production` environment,
+#     in its own job `goal-snapshots-prod` (default branch only, independent of the dev job).
 # The server independently needs MKA_AUTOMATION_ENABLED + the feature flags, and redirects all mail to
 # MKA_AUTOMATION_TEST_RECIPIENT while that is set. See docs/runbooks/automation/reminders.md.
 #
@@ -202,41 +203,6 @@ jobs:
           echo "goal-snapshots/run: HTTP $status $(jq -c '{dry_run, orgs, programs, rows}' snapshots-response.json)"
           rm -f snapshots-response.json
 
-      - name: Write nightly goal snapshots (production)
-        if: ${{ !cancelled() }}
-        env:
-          MKA_AUTOMATION_CRON_SECRET: ${{ secrets.MKA_AUTOMATION_CRON_SECRET_PROD }}
-          DRY_RUN: ${{ steps.params.outputs.goal_dry_run }}
-          GOAL_DAY: ${{ steps.params.outputs.goal_day }}
-        run: |
-          set -u
-          if [ -z "$MKA_AUTOMATION_CRON_SECRET" ]; then
-            echo "::notice::MKA_AUTOMATION_CRON_SECRET_PROD is not set. Skipping: nothing was called on production."
-            exit 0
-          fi
-          echo "::add-mask::$MKA_AUTOMATION_CRON_SECRET"
-          rc=0
-          status=$(printf 'header = "X-MKA-Cron-Secret: %s"\n' "$MKA_AUTOMATION_CRON_SECRET" | curl --config - \
-            --silent --show-error --max-time 150 -X POST \
-            --output snapshots-prod-response.json --write-out '%{http_code}' \
-            "$PROD_BASE_URL/goal-snapshots/run?dry_run=$DRY_RUN${GOAL_DAY:+&day=$GOAL_DAY}") || rc=$?
-          if [ "$rc" -ne 0 ]; then
-            rm -f snapshots-prod-response.json
-            echo "::error::goal-snapshots/run (production) failed before an HTTP answer (curl exit $rc)"
-            exit 1
-          fi
-          case "$status" in
-            2??) ;;
-            *) rm -f snapshots-prod-response.json; echo "::error::goal-snapshots/run (production) returned HTTP $status"; exit 1 ;;
-          esac
-          if ! jq -e 'type == "object"' snapshots-prod-response.json >/dev/null 2>&1; then
-            rm -f snapshots-prod-response.json
-            echo "::error::goal-snapshots/run (production) returned HTTP $status but the answer is not the expected JSON"
-            exit 1
-          fi
-          echo "goal-snapshots/run (production): HTTP $status $(jq -c '{dry_run, orgs, programs, rows}' snapshots-prod-response.json)"
-          rm -f snapshots-prod-response.json
-
       - name: Run reminders and digests
         if: ${{ !cancelled() }}
         env:
@@ -361,3 +327,70 @@ jobs:
           done
           echo "::notice::Stopped after 10 calls; the rest continues on the next run while the reminder window is open."
           conclude "$last_day" "$left_and_timed_out"
+
+  # Production snapshots run in their own job so the production secret lives ONLY in the `production` environment (restrict
+  # that environment to the default branch) and never reaches the dev job. No `needs`: a dev failure does not block prod
+  # and the other way round. A scheduled run always uses the default branch; a dispatch from another branch is skipped.
+  goal-snapshots-prod:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - name: Resolve parameters
+        id: params
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_GOAL_DRY_RUN: ${{ github.event.inputs.goal_snapshots_dry_run }}
+          INPUT_GOAL_DAY: ${{ github.event.inputs.goal_snapshot_day }}
+          VAR_GOAL_DRY_RUN: ${{ vars.MKA_GOAL_SNAPSHOTS_DRY_RUN }}
+        run: |
+          goal_day=""
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if [ "$INPUT_GOAL_DRY_RUN" = "false" ]; then goal_dry=false; else goal_dry=true; fi
+            # The day goes into a URL: accept only YYYY-MM-DD (the server also refuses today and the future).
+            if printf '%s' "$INPUT_GOAL_DAY" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then goal_day="$INPUT_GOAL_DAY"; fi
+          else
+            if [ "$VAR_GOAL_DRY_RUN" = "false" ]; then goal_dry=false; else goal_dry=true; fi
+          fi
+          {
+            echo "goal_dry_run=$goal_dry"
+            echo "goal_day=$goal_day"
+          } >> "$GITHUB_OUTPUT"
+          echo "Calling production goal-snapshots with dry_run=$goal_dry day=${goal_day:-yesterday}"
+
+      - name: Write nightly goal snapshots (production)
+        env:
+          MKA_AUTOMATION_CRON_SECRET: ${{ secrets.MKA_AUTOMATION_CRON_SECRET_PROD }}
+          DRY_RUN: ${{ steps.params.outputs.goal_dry_run }}
+          GOAL_DAY: ${{ steps.params.outputs.goal_day }}
+        run: |
+          set -u
+          if [ -z "$MKA_AUTOMATION_CRON_SECRET" ]; then
+            echo "::notice::MKA_AUTOMATION_CRON_SECRET_PROD is not set. Skipping: nothing was called on production."
+            exit 0
+          fi
+          echo "::add-mask::$MKA_AUTOMATION_CRON_SECRET"
+          rc=0
+          status=$(printf 'header = "X-MKA-Cron-Secret: %s"\n' "$MKA_AUTOMATION_CRON_SECRET" | curl --config - \
+            --silent --show-error --max-time 150 -X POST \
+            --output snapshots-prod-response.json --write-out '%{http_code}' \
+            "$PROD_BASE_URL/goal-snapshots/run?dry_run=$DRY_RUN${GOAL_DAY:+&day=$GOAL_DAY}") || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            rm -f snapshots-prod-response.json
+            echo "::error::goal-snapshots/run (production) failed before an HTTP answer (curl exit $rc)"
+            exit 1
+          fi
+          case "$status" in
+            2??) ;;
+            *) rm -f snapshots-prod-response.json; echo "::error::goal-snapshots/run (production) returned HTTP $status"; exit 1 ;;
+          esac
+          if ! jq -e 'type == "object"' snapshots-prod-response.json >/dev/null 2>&1; then
+            rm -f snapshots-prod-response.json
+            echo "::error::goal-snapshots/run (production) returned HTTP $status but the answer is not the expected JSON"
+            exit 1
+          fi
+          echo "goal-snapshots/run (production): HTTP $status $(jq -c '{dry_run, orgs, programs, rows}' snapshots-prod-response.json)"
+          rm -f snapshots-prod-response.json

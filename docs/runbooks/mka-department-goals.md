@@ -65,18 +65,20 @@ Quarter ends (MKA term year): Q1 31 Jan, Q2 30 Apr, Q3 31 Jul, Q4 31 Oct. Cutoff
 
 ## The nightly snapshot
 
-The workflow `.github/workflows/mka-automation-cron.yaml` runs daily at 14:00 UTC. Two steps, **Write nightly goal
-snapshots (dev)** and **(production)**, call `POST <base>/api/v1/mka/automation/goal-snapshots/run?dry_run=<true|false>`
+The workflow `.github/workflows/mka-automation-cron.yaml` runs daily at 14:00 UTC. The step **Write nightly goal
+snapshots (dev)** and the separate job **goal-snapshots-prod** call `POST <base>/api/v1/mka/automation/goal-snapshots/run?dry_run=<true|false>`
 with the header `X-MKA-Cron-Secret`. Dev is `https://ilm-dev.mkausa.org`, production is `https://ilm.mkausa.org`.
 Production is the real site, so its step must be on before the feature is promoted, or reports there stay "Rebuilt from
 history" for good and scores are never recorded.
 
-Settings (GitHub, repository or the `development` environment the job runs in):
+The production job runs in the `production` environment on the default branch (`dev`) only. Restrict that environment to the
+default branch (deployment branches) and, optionally, add required reviewers (a reviewer then has to approve each nightly run, so
+leave them off for an unattended cron). Settings:
 
 | Name | Kind | Meaning |
 |---|---|---|
 | `MKA_AUTOMATION_CRON_SECRET` | secret | Dev. Step skipped with a notice when unset. |
-| `MKA_AUTOMATION_CRON_SECRET_PROD` | secret | Production. Same value as `MKA_AUTOMATION_CRON_SECRET` on the production API. Step skipped with a notice when unset. |
+| `MKA_AUTOMATION_CRON_SECRET_PROD` | secret | Production. Same value as `MKA_AUTOMATION_CRON_SECRET` on the production API. Job skipped with a notice when unset. Store it ONLY in the GitHub `production` environment (Settings > Environments > production), never as a repository secret or in `development`. |
 | `MKA_GOAL_SNAPSHOTS_DRY_RUN` | variable | Dry-run switch for BOTH snapshot steps. Scheduled runs are dry unless it is exactly `false` (unset = dry). |
 | `MKA_AUTOMATION_CRON_DRY_RUN` | variable | The switch for the other cron steps (receipts, retention, reminders). It no longer affects snapshots, so snapshots can be on while mail is still off. |
 
