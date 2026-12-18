@@ -606,3 +606,27 @@ async def test_departments_takes_a_term_parameter(db, org, admin_user):
     assert prev["programs"][0]["current_targets"] == [] and prev["programs"][0]["last_quarter"] == 4
     for bad in ("2025-27", "garbage", "2025-26%0A"):
         assert (await call(db, admin_user.id, "get", base + f"&term={bad}", scopes)).status_code == 422
+
+
+# --- course names on cards and the member-wide courses flag ---------------------------------------------------------
+
+
+async def test_departments_carry_program_courses_in_order(db, org, admin_user):
+    _ids, program = await world(db, org)
+    r = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
+    prog = next(d for d in r.json() if d["department"].lower() == "tarbiyyat")["programs"][0]
+    assert prog["program_uuid"] == program.program_uuid
+    assert [c["name"] for c in prog["courses"]] == ["Course 1"] and set(prog["courses"][0]) == {"course_uuid", "name"}
+
+
+async def test_can_manage_member_courses_true_for_admin_false_for_department_head(db, org, admin_user, regular_user):
+    _ids, program = await world(db, org)
+    admin = await call(db, admin_user.id, "get", f"/departments?org_slug={org.slug}", {admin_user.id: ALL(org)})
+    assert admin.json() and all(d["can_manage_member_courses"] is True for d in admin.json())
+    head = await call(db, regular_user.id, "get", f"/departments?org_slug={org.slug}", {regular_user.id: DEPT(org, "tarbiyyat")})
+    assert head.status_code == 200 and head.json()
+    assert all(d["can_manage_member_courses"] is False for d in head.json())
+    path = f"/programs/{program.program_uuid}?org_slug={org.slug}"
+    assert (await call(db, admin_user.id, "get", path, {admin_user.id: ALL(org)})).json()["can_manage_member_courses"] is True
+    detail = await call(db, regular_user.id, "get", path, {regular_user.id: DEPT(org, "tarbiyyat")})
+    assert detail.json()["can_manage_member_courses"] is False

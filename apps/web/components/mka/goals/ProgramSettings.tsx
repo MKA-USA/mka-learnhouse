@@ -2,7 +2,8 @@
 import React, { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react'
+import Link from 'next/link'
+import { ArrowDown, ArrowUp, CheckCircle2, Circle, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription } from '@components/ui/alert'
 import { Button } from '@components/ui/button'
 import { Checkbox } from '@components/ui/checkbox'
@@ -46,17 +47,20 @@ import {
   useDepartmentCourses,
   useGoalsToken,
   useProgramDetail,
+  useProgramReport,
+  useProgramSeries,
   useProgramTargets,
 } from './hooks'
 import { fmtTerm, MEMBER_COURSES_HELP } from './format'
-import { moveItem } from './logic'
+import { MemberCoursesLink } from './MemberCoursesLink'
+import { moveItem, setupChecklist, type SetupState } from './logic'
 import {
   GoalsErrorState,
   GoalsFrame,
   NotAllowedState,
   PageLoading,
 } from './states'
-import { TargetsGrid } from './TargetsGrid'
+import { TargetsGrid, type TargetsFigures } from './TargetsGrid'
 
 const MAX_MILESTONES = 10
 const NO_SCORES =
@@ -78,9 +82,9 @@ const Card = ({
     aria-labelledby={id}
     className="rounded-xl bg-white p-4 nice-shadow sm:p-5"
   >
-    <h2 id={id} className="text-base font-bold text-gray-900">
+    <h3 id={id} className="text-base font-bold text-gray-900">
       {title}
-    </h2>
+    </h3>
     {hint ? (
       <p className="mb-3 text-sm text-gray-500">{hint}</p>
     ) : (
@@ -89,6 +93,66 @@ const Card = ({
     {children}
   </section>
 )
+
+/** A labelled group of settings cards, ordered by the job: set the goal, say what counts, manage the program. */
+const Group = ({
+  id,
+  title,
+  children,
+}: {
+  id: string
+  title: string
+  children: React.ReactNode
+}) => (
+  <section aria-labelledby={id} className="space-y-4">
+    <h2 id={id} className="text-sm font-semibold text-gray-700">
+      {title}
+    </h2>
+    {children}
+  </section>
+)
+
+const utcToday = () => new Date().toISOString().slice(0, 10)
+
+/** Setup checklist: each row links to the card it is about. Replaced by one muted line once every required step is done. */
+function SetupCard({ state }: { state: SetupState }) {
+  if (state.complete)
+    return <p className="text-sm text-gray-500">Setup complete.</p>
+  return (
+    <section
+      aria-labelledby="setup"
+      className="rounded-xl bg-white p-4 nice-shadow sm:p-5"
+    >
+      <h2 id="setup" className="text-base font-bold text-gray-900">
+        Setup
+      </h2>
+      <p className="mb-3 text-sm text-gray-500">
+        {state.requiredDone} of {state.requiredTotal} required steps done
+      </p>
+      <ul className="space-y-1.5">
+        {state.steps.map((st) => (
+          <li key={st.key}>
+            <Link
+              href={`#${st.anchor}`}
+              className="inline-flex items-center gap-2 rounded-sm text-sm text-gray-800 hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {st.done ? (
+                <CheckCircle2
+                  aria-hidden="true"
+                  className="size-4 text-green-600"
+                />
+              ) : (
+                <Circle aria-hidden="true" className="size-4 text-gray-400" />
+              )}
+              {st.label}
+              <span className="sr-only"> ({st.done ? 'done' : 'to do'})</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 /** Lessons grouped by course and chapter, in program order. */
 function groupLessons(lessons: GoalLesson[]) {
@@ -122,6 +186,36 @@ export default function ProgramSettings({
     p?.department ?? null,
     writable
   )
+  // Current figures give the targets grid its context. They are optional: the grid works without them.
+  const reportQ = useProgramReport(
+    orgslug,
+    programUuid,
+    null,
+    'national',
+    writable
+  )
+  const seriesQ = useProgramSeries(
+    orgslug,
+    programUuid,
+    p?.term ?? null,
+    writable
+  )
+  const figures: TargetsFigures = {
+    national: reportQ.data?.national ?? null,
+    points: seriesQ.data?.points ?? [],
+    failed: !!reportQ.error || !!seriesQ.error,
+  }
+  const setup: SetupState | null =
+    p && targetsQ.data
+      ? setupChecklist({
+          objective: p.objective,
+          courseCount: p.courses.length,
+          milestoneCount: p.milestones.length,
+          targets: targetsQ.data,
+          term: p.term,
+          today: utcToday(),
+        })
+      : null
 
   let body: React.ReactNode
   if (!token || detail.isPending)
@@ -136,72 +230,80 @@ export default function ProgramSettings({
   else if (!p || !p.can_write) body = <NotAllowedState />
   else
     body = (
-      <div className="space-y-5">
-        <DetailsCard
-          key={`d-${p.name}-${p.objective ?? ''}`}
-          orgslug={orgslug}
-          p={p}
-        />
-        <CoursesCard
-          key={`c-${p.courses.map((c) => c.course_uuid).join()}-${courseOpts.data?.length ?? 'x'}`}
-          orgslug={orgslug}
-          p={p}
-          options={courseOpts.data}
-          loading={courseOpts.isLoading}
-          failed={!!courseOpts.error}
-        />
-        <MilestonesCard orgslug={orgslug} p={p} />
-        <Card
-          id="assess"
-          title="Assessments"
-          hint="Graded assignments in this program's courses. Their pass marks are set on each assignment."
-        >
-          {p.assessments.length === 0 ? (
-            <p className="text-sm text-gray-600">{NO_SCORES}</p>
-          ) : (
-            <ul className="list-disc space-y-1 ps-5 text-sm text-gray-800">
-              {p.assessments.map((a) => (
-                <li key={a.id}>
-                  {a.name}{' '}
-                  <span className="text-gray-400">
-                    · pass mark {a.pass_threshold}%
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-        <Card
-          id="targets"
-          title="Targets"
-          hint="What you aim for at the end of each quarter. Leave a cell blank for no target."
-        >
-          {targetsQ.isPending ? (
-            <div
-              className="h-32 animate-pulse rounded-lg bg-gray-100"
-              role="status"
-              aria-label="Loading targets"
-            />
-          ) : targetsQ.error ? (
-            <GoalsErrorState
-              error={targetsQ.error}
-              onRetry={() => void targetsQ.refetch()}
-            />
-          ) : (
-            <TargetsSection
-              key={
-                JSON.stringify(targetsQ.data) +
-                p.milestones.map((m) => m.id).join() +
-                p.assessments.map((a) => a.id).join()
-              }
-              orgslug={orgslug}
-              p={p}
-              targets={targetsQ.data ?? []}
-            />
-          )}
-        </Card>
-        <NextTermCard orgslug={orgslug} p={p} />
-        <DangerCard orgslug={orgslug} p={p} />
+      <div className="space-y-6">
+        {setup ? <SetupCard state={setup} /> : null}
+        <Group id="group-goal" title="Goal">
+          <DetailsCard
+            key={`d-${p.name}-${p.objective ?? ''}`}
+            orgslug={orgslug}
+            p={p}
+          />
+          <Card
+            id="targets"
+            title="Targets"
+            hint="What you aim for at the end of each quarter. Leave a cell blank for no target."
+          >
+            {targetsQ.isPending ? (
+              <div
+                className="h-32 animate-pulse rounded-lg bg-gray-100"
+                role="status"
+                aria-label="Loading targets"
+              />
+            ) : targetsQ.error ? (
+              <GoalsErrorState
+                error={targetsQ.error}
+                onRetry={() => void targetsQ.refetch()}
+              />
+            ) : (
+              <TargetsSection
+                key={
+                  JSON.stringify(targetsQ.data) +
+                  p.milestones.map((m) => m.id).join() +
+                  p.assessments.map((a) => a.id).join()
+                }
+                orgslug={orgslug}
+                p={p}
+                targets={targetsQ.data ?? []}
+                figures={figures}
+              />
+            )}
+          </Card>
+        </Group>
+        <Group id="group-counts" title="What counts">
+          <CoursesCard
+            key={`c-${p.courses.map((c) => c.course_uuid).join()}-${courseOpts.data?.length ?? 'x'}`}
+            orgslug={orgslug}
+            p={p}
+            options={courseOpts.data}
+            loading={courseOpts.isLoading}
+            failed={!!courseOpts.error}
+          />
+          <MilestonesCard orgslug={orgslug} p={p} />
+          <Card
+            id="assessments"
+            title="Assessments"
+            hint="Graded assignments in this program's courses. Their pass marks are set on each assignment."
+          >
+            {p.assessments.length === 0 ? (
+              <p className="text-sm text-gray-600">{NO_SCORES}</p>
+            ) : (
+              <ul className="list-disc space-y-1 ps-5 text-sm text-gray-800">
+                {p.assessments.map((a) => (
+                  <li key={a.id}>
+                    {a.name}{' '}
+                    <span className="text-gray-400">
+                      · pass mark {a.pass_threshold}%
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </Group>
+        <Group id="group-manage" title="Manage">
+          <NextTermCard orgslug={orgslug} p={p} />
+          <DangerCard orgslug={orgslug} p={p} />
+        </Group>
       </div>
     )
 
@@ -369,6 +471,10 @@ function CoursesCard({
       ) : (options ?? []).length === 0 ? (
         <p className="text-sm text-gray-500">
           This department has no member-wide courses yet. {MEMBER_COURSES_HELP}
+          <MemberCoursesLink
+            orgslug={orgslug}
+            show={p.can_manage_member_courses}
+          />
         </p>
       ) : (
         <>
@@ -630,10 +736,12 @@ function TargetsSection({
   orgslug,
   p,
   targets,
+  figures,
 }: {
   orgslug: string
   p: ProgramDetail
   targets: import('@services/mka/goals').GoalTarget[]
+  figures: TargetsFigures
 }) {
   const { token, done } = useSave()
   return (
@@ -641,6 +749,7 @@ function TargetsSection({
       targets={targets}
       milestones={p.milestones.filter((m) => m.valid)}
       assessments={p.assessments}
+      figures={figures}
       onSave={async (t: TargetInput[]) => {
         await putTargets(orgslug, p.program_uuid, t, token)
         await done()
