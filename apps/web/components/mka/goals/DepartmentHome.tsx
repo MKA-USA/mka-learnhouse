@@ -12,6 +12,7 @@ import {
 } from '@components/ui/select'
 import type { GoalDepartment } from '@services/mka/goals'
 import { useDepartments } from './hooks'
+import { termChoices, todayLocal } from './logic'
 import { NewProgramDialog } from './NewProgramDialog'
 import { ProgramCard } from './ProgramCard'
 import { GoalsErrorState, GoalsFrame, PageLoading } from './states'
@@ -19,7 +20,10 @@ import { GoalsErrorState, GoalsFrame, PageLoading } from './states'
 const ALL = '__all__'
 
 export default function DepartmentHome({ orgslug }: { orgslug: string }) {
-  const q = useDepartments(orgslug)
+  const terms = termChoices(todayLocal())
+  // null = the server's current term; only the previous term is sent explicitly.
+  const [term, setTerm] = useState<string | null>(null)
+  const q = useDepartments(orgslug, term)
   const [dept, setDept] = useState(ALL)
   const sections: GoalDepartment[] = q.data ?? []
   const shown =
@@ -91,24 +95,42 @@ export default function DepartmentHome({ orgslug }: { orgslug: string }) {
         title="Department goals"
         subtitle="Track how members progress through your department's courses, by quarter."
         actions={
-          showPicker ? (
-            <Select value={dept} onValueChange={setDept}>
-              <SelectTrigger
-                aria-label="Department"
-                className="h-9 w-56 bg-white"
-              >
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={term ?? terms[0]}
+              onValueChange={(v) => setTerm(v === terms[0] ? null : v)}
+            >
+              <SelectTrigger aria-label="Term" className="h-9 w-36 bg-white">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL}>All departments</SelectItem>
-                {sections.map((s) => (
-                  <SelectItem key={s.department} value={s.department}>
-                    {s.department_name}
+                {terms.map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {t.replace('-', '–')}
+                    {t === terms[0] ? ' (current)' : ''}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          ) : null
+            {showPicker ? (
+              <Select value={dept} onValueChange={setDept}>
+                <SelectTrigger
+                  aria-label="Department"
+                  className="h-9 w-56 bg-white"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All departments</SelectItem>
+                  {sections.map((s) => (
+                    <SelectItem key={s.department} value={s.department}>
+                      {s.department_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+          </div>
         }
         busy={q.isFetching}
       >

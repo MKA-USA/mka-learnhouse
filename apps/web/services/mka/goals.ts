@@ -92,6 +92,10 @@ export type DepartmentProgram = {
   } | null
   first_snapshot_pending: boolean
   current_targets: TargetStatus[]
+  /** The term's most recently closed quarter (1-4), or null while none has closed. */
+  last_quarter: number | null
+  /** That quarter's targets judged from the snapshot at its end date (closed verdicts; no_data without one). */
+  last_quarter_targets: TargetStatus[]
 }
 export type GoalDepartment = {
   department: string
@@ -181,8 +185,8 @@ export class GoalsApiError extends Error {
 
 export const goalsKeys = {
   all: ['mka-goals'] as const,
-  departments: (orgSlug: string) =>
-    ['mka-goals', 'departments', orgSlug] as const,
+  departments: (orgSlug: string, term: string | null = null) =>
+    ['mka-goals', 'departments', orgSlug, term] as const,
   program: (orgSlug: string, uuid: string) =>
     ['mka-goals', 'program', orgSlug, uuid] as const,
   report: (
@@ -238,10 +242,15 @@ async function send<T>(
 }
 
 // ---- reads ----------------------------------------------------------------------------------
-export const getGoalDepartments = (orgSlug: string, token: string) =>
+/** `term` (e.g. "2025-26") defaults to the current term on the server. */
+export const getGoalDepartments = (
+  orgSlug: string,
+  token: string,
+  term: string | null = null
+) =>
   send<GoalDepartment[]>(
     'GET',
-    `${base()}/departments?${qs(orgSlug)}`,
+    `${base()}/departments?${qs(orgSlug, { term })}`,
     null,
     token
   )

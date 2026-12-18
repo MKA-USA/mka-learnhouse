@@ -32,11 +32,12 @@ const retry = (count: number, e: unknown) => {
   return count < 2
 }
 
-export function useDepartments(orgSlug: string) {
+/** `term` null = the server's current term. */
+export function useDepartments(orgSlug: string, term: string | null = null) {
   const token = useGoalsToken()
   return useQuery({
-    queryKey: goalsKeys.departments(orgSlug),
-    queryFn: () => getGoalDepartments(orgSlug, token as string),
+    queryKey: goalsKeys.departments(orgSlug, term),
+    queryFn: () => getGoalDepartments(orgSlug, token as string, term),
     enabled: !!token,
     retry,
   })

@@ -16,6 +16,7 @@ import {
   targetChipLabel,
   targetLine,
   targetsToCells,
+  termChoices,
   termOf,
   todayLocal,
 } from '../components/mka/goals/logic.ts'
@@ -48,6 +49,11 @@ describe('goals logic', () => {
     expect(termOf('2026-11-01')).toBe('2026-27')
     expect(termOf('2027-02-09')).toBe('2026-27')
     expect(todayLocal(new Date(2026, 11, 5))).toBe('2026-12-05')
+  })
+  test('termChoices offers the current term and the previous one, newest first', () => {
+    expect(termChoices('2026-12-17')).toEqual(['2026-27', '2025-26'])
+    expect(termChoices('2026-10-31')).toEqual(['2025-26', '2024-25'])
+    expect(termChoices('2099-11-01')).toEqual(['2099-00', '2098-99'])
   })
   test('targetLine shows target, status and signed gap; M3 is a count', () => {
     const t = {
@@ -162,6 +168,8 @@ describe('goals components render', () => {
     headline: null,
     first_snapshot_pending: true,
     current_targets: [],
+    last_quarter: null,
+    last_quarter_targets: [],
   }
   test('card with no snapshot never shows zeros, no objective is muted text', () => {
     const html = renderToStaticMarkup(
@@ -203,6 +211,40 @@ describe('goals components render', () => {
     expect(html).toContain('Completed: Behind target')
     expect(html).toContain('amber')
     expect(html).not.toMatch(/red-|overdue|non-compliant/)
+  })
+  test('card shows the last closed quarter as "Q<n> result" with its closed verdict', () => {
+    const t = (state, metric, actual) => ({
+      quarter: 1,
+      metric,
+      milestone_id: null,
+      assignment_id: null,
+      target: 30,
+      actual,
+      gap: actual - 30,
+      pace: null,
+      state,
+    })
+    const html = renderToStaticMarkup(
+      React.createElement(ProgramCard, {
+        orgslug: 'mka',
+        program: {
+          ...prog,
+          last_quarter: 1,
+          last_quarter_targets: [
+            t('on_track', 'M2', 40),
+            t('behind', 'M4', 10),
+          ],
+        },
+      })
+    )
+    expect(html).toContain('Q1 result')
+    expect(html).toContain('Completed: On track')
+    expect(html).toContain('Average progress: Behind target')
+    expect(html).not.toMatch(/red-|overdue|non-compliant/)
+    const none = renderToStaticMarkup(
+      React.createElement(ProgramCard, { program: prog, orgslug: 'mka' })
+    )
+    expect(none).not.toContain('result')
   })
   test('region table: real header scopes, aria-sort, footer national, expanded majalis', () => {
     const html = renderToStaticMarkup(

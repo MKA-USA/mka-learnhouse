@@ -93,6 +93,29 @@ export function ProgramCard({
             ))}
           </ul>
         ) : null}
+        {program.last_quarter && program.last_quarter_targets.length > 0 ? (
+          <div className="mt-4">
+            <p className="text-xs font-medium text-gray-500">
+              Q{program.last_quarter} result
+            </p>
+            <ul
+              className="mt-1.5 flex flex-wrap gap-1.5"
+              aria-label={`Q${program.last_quarter} result`}
+            >
+              {program.last_quarter_targets.map((t, i) => (
+                <li
+                  key={`${t.metric}-${t.milestone_id ?? t.assignment_id ?? ''}-${i}`}
+                  className={cn(
+                    'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset',
+                    stateTone(t.state)
+                  )}
+                >
+                  {targetChipLabel(t)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <span className="mt-auto inline-flex items-center gap-1 pt-4 text-sm font-medium text-gray-800">
           Open report
           <ArrowRight aria-hidden="true" className="size-4" />

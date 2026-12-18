@@ -270,5 +270,17 @@ export function termOf(today: string): string {
   return `${start}-${String((start + 1) % 100).padStart(2, '0')}`
 }
 
+/** The term before `term` ("2026-27" -> "2025-26"). */
+export function previousTerm(term: string): string {
+  const start = Number(term.slice(0, 4)) - 1
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`
+}
+
+/** Terms the department home offers: the current term and the one before it (the yearly Q4 result is read there). */
+export function termChoices(today: string): string[] {
+  const current = termOf(today)
+  return [current, previousTerm(current)]
+}
+
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 export const sameDepartment = (a: string, b: string) => norm(a) === norm(b)
