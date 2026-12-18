@@ -88,14 +88,15 @@ async def email_is_shared(db: AsyncSession, org_id: int, email: Optional[str]) -
 
 
 def mask_amc(value: Optional[str]) -> str:
-    """Audit/log form of an AMC ID: ``***`` + its last 4 characters (4 or fewer: just ``***``; none: ``none``).
+    """Audit/log form of an AMC ID: ``***`` + its last 2 characters (2 or fewer: just ``***``; none: ``none``).
 
-    A typed AMC ID (a wrong guess included) is personal data the audit trail does not need: only the tail stays,
-    enough to tell two attempts apart. Never a hash (a short numeric ID would be trivially reversible)."""
+    A typed AMC ID (a wrong guess included) is personal data the audit trail does not need. AMC IDs are about 5
+    digits, so keeping 4 would leave 10 candidates (security review L1); 2 keeps two attempts roughly comparable
+    without narrowing a real ID. Never a hash (a short numeric ID would be trivially reversible)."""
     if value is None:
         return "none"
     text = str(value).strip()
-    return f"***{text[-4:]}" if len(text) > 4 else "***"
+    return f"***{text[-2:]}" if len(text) > 2 else "***"
 
 
 async def audit(
