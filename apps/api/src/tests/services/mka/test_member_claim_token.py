@@ -464,8 +464,29 @@ async def test_a_shared_roster_email_never_confirms_a_claim_link(db, org, mail):
     with scope_returns(qaid_scope(org.id, qaid.id)):
         assert await mct.redeem(db, token, a) is True
     m = await reload(db, m)
-    assert (m.link_status, m.owner_notice) == ("provisional", "required")
-    mail.assert_called_once()
+    # the roster address IS the redeemer's own: an ownership email would land in their inbox and let them confirm
+    # themselves (round 3, I1). No email, no notice: only the Qaid can confirm.
+    assert (m.link_status, m.owner_notice) == ("provisional", None)
+    mail.assert_not_called()
+
+
+async def test_a_sibling_on_a_shared_inbox_is_never_auto_confirmed(db, org, mail):
+    from src.services.mka import member_queue as queue
+
+    qaid = await mk_user(db, org.id, 1)
+    sibling = await mk_user(db, org.id, 2, email="family@test.invalid")
+    m = await mk_member(db, org.id, 1, email="family@test.invalid")
+    await mk_member(db, org.id, 2, email="family@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, sibling) is True
+    mail.assert_not_called()
+    m = await reload(db, m)
+    m.provisional_until = utcnow() - timedelta(days=1)  # 30 days later
+    db.add(m)
+    await db.commit()
+    assert await queue.confirm_stale_provisional(db, org.id) == 0
+    assert (await reload(db, m)).link_status == "provisional"  # the Qaid decides
 
 
 async def test_an_unproven_inbox_never_redeems_even_with_the_roster_email(db, org, mail):

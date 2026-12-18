@@ -281,13 +281,17 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
             ):
                 await staged.rollback()
                 return await finish("not_linked", burn=False)
+            # Mirror self-claim (member_claim._link_provisionally): the owner email goes ONLY to a roster address that
+            # is not the redeemer's own. Equal-but-shared (or unproven) means the "yes" would land in the redeemer's
+            # inbox: no email, no notice, so neither a click nor the 30-day clock can confirm it; the Qaid does.
+            notify = bool(roster_email) and not member_claim._same_email(getattr(user, "email", None), roster_email)
             linked = await link_member(
                 db, member_id, user_id, "claim_link", row.issued_by, provisional=True,
-                owner_notice="required" if roster_email else None,
+                owner_notice="required" if notify else None,
             )
             if not linked:
                 await staged.rollback()
-            elif roster_email:
+            elif notify:
                 member_claim._schedule_ownership_email(db, request, member_id, user_id)
     except OfficeAccountError:  # unreachable after the check above; kept so a race can never burn the token
         await db.rollback()
