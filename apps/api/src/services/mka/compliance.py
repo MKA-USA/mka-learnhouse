@@ -30,11 +30,10 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import distinct, false, func
+from sqlalchemy import false, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.db.courses.activities import Activity
 from src.db.courses.assignments import (
     Assignment,
     AssignmentTask,
@@ -43,7 +42,6 @@ from src.db.courses.assignments import (
     AssignmentUserSubmission,
     AssignmentUserSubmissionStatus,
 )
-from src.db.courses.chapter_activities import ChapterActivity
 from src.db.courses.courses import Course
 from src.db.mka_compliance import (
     MkaComplianceCycle,
@@ -51,12 +49,12 @@ from src.db.mka_compliance import (
     MkaComplianceExpected,
 )
 from src.db.trail_runs import TrailRun
-from src.db.trail_steps import TrailStep
 from src.db.user_organizations import UserOrganization
 from src.db.users import User
 from src.db.mka_user_attributes import MkaUserAttributes
 from src.services.mka import attributes as attrs
 from src.services.mka import compliance_scoring as cs
+from src.services.mka import trail_counts as tc
 
 MAX_PAGE_SIZE = 200
 DEFAULT_PAGE_SIZE = 50
@@ -239,47 +237,8 @@ async def load_progress(
                 )
             ).all()
         ]
-    lesson_filter = [Activity.id.not_in(excluded_activities)] if excluded_activities else []  # type: ignore[attr-defined]
-
-    totals = {
-        cid: n
-        for cid, n in (
-            await db.execute(
-                select(ChapterActivity.course_id, func.count(distinct(ChapterActivity.activity_id)))
-                .join(Activity, Activity.id == ChapterActivity.activity_id)
-                .where(
-                    ChapterActivity.course_id.in_(course_ids),  # type: ignore[attr-defined]
-                    ChapterActivity.org_id == org_id,
-                    Activity.published.is_(True),  # type: ignore[attr-defined]
-                    *lesson_filter,
-                )
-                .group_by(ChapterActivity.course_id)
-            )
-        ).all()
-    }
-
-    done_rows = (
-        await db.execute(
-            select(
-                TrailStep.user_id, TrailStep.course_id,
-                func.count(distinct(TrailStep.activity_id)), func.max(TrailStep.creation_date),
-            )
-            .join(
-                ChapterActivity,
-                (ChapterActivity.activity_id == TrailStep.activity_id) & (ChapterActivity.course_id == TrailStep.course_id),
-            )
-            .join(Activity, Activity.id == TrailStep.activity_id)
-            .where(
-                TrailStep.complete.is_(True),  # type: ignore[attr-defined]
-                Activity.published.is_(True),  # type: ignore[attr-defined]
-                TrailStep.course_id.in_(course_ids),  # type: ignore[attr-defined]
-                TrailStep.org_id == org_id,
-                TrailStep.user_id.in_(roster_users),  # type: ignore[attr-defined]
-                *lesson_filter,
-            )
-            .group_by(TrailStep.user_id, TrailStep.course_id)
-        )
-    ).all()
+    totals = await tc.total_steps_by_course(db, course_ids, org_id, excluded_activities)
+    done_rows = await tc.completed_step_rows(db, course_ids, roster_users, org_id, excluded_activities)
 
     run_rows = (
         await db.execute(

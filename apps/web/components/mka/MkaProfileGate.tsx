@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useFormik } from 'formik'
 import { usePathname } from 'next/navigation'
+import toast from 'react-hot-toast'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import { signOut } from '@components/Contexts/AuthContext'
@@ -19,6 +20,8 @@ import './mka-learner-fixes.css' // learner-view CSS overrides (quiz rows, conte
 import {
   emptyMkaProfile,
   getMyMkaProfile,
+  MKA_CLAIM_NEUTRAL_COPY,
+  MKA_OFFICE_ACCOUNT_COPY,
   MkaProfileError,
   putMyMkaProfile,
   validateMkaProfile,
@@ -57,7 +60,9 @@ export default function MkaProfileGate() {
     onSubmit: async (v, { setFieldError }) => {
       setSubmitError('')
       try {
-        await putMyMkaProfile(v.mka_profile, token as string)
+        const saved = await putMyMkaProfile(v.mka_profile, token as string)
+        if (saved.complete && saved.claim === 'submitted') toast.success(MKA_CLAIM_NEUTRAL_COPY)
+        else if (saved.complete && saved.claim === 'office_account') toast(MKA_OFFICE_ACCOUNT_COPY)
         await queryClient.invalidateQueries({ queryKey: [QUERY_KEY] })
       } catch (e) {
         if (e instanceof MkaProfileError && Object.keys(e.fields).length > 0) {

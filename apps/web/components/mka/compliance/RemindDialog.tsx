@@ -13,6 +13,7 @@ import {
 import { MKA_COMPLIANCE_REMIND, errorDetail, errorStatus, remindCourse, useComplianceAuth } from '@services/mka/compliance'
 import type { RemindResponse } from '@services/mka/compliance.types'
 import { canSendReminders, remindConflict, remindErrorMessage, remindHeadline, remindSkipped } from './format'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 export type RemindPhase =
   | { kind: 'loading' }
@@ -212,7 +213,7 @@ export function RemindButton({
           if (next) openDialog()
           else closeDialog()
         }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto bg-white sm:max-w-md">
+        <DialogContent className={`${PORTAL_PRIVACY_CLASSES} max-h-[90vh] overflow-y-auto bg-white sm:max-w-md`}>
           <DialogHeader className="p-6 pb-2">
             <DialogTitle>Remind people about this course</DialogTitle>
             <DialogDescription>{courseName}</DialogDescription>

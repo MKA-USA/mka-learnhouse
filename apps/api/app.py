@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 import sentry_sdk
+from src.services.mka.observability import harden_engine, scrub_event  # MKA fork
 from sentry_sdk.integrations.logging import LoggingIntegration, ignore_logger
 from fastapi import FastAPI
 from starlette.datastructures import Headers
@@ -21,11 +22,13 @@ from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityRes
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config.config import LearnHouseConfig, get_learnhouse_config
+from src.core.version import get_learnhouse_version
 from src.core.ee_hooks import register_ee_middlewares
 from src.core.events.events import shutdown_app, startup_app
 from src.core.middleware.body_size import RequestBodySizeLimitMiddleware
 from src.core.middleware.bearer_cors import BearerCORSMiddleware, bearer_cors_enabled
 from src.core.middleware.cors import configure_cors
+from src.core.routing_perf import install_router_prefix_short_circuit
 from src.security.csrf import CSRFProtectionMiddleware
 from src.router import v1_router
 from src.services.ai.llm.errors import is_quota_error
@@ -34,6 +37,9 @@ from src.routers.local_content import router as local_content_router
 
 
 learnhouse_config: LearnHouseConfig = get_learnhouse_config()
+
+# Route matching skips whole routers whose prefix can't match (see module).
+install_router_prefix_short_circuit()
 
 # Health probes fail loudly on purpose: a 503 from /health is how Kubernetes
 # learns to take the pod out of rotation. It is not a second, separate incident
@@ -114,7 +120,7 @@ def _before_send(event, hint):
     exc_info = hint.get("exc_info")
     if exc_info and is_quota_error(exc_info[1]):
         return None
-    return event
+    return scrub_event(event)  # MKA fork: roster PII out of error reports (see src/services/mka/observability.py)
 
 
 if learnhouse_config.general_config.sentry_config.dsn:
@@ -125,10 +131,13 @@ if learnhouse_config.general_config.sentry_config.dsn:
     # is attached to succeeds.
     ignore_logger("opentelemetry.context")
 
+    harden_engine()  # MKA fork: no SQL bind parameters in error text
     sentry_sdk.init(
         dsn=learnhouse_config.general_config.sentry_config.dsn,
         environment=learnhouse_config.general_config.env,
         send_default_pii=False,
+        include_local_variables=False,  # MKA fork: no frame variables (roster PII)
+        max_request_body_size="never",  # MKA fork
         enable_logs=True,
         traces_sample_rate=1.0 if learnhouse_config.general_config.development_mode else 0.3,
         profile_session_sample_rate=1.0 if learnhouse_config.general_config.development_mode else 0.1,
@@ -158,7 +167,7 @@ app = FastAPI(
     redoc_url="/redoc" if learnhouse_config.general_config.development_mode else None,
     # The schema lists every internal route; publish it only where the docs are.
     openapi_url="/openapi.json" if learnhouse_config.general_config.development_mode else None,
-    version="1.4.5",
+    version=get_learnhouse_version(),
     lifespan=lifespan,
 )
 
@@ -172,6 +181,21 @@ app.add_middleware(
     max_body_bytes=learnhouse_config.hosting_config.max_request_body_mb * 1024 * 1024,
 )
 app.add_middleware(CSRFProtectionMiddleware)
+# Inside CORS: adds X-AI-Credits-Used to AI responses (credits that request charged).
+from src.core.middleware.ai_credits import AICreditsHeaderMiddleware  # noqa: E402
+
+app.add_middleware(AICreditsHeaderMiddleware)
+# Platform support sessions (impersonation): refuses what an impersonated
+# request may never do before any route runs, inside CORS so the 403 is readable.
+from src.security.impersonation import ImpersonationGateMiddleware, install_orm_scope  # noqa: E402
+
+app.add_middleware(ImpersonationGateMiddleware)
+install_orm_scope()
+# Self-hosted EE whose license lapsed with lock-on-lapse: 423 everything but the
+# lock screen's own calls. Inside CORS so the frontend can read the 423.
+from src.core.middleware.license_lock import LicenseLockMiddleware  # noqa: E402
+
+app.add_middleware(LicenseLockMiddleware)
 configure_cors(app)
 # Wraps the API's CORS: origins it doesn't trust get credential-less CORS, so
 # apps on other domains can call the API with a bearer token (embed sessions).
@@ -200,6 +224,10 @@ if learnhouse_config.mcp_config.enabled:
     app.add_route("/mcp", _mcp_app, methods=["GET", "POST", "DELETE", "OPTIONS"])
     app.add_route("/mcp/", _mcp_app, methods=["GET", "POST", "DELETE", "OPTIONS"])
     app.include_router(mcp_oauth_public_router)
+    # The platform (backoffice) MCP server at /mcp/platform, EE only.
+    from src.core.ee_hooks import register_ee_platform_mcp
+
+    register_ee_platform_mcp(app)
     # Outermost: answers CORS for these public paths before the API's own CORS.
     app.add_middleware(PublicCORSMiddleware)
 

@@ -1,21 +1,23 @@
 """MKA fork: Majlis/Region profile endpoints (mounted at /mka/profile)."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.security.auth import get_authenticated_user
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import is_admin
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
+from src.services.mka.member_claim import claim_by_amc
 from src.services.users.mka_profile import (
     MkaProfileIn,
     options_payload,
     profile_status,
     upsert_profile,
+    upsert_profile_with_claim,
 )
 
 router = APIRouter()
@@ -23,7 +25,7 @@ router = APIRouter()
 
 def _uid(current_user) -> int:
     # API-token principals carry a token id in `.id`, not a user id: refuse.
-    if isinstance(current_user, (APITokenUser, SuperadminAPITokenUser)):
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
         raise HTTPException(status_code=403, detail="A user session is required")
     uid = getattr(current_user, "id", None)
     if not uid:
@@ -42,22 +44,34 @@ async def api_get_me(
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
+    # M2: nothing roster-derived is written while a claim is provisional, so this is the same for hit and miss
     return await profile_status(db_session, _uid(current_user))
 
 
 @router.put("/me")
 async def api_put_me(
     body: MkaProfileIn,
+    request: Request,
     current_user=Depends(get_authenticated_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Full replace of the caller's profile: majlis is required; omitted or
     null optional fields (mobile, tanzeem) clear the stored values. AMC ID: may be
     set once; when one is already stored it is kept (admin-managed), whatever is
-    submitted."""
+    submitted. A submitted AMC ID is a claim request: the answer is the same neutral ``"claim": "submitted"`` for
+    every outcome (linked provisionally, pending, contested, unknown, already claimed, rate limited)."""
     uid = _uid(current_user)
-    await upsert_profile(db_session, uid, body)
-    return await profile_status(db_session, uid)
+    _row, claim_amc_id = await upsert_profile_with_claim(db_session, uid, body)
+    outcome = None
+    if claim_amc_id:
+        outcome = await claim_by_amc(db_session, request, current_user, claim_amc_id, "profile_gate")
+    # M2: a provisional link writes nothing to the profile, so the profile read after the claim is the account's own
+    # stored one for a hit, a miss, an unknown AMC, a contest and a rate limit alike (no blanking, no time window).
+    out = await profile_status(db_session, uid)
+    if body.amc_id:
+        # "office_account" is the one distinct answer: it depends only on the account, never on the AMC ID.
+        out["claim"] = "office_account" if outcome == "office_account" else "submitted"
+    return out
 
 
 async def _authorize_target(
@@ -71,7 +85,7 @@ async def _authorize_target(
     per user, so a non-superadmin must be ADMIN of EVERY org the target
     belongs to (generic 403 otherwise; a no-op for single-org deployments).
     """
-    superadmin = await is_user_superadmin(caller, db_session)
+    superadmin = await is_user_backoffice_staff(caller, db_session)
     if not superadmin:
         caller_org = await get_user_org(caller, org_id, db_session)
         if caller_org is None or not is_admin(caller_org.role_id):

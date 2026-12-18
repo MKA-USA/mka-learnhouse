@@ -39,23 +39,25 @@ from src.db.resource_authors import (
     ResourceAuthorshipStatusEnum,
 )
 from src.db.roles import Role
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.security.org_auth import enforce_org_mfa, get_user_org
-from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS
+from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS, is_admin
 from src.security.rbac.rbac import authorization_verify_based_on_roles_and_authorship
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
 from src.services.admin.admin import _require_api_token, _resolve_org_slug
 from src.services.mka import attributes as attrs
 from src.services.mka.token_rights import TOKEN_READ, TOKEN_WRITE_FULL, token_may  # noqa: F401  (shared helper, W1a)
 
-# UNCONFIRMED (owner to confirm before go-live): which attribute holders may see ALL cycle courses.
-# A rule matches when every listed key equals the viewer's EFFECTIVE attribute (fail-closed read, status must be
+# Which attribute holders may see ALL cycle courses, and (with org admins) the whole-roster ("national tier") member
+# reports and the department goals. Owner decision 2026-12-18: org admins plus the national Sadr, Motamid and Aitmad
+# offices ONLY; org maintainers and custom roles with ``organizations.action_update`` are NOT part of that tier (see
+# ``Scope.national_roster``). A rule matches when every listed key equals the viewer's EFFECTIVE attribute (fail-closed read, status must be
 # 'matched'). Every rule pins level == 'national' on purpose: roles like Sadr / Motamid also exist at Majlis
 # level and a local Sadr must NOT see every region. Edit here; nothing else encodes this decision.
 SCOPE_ALL_ATTRIBUTE_RULES: tuple[dict, ...] = (
-    {"level": "national", "department": "aitmad"},  # National Aitmad / General Secretary (UNCONFIRMED)
-    {"level": "national", "role": "sadr"},          # National Sadr (UNCONFIRMED)
-    {"level": "national", "role": "motamid"},       # National Motamid (UNCONFIRMED)
+    {"level": "national", "department": "aitmad"},  # National Aitmad / General Secretary
+    {"level": "national", "role": "sadr"},          # National Sadr
+    {"level": "national", "role": "motamid"},       # National Motamid
 )
 
 # Seam C: attribute holders limited to ONE unit. A rule matches on the viewer's EFFECTIVE attributes (fail-closed read,
@@ -83,7 +85,7 @@ AUTHOR_AUTHORSHIPS = (
 class Scope:
     kind: str  # 'all' | 'filtered' | 'own' | 'none'
     org_id: int
-    source: str  # why (audit/debug, never returned to clients): superadmin|token|admin_role|org_update_right|attributes|attribute_filter|author|none
+    source: str  # why (audit/debug, never returned to clients): superadmin|token|admin_role|maintainer_role|org_update_right|attributes|attribute_filter|author|none
     user_id: Optional[int] = None
     own_course_ids: frozenset = field(default_factory=frozenset)  # Course.id the viewer may see (kind == 'own')
     filter_field: Optional[str] = None  # kind == 'filtered': 'department' | 'region' | 'majlis'
@@ -95,6 +97,14 @@ class Scope:
         if self.kind == "filtered":  # fail closed: a half-built filter yields clauses that match nothing, never the whole roster
             return {self.filter_field or "": self.filter_value or ""}
         return None
+
+    @property
+    def national_roster(self) -> bool:
+        """May this ``all`` scope read whole-roster member reports and read/write department goals? Owner decision
+        2026-12-18: superadmin, org admins and national Sadr / Motamid / Aitmad (``attributes``); department heads
+        keep their own department through ``filtered`` scopes. NOT org API tokens (even Full Access: m8), org
+        maintainers or custom roles carrying ``organizations.action_update``. Other kinds are unaffected."""
+        return self.kind != "all" or self.source in {"superadmin", "admin_role", "attributes"}
 
     def allows(self, course_id: int) -> bool:
         if self.kind in ("all", "filtered"):  # a filtered viewer sees the courses; their ROWS are what is limited
@@ -216,7 +226,7 @@ async def resolve_scope(
         token_may(token_user, *TOKEN_READ)
         org = await _resolve_org_slug(org_slug, token_user, db)  # 404 / 403 on other orgs, plan gate
         return Scope("all", org.id, "token")  # type: ignore[arg-type]
-    if isinstance(current_user, SuperadminAPITokenUser):
+    if isinstance(current_user, BackofficeAPITokenUser):
         raise HTTPException(status_code=403, detail="Use an organization API token")
 
     uid = getattr(current_user, "id", None)
@@ -225,7 +235,7 @@ async def resolve_scope(
     resolved_org = await _resolve_org_id(org_id, org_slug, db)
 
     # --- superadmin -------------------------------------------------------------------------------------
-    if await is_user_superadmin(uid, db):
+    if await is_user_backoffice_staff(uid, db):
         if await db.get(Organization, resolved_org) is None:
             raise HTTPException(status_code=404, detail="Organization not found")
         return Scope("all", resolved_org, "superadmin", uid)
@@ -237,7 +247,7 @@ async def resolve_scope(
     await enforce_org_mfa(uid, resolved_org, db)
 
     if membership.role_id in ADMIN_OR_MAINTAINER_ROLE_IDS:
-        return Scope("all", resolved_org, "admin_role", uid)
+        return Scope("all", resolved_org, "admin_role" if is_admin(membership.role_id) else "maintainer_role", uid)
     role = (await db.execute(select(Role).where(Role.id == membership.role_id))).scalars().first()
     if _role_has_org_update(role, resolved_org):
         return Scope("all", resolved_org, "org_update_right", uid)
@@ -320,6 +330,13 @@ def require_viewer(scope: Scope) -> None:
     """403 for viewers with no access at all."""
     if scope.kind == "none":
         raise HTTPException(status_code=403, detail="Compliance access required")
+
+
+def require_national_roster(scope: Scope, detail: str = "Not allowed") -> None:
+    """403 for an ``all`` scope outside the national tier (org maintainer / custom ``organizations.action_update``
+    role). The whole-roster member reports and every department-goals route call this (owner decision 2026-12-18)."""
+    if not scope.national_roster:
+        raise HTTPException(status_code=403, detail=detail)
 
 
 def require_all(scope: Scope) -> None:

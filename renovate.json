@@ -115,6 +115,11 @@
       "groupSlug": "workos-cryptography"
     },
     {
+      "description": "workos requires cryptography ~=50.0 (10.9.0 and 11.0.0 both), so a cryptography 51 bump can't be locked and its PR goes red. Lift this cap once workos allows cryptography 51.",
+      "matchPackageNames": ["cryptography"],
+      "allowedVersions": "<51"
+    },
+    {
       "description": "TypeScript 7 is the native compiler; @typescript-eslint 8.x still crashes on it (ts.ModuleKind.Cjs is undefined), which takes next-lint down with ESLint exit 2. Lift this cap once typescript-eslint ships TypeScript 7 support.",
       "matchPackageNames": ["typescript"],
       "allowedVersions": "<7"
@@ -145,6 +150,18 @@
       "description": "rangeStrategy bump raises peer dependency floors to the newest release, which locks out consumers of the published packages on older versions that still work. Widen instead.",
       "matchDepTypes": ["peerDependencies"],
       "rangeStrategy": "widen"
+    },
+    {
+      "description": "@sentry/nextjs 11.13+ adds a \"bun\" export condition ahead of \"node\". The web image runs the Next.js standalone server on Bun, which then resolves build/cjs/index.bun.js and @sentry/bun; standalone tracing copies only the node entry, so the server fails to start. Lift this cap once the image traces the bun entry or runs on Node.",
+      "matchFileNames": ["apps/web/package.json"],
+      "matchPackageNames": ["@sentry/nextjs"],
+      "allowedVersions": "<11.13"
+    },
+    {
+      "description": "sentry-sdk 3 removes init options the API passes (send_default_pii and others), so the API fails to start. Lift this cap once app.py moves to the v3 options.",
+      "matchFileNames": ["apps/api/pyproject.toml"],
+      "matchPackageNames": ["sentry-sdk"],
+      "allowedVersions": "<3"
     }
   ]
 }

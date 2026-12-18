@@ -27,11 +27,11 @@ from src.db.mka_user_attributes import MkaUserAttributes
 from src.db.organizations import Organization
 from src.db.resource_authors import ResourceAuthor, ResourceAuthorshipStatusEnum
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS
 from src.security.rbac.rbac import authorization_verify_based_on_roles_and_authorship
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_user_backoffice_staff
 from src.services.mka import attributes as attrs_svc
 from src.services.mka.audience_eval import compile_rule, evaluate_compiled, validate_rule
 from src.services.mka.compliance_scope import AUTHOR_AUTHORSHIPS
@@ -45,7 +45,7 @@ COUNTED_STATUSES = ("matched", "partial", "not_applicable")  # everything else c
 
 def session_uid(current_user: Any) -> int:
     """The signed-in USER's id; API-token principals (organization or superadmin) are refused."""
-    if isinstance(current_user, (APITokenUser, SuperadminAPITokenUser)):
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
         raise HTTPException(status_code=403, detail="A user session is required")
     uid = getattr(current_user, "id", None)
     if not uid:
@@ -89,7 +89,7 @@ async def course_view_all(request: Request, uid: int, course_uuid: Optional[str]
     course = (await db.execute(select(Course).where(Course.course_uuid == course_uuid))).scalars().first()
     if course is None:
         return None
-    if await is_user_superadmin(uid, db):
+    if await is_user_backoffice_staff(uid, db):
         return True
     membership = await get_user_org(uid, course.org_id, db)
     if membership is None:
@@ -102,7 +102,7 @@ async def course_view_all(request: Request, uid: int, course_uuid: Optional[str]
 async def _member_context(current_user: Any, org_id: int, db: AsyncSession) -> tuple[int, bool, Optional[UserOrganization]]:
     """(uid, is_superadmin, membership). Superadmins need no membership but the org must exist; others must be members."""
     uid = session_uid(current_user)
-    if await is_user_superadmin(uid, db):
+    if await is_user_backoffice_staff(uid, db):
         if await db.get(Organization, org_id) is None:
             raise HTTPException(status_code=404, detail="Organization not found")
         return uid, True, None

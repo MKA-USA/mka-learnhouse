@@ -24,7 +24,15 @@ export type MkaProfileStatus =
       mobile: string | null
       amc_id: string | null
       tanzeem: string | null
+      /** Present only when the save sent an AMC ID; identical for every claim outcome. */
+      claim?: 'submitted' | 'office_account'
     }
+
+/** Shown after a save that sent an AMC ID. Never reveals whether the ID exists, is claimed, or matched. */
+export const MKA_CLAIM_NEUTRAL_COPY = 'Thanks. We have received your membership details.'
+
+/** Shown when the signed-in account is an office account. Depends on the account only, never on the AMC ID. */
+export const MKA_OFFICE_ACCOUNT_COPY = 'This is an office account. Claim your membership from your personal account.'
 
 export const emptyMkaProfile: MkaProfileValues = {
   majlis: '',

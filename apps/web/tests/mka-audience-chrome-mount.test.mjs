@@ -1,3 +1,5 @@
+// The fork no longer preloads a DOM (bunfig.toml): upstream tests assert "server" behaviour without one, and bun test --isolate already gives each file fresh module state.
+import "./setup/dom.mjs";
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";

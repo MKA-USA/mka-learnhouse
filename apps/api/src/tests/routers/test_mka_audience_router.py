@@ -18,7 +18,7 @@ from src.db.api_tokens import APIToken
 from src.db.mka_compliance import MkaComplianceCycle, MkaComplianceCycleCourse, MkaComplianceExpected
 from src.db.mka_user_attributes import MkaUserAttributesAudit
 from src.db.organization_config import OrganizationConfig
-from src.db.users import PublicUser, SuperadminAPITokenUser, User
+from src.db.users import PublicUser, BackofficeAPITokenUser, User
 from src.security.api_token_utils import require_authenticated_user_or_api_token
 from src.security.auth import get_authenticated_user, get_current_user
 from src.services.api_tokens.api_tokens import generate_api_token
@@ -65,7 +65,7 @@ async def world(db, org, other_org, admin_user, regular_user):
     await add_attributes(db, 61, "o2.local@example.invalid", level="local", department="tabligh", role="nazim_dept", majlis="Albany", region="Northeast")
     await add_user(db, None, SUPER, "super@example.invalid")
     me = await db.get(User, SUPER)
-    me.is_superadmin = True
+    me.is_backoffice_staff = True
     db.add(me)
     await db.commit()
     return w
@@ -273,7 +273,7 @@ async def test_count_denied_for_tokens_and_anonymous(db, world, token_client):
 
 def test_superadmin_token_principal_is_refused():
     with pytest.raises(Exception) as exc:
-        audience_svc.session_uid(SuperadminAPITokenUser())
+        audience_svc.session_uid(BackofficeAPITokenUser())
     assert getattr(exc.value, "status_code", None) == 403
 
 

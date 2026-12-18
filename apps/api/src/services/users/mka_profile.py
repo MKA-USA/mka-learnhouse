@@ -56,6 +56,42 @@ MAJLIS_TO_REGION: dict[str, str] = {
 }
 
 
+# Majalis merged into another one. Salesforce still carries the old names; the roster
+# import maps them here and never guesses any other name.
+MAJLIS_ALIASES: dict[str, str] = {
+    "Buffalo": "Rochester",
+    "San Diego": "Los Angeles",
+    "Fitchburg": "Boston",
+    "Binghamton": "Syracuse-Binghamton",
+    "Pittsburgh": "Cleveland",
+    "Lehigh Valley": "Philadelphia",
+    "Iowa": "Minnesota",
+    "Merced": "Silicon Valley",
+    "New Orleans": "Houston",
+    "Middletown": "North Jersey",
+    "Toledo": "Detroit",
+    "Denver": "Tulsa",
+}
+
+
+def _majlis_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+_MAJLIS_LOOKUP: dict[str, str] = {
+    **{_majlis_key(k): k for k in MAJLIS_TO_REGION},
+    **{_majlis_key(k): v for k, v in MAJLIS_ALIASES.items()},
+}
+
+
+def canonical_majlis(name: str) -> Optional[str]:
+    """Canonical majlis for a Salesforce name (case/whitespace-insensitive; merged majalis via
+    ``MAJLIS_ALIASES``), or ``None`` when it is not a known majlis."""
+    if not isinstance(name, str):
+        return None
+    return _MAJLIS_LOOKUP.get(_majlis_key(name))
+
+
 class Tanzeem(str, Enum):
     KHADIM = "khadim"
     TIFL = "tifl"
@@ -248,23 +284,58 @@ async def _amc_taken(
     return (await db_session.execute(stmt)).first() is not None
 
 
-async def upsert_profile(
+def _locked_field_error(field: str, message: str) -> HTTPException:
+    return HTTPException(
+        status_code=422, detail=[{"field": field, "message": message, "msg": message}]
+    )
+
+
+async def _linked_member(db_session: AsyncSession, user_id: int, *, for_update: bool = False):
+    from src.db.mka_member import MkaMember  # lazy: keeps this module importable without the roster tables
+
+    stmt = select(MkaMember).where(MkaMember.user_id == user_id)  # type: ignore[arg-type]
+    if for_update:  # serialize with a concurrent confirmation/unlink until this save commits
+        stmt = stmt.with_for_update()
+    return (await db_session.execute(stmt)).scalars().first()
+
+
+async def upsert_profile_with_claim(
     db_session: AsyncSession,
     user_id: int,
     data: MkaProfileIn,
     *,
-    actor: Literal["self", "admin"] = "self",
-) -> MkaUserProfile:
-    """Full-replace upsert of a profile row.
+    actor: Literal["self", "admin", "salesforce"] = "self",
+) -> tuple[MkaUserProfile, Optional[str]]:
+    """Full-replace upsert of a profile row. Returns ``(row, claim_amc_id)``.
 
-    AMC ID is admin-managed once set (Salesforce will later be the source of
-    truth): with actor="self", if the stored row already has an amc_id it is
-    KEPT regardless of data.amc_id (no error); a first-time amc_id is allowed.
-    actor="admin" may set, change and clear it. Default is "self" (safe).
+    The roster owns AMC IDs. actor="self" NEVER writes ``amc_id``: the stored value is kept and a differing
+    submitted value is returned as ``claim_amc_id`` (a claim request for the linking flow; ``None`` when there
+    is nothing to claim). While a roster row is linked to the user, a self save keeps the stored majlis/tanzeem (the
+    submitted ones are ignored) and cannot pick Tifl (422); a linked user has no claim to return. actor="admin" may set/change/clear ``amc_id`` (409 if taken);
+    actor="salesforce" is the linking routine's writer and behaves like admin without the self locks.
+    Default is "self" (safe).
     """
     row = await get_profile(db_session, user_id)
-    if actor == "self" and row is not None and row.amc_id is not None:
-        data = data.model_copy(update={"amc_id": row.amc_id})
+    claim_amc_id: Optional[str] = None
+    if actor == "self":
+        stored_amc = row.amc_id if row is not None else None
+        member = await _linked_member(db_session, user_id, for_update=True)
+        # M2: only a CONFIRMED link locks majlis/tanzeem. While the link is provisional the account must be
+        # indistinguishable from one with a pending claim (no 422 only the hit would see).
+        locked = member is not None and member.link_status != "provisional"
+        if data.amc_id is not None and data.amc_id != stored_amc and member is None:
+            claim_amc_id = data.amc_id  # an already-linked user has nothing to claim
+        if locked:
+            if data.tanzeem == Tanzeem.TIFL.value:
+                raise _locked_field_error("tanzeem", "Tanzeem comes from Salesforce; contact your Qaid to change it")
+            # majlis/tanzeem come from the roster: keep the stored values rather than erroring
+            data = data.model_copy(
+                update={
+                    "majlis": row.majlis if row is not None else member.majlis,
+                    "tanzeem": (row.tanzeem if row is not None else None) or Tanzeem.KHADIM.value,
+                }
+            )
+        data = data.model_copy(update={"amc_id": stored_amc})
     if await _amc_taken(db_session, data.amc_id, exclude_user_id=user_id):
         raise HTTPException(status_code=409, detail=_AMC_TAKEN)
     now = str(datetime.now())
@@ -286,6 +357,18 @@ async def upsert_profile(
         raise
     await db_session.refresh(row)
     await sync_member_groups_after_save(db_session, user_id)
+    return row, claim_amc_id
+
+
+async def upsert_profile(
+    db_session: AsyncSession,
+    user_id: int,
+    data: MkaProfileIn,
+    *,
+    actor: Literal["self", "admin", "salesforce"] = "self",
+) -> MkaUserProfile:
+    """``upsert_profile_with_claim`` without the claim request (see it for the rules)."""
+    row, _claim = await upsert_profile_with_claim(db_session, user_id, data, actor=actor)
     return row
 
 
@@ -308,14 +391,13 @@ async def validate_signup_profile(
     db_session: AsyncSession, raw: Optional[dict], is_oauth: bool
 ) -> Optional[MkaProfileIn]:
     """Run BEFORE the user row exists. OAuth users may omit it (the gate collects it)."""
-    data = parse_profile(raw, required=not is_oauth)
-    if data is not None and await _amc_taken(db_session, data.amc_id, exclude_user_id=None):
-        raise HTTPException(status_code=409, detail=_AMC_TAKEN)
-    return data
+    # No AMC-taken check: it was an unauthenticated "is this AMC registered" oracle. ``data.amc_id`` is a claim
+    # REQUEST only; ``upsert_profile(actor="self")`` never writes it (the linking flow consumes it).
+    return parse_profile(raw, required=not is_oauth)
 
 
 async def save_signup_profile(
-    db_session: AsyncSession, user, data: Optional[MkaProfileIn]
+    db_session: AsyncSession, user, data: Optional[MkaProfileIn], org_id: Optional[int] = None, request=None
 ) -> None:
     """Run right after the user commit.
 
@@ -327,7 +409,7 @@ async def save_signup_profile(
         return
     user_id = user.id  # read before upsert_profile: its rollback() expires `user`
     try:
-        await upsert_profile(db_session, user_id, data)
+        _row, claim_amc_id = await upsert_profile_with_claim(db_session, user_id, data)
     except HTTPException as exc:
         if exc.status_code != 409:
             raise
@@ -338,3 +420,13 @@ async def save_signup_profile(
             "MKA profile not saved at signup (conflict); user %s left to the profile gate",
             user_id,
         )
+        return
+    if claim_amc_id and org_id is not None:
+        # Never raises. The org link does not exist yet, so the org being joined is passed explicitly; without an
+        # org (create_user_without_org) the AMC is left unclaimed and the profile gate claims it later.
+        from types import SimpleNamespace
+
+        from src.services.mka.member_claim import claim_by_amc  # lazy: avoids an import cycle
+
+        await claim_by_amc(db_session, request, SimpleNamespace(id=user_id), claim_amc_id, "signup_amc", org_id=org_id)
+        await db_session.refresh(user)  # the claim commits/rolls back; the caller keeps using `user`

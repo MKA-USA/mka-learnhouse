@@ -2,6 +2,7 @@
 import { parseArgs } from "./args";
 import { cmdApply, cmdExportCourses, cmdPlan, cmdPublish, cmdReconcile } from "./commands-lh";
 import { cmdAssignAuthors, cmdIdentityStatus, cmdPushCycle, cmdPushRoster, cmdSyncIdentity } from "./commands-push";
+import { cmdMembersImport } from "./commands-members";
 import { cmdGapReport, cmdImport, cmdRoster, cmdSeedThinkific } from "./commands-data";
 import { TARGET_COMMANDS, initTarget } from "./target";
 
@@ -21,6 +22,7 @@ const USAGE = `provisioner <command>
   assign-authors --map mohtamims.csv [--apply --confirm-staging]
   sync-identity [--dry-run (default) | --apply --confirm-staging]   -> POST /mka/identity/sync (Mohtamim role + groups backfill)
   identity-status                               -> GET /mka/identity/status
+  members-import <file.csv> [--apply] [--partial]   -> POST /mka/members/import (Salesforce Khuddam roster; DRY RUN by default; prod: --confirm-prod <host> plus --write for --apply)
   gap-report [--cycle] [--data <dir>] [--carry-over 2025-26]
   (LearnHouse commands) --target dev|prod   default dev. prod needs --confirm-prod <exact prod hostname> for ANY use and the token from \`bun run lh:prod\`
                                                (keychain MKA_LH_PROD_API_TOKEN); course_map, idmap, enrollment_log and out/ are separate per target; writes on prod use --confirm-prod instead of --confirm-staging
@@ -41,6 +43,7 @@ try {
     case "sync-identity": await cmdSyncIdentity(a); break;
     case "identity-status": await cmdIdentityStatus(a); break;
     case "apply": await cmdApply(a); break;
+    case "members-import": await cmdMembersImport(a); break;
     case "gap-report": await cmdGapReport(a); break;
     default: console.log(USAGE);
   }

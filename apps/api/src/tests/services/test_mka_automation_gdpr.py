@@ -172,7 +172,7 @@ async def test_a_user_who_changed_their_email_to_an_unowned_role_mailbox_exports
     db.add(attacker)
     await db.commit()
     exp = await gdpr.export_user_records(db, 320)
-    assert exp == {"events": [], "send_log": [], "compliance_roster": []}
+    assert exp == {"events": [], "send_log": [], "compliance_roster": [], "member": [], "member_claims": []}
     assert "Real Nazim" not in repr(await mka_profile.profile_status(db, 320, include_attributes=True))
     await anonymise(db, org, 320)
     (row,) = await all_of(db, MkaComplianceExpected)
@@ -290,7 +290,7 @@ async def test_export_never_contains_the_reviewers_address_of_a_test_mode_row(db
 @pytest.mark.asyncio
 async def test_export_user_data_includes_the_automation_section(db, org, world):
     data = await export_user_data(_make_token_user(org.id), 301, db)
-    assert set(data["mka_profile"]["mka_automation"]) == {"events", "send_log", "compliance_roster"}
+    assert set(data["mka_profile"]["mka_automation"]) == {"events", "send_log", "compliance_roster", "member", "member_claims"}
     assert len(data["mka_profile"]["mka_automation"]["compliance_roster"]) == 2
 
 

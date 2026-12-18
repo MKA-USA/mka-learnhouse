@@ -245,3 +245,7 @@ logging filter on `src.services.email.utils` would remove it without touching up
 - Web: `cd apps/web && bun test tests`, `bunx tsc --noEmit`, `bun run build` (mock layer off).
 - Local signed delivery (local secret, mocked/sunk mail): sign the exact raw body with HMAC-SHA256 and send header
   `X-Webhook-Signature: sha256=<hex>`; example in `docs/runbooks/automation/receipts.md`.
+
+## Roster audit retention (3 years)
+
+The daily cron also calls `POST /api/v1/mka/automation/member-retention/run` (cron secret, `dry_run=true` by default, counts only). It deletes `mka_member_audit`, `mka_member_import` and `mka_member_view_audit` rows older than `MKA_MEMBER_AUDIT_RETENTION_DAYS` (default 1095, never below 365). It never touches `mka_member`, claims or claim tokens, and keeps audit rows of a member with a still-pending claim. Typed AMC IDs in audit reasons are stored masked (`***` + last 4 characters).

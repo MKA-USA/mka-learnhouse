@@ -26,6 +26,7 @@ Audience block routes (contract docs/superpowers/specs/2026-10-05-mka-audience-c
 """
 
 import json
+import secrets
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -37,14 +38,20 @@ from src.core.events.database import get_db_session
 from src.db.mka_user_attributes import MkaRosterOverride
 from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, SuperadminAPITokenUser, User
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
 from src.routers.mka_profile import _uid
-from src.security.auth import get_authenticated_user
+from src.security.auth import get_authenticated_user, revoke_user_sessions_before
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import ADMIN_OR_MAINTAINER_ROLE_IDS, is_admin
-from src.security.superadmin import is_user_superadmin
+from src.security.backoffice import is_backoffice_staff_account, is_user_backoffice_staff
 from src.services.admin.admin import _require_api_token, _resolve_org_slug
+from src.security.security import security_hash_password
+from src.services.auth.mka_google_only import is_google_only_email
 from src.services.mka import attributes as svc
+from src.services.mka.member_office import is_office_mailbox
+from src.services.mka.office_handover import clear_reset_codes
+from src.services.users.password_reset import send_reset_password_code
+from src.services.users.users import _session_epoch_now
 from src.services.mka import audience as audience_svc
 from src.services.mka.audience_config import build_options
 from src.services.mka.counterparts import counterparts_for
@@ -131,7 +138,7 @@ async def _resolve_admin(
         token_may(token_user, *token_right)     # empty rights refused; reads need courses+assignments read, writes all Full Access update rights
         org = await _resolve_org_slug(org_slug, token_user, db_session)
         return _Admin(org.id, None, "companion")
-    if isinstance(current_user, SuperadminAPITokenUser):
+    if isinstance(current_user, BackofficeAPITokenUser):
         raise HTTPException(status_code=403, detail="Use an organization API token")
 
     caller = _uid(current_user)  # 403 without a user session
@@ -144,7 +151,7 @@ async def _resolve_admin(
         org_id = org.id
     if org_id is None:
         raise HTTPException(status_code=422, detail="org_id (or org_slug) is required")
-    if not await is_user_superadmin(caller, db_session):
+    if not await is_user_backoffice_staff(caller, db_session):
         caller_org = await get_user_org(caller, org_id, db_session)
         if caller_org is None or not is_admin(caller_org.role_id):
             raise HTTPException(status_code=403, detail="Admin access required")
@@ -198,7 +205,7 @@ async def api_get_me(
     # With a course that exists, the course decides (an admin of ANOTHER org gets false); otherwise the legacy any-org rule.
     can_view_all = await audience_svc.course_view_all(request, uid, course_uuid, db_session)
     if can_view_all is None:
-        can_view_all = await is_user_superadmin(uid, db_session)
+        can_view_all = await is_user_backoffice_staff(uid, db_session)
         if not can_view_all:
             can_view_all = (
                 await db_session.execute(
@@ -416,7 +423,7 @@ async def api_get_user_audit(
 async def _override_admin(
     current_user, user_id: int, org_id: Optional[int], org_slug: Optional[str], db_session: AsyncSession
 ) -> tuple[_Admin, User]:
-    if isinstance(current_user, (APITokenUser, SuperadminAPITokenUser)):
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
         raise HTTPException(status_code=403, detail="A user session is required")
     admin = await _resolve_admin(current_user, org_id, org_slug, db_session)
     # Attributes are one global row per user: the service refuses (409) any write whose target
@@ -573,3 +580,100 @@ async def api_recompute(
         db_session, org_id=admin.org_id,
         actor_user_id=admin.actor_user_id, dry_run=body.dry_run,
     )
+
+
+# ---------------------------------------------------------------------------
+# admin: office-account handover (security review M6)
+# ---------------------------------------------------------------------------
+
+async def _refuse_409(db: AsyncSession, admin: _Admin, target_id: int, reason: str, detail: str) -> None:
+    svc.add_handover_refused_audit(db, target_id, admin.actor_user_id, reason)
+    await db.commit()
+    raise HTTPException(status_code=409, detail=detail)
+
+
+async def _handover_refusal(db: AsyncSession, admin: _Admin, target_id: int) -> Optional[str]:
+    """Why this account must never be handed over (the reset would be a takeover tool), or None. The caller, any
+    account holding an admin or maintainer role in ANY org, and backoffice staff / superadmins are out."""
+    if admin.actor_user_id is not None and target_id == admin.actor_user_id:
+        return "refused: the caller's own account"
+    roles = (await db.execute(select(UserOrganization.role_id).where(UserOrganization.user_id == target_id))).scalars().all()
+    if any(role in ADMIN_OR_MAINTAINER_ROLE_IDS for role in roles):
+        return "refused: holds an admin or maintainer role"
+    if await is_backoffice_staff_account(target_id, db):
+        return "refused: backoffice staff"
+    return None
+
+
+@router.post("/office-accounts/{user_id}/handover")
+async def api_office_handover(
+    user_id: int,
+    request: Request,
+    response: Response,
+    org_id: Optional[int] = Query(None),
+    org_slug: Optional[str] = Query(None),
+    force: bool = Query(False, description="Hand over again within 24 hours of the last handover"),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Hand a role mailbox to the next officeholder (the Nov 1 handover). Org admins only, office accounts only.
+
+    1. the password becomes a fresh random value nobody knows, and ``password_changed_at`` is stamped: every earlier
+       access token AND refresh token of the old holder is rejected from now on (upstream ``get_current_user`` and the
+       refresh route both compare ``iat`` with that stamp), so this needs no upstream change;
+    2. extra belt: the Redis "revoked before" cutoff (``revoke_user_sessions_before``), best effort, and every
+       outstanding reset code of the account is deleted (``clear_reset_codes``); a Redis failure in either is a
+       PARTIAL handover and is reported (``sessions_revoked`` / ``reset_codes_cleared`` false);
+    3. the standard password-reset email goes to the office mailbox, so whoever now controls that inbox sets the
+       password. A Google-only domain (``MKA_GOOGLE_ONLY_DOMAINS``) has no password path: no email, Google decides.
+
+    Not touched (upstream tables): the old holder's enrolled MFA factors, passkeys and personal API tokens. The audit
+    row names the actor and the account, never a secret."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
+        raise HTTPException(status_code=403, detail="A user session is required")
+    admin = await _resolve_admin(current_user, org_id, org_slug, db_session)
+    user = await _target_user(admin, user_id, db_session)
+    refusal = await _handover_refusal(db_session, admin, int(user.id))  # type: ignore[arg-type]
+    if refusal is not None:
+        svc.add_handover_refused_audit(db_session, int(user.id), admin.actor_user_id, refusal)  # type: ignore[arg-type]
+        await db_session.commit()
+        raise HTTPException(status_code=403, detail="This account cannot be handed over")
+    # the PARSER's view of the email decides, never the admin-overridable effective flag
+    if not await is_office_mailbox(db_session, user.id):  # type: ignore[arg-type]
+        await _refuse_409(db_session, admin, int(user.id), "refused: not an office account", "Not an office account")  # type: ignore[arg-type]
+    if await svc.is_shared_with_other_orgs(db_session, user.id, admin.org_id):  # type: ignore[arg-type]
+        await _refuse_409(
+            db_session, admin, int(user.id),  # type: ignore[arg-type]
+            "refused: belongs to other organizations too", "This account belongs to other organizations too",
+        )
+    await svc.lock_user_row(db_session, int(user.id))  # type: ignore[arg-type]  # overlapping handovers serialize here
+    if not force and await svc.recent_handover(db_session, int(user.id)):  # type: ignore[arg-type]
+        # a double click, or a retry after the new holder already set a password: do not randomise it again
+        await _refuse_409(
+            db_session, admin, int(user.id), "refused: handed over in the last 24 hours",  # type: ignore[arg-type]
+            "This account was handed over in the last 24 hours (use force=true to repeat it)",
+        )
+
+    uid, org, email = int(user.id), int(admin.org_id), user.email  # type: ignore[arg-type]
+    user.password = security_hash_password(secrets.token_urlsafe(32))
+    user.password_changed_at = _session_epoch_now()
+    db_session.add(user)
+    svc.add_handover_audit(db_session, uid, admin.actor_user_id, "office account handed over: password reset, sessions revoked")
+    await db_session.commit()
+    sessions_revoked = bool(revoke_user_sessions_before(uid))
+    # every code the old holder (or anyone) asked for before now dies BEFORE the new one is issued
+    codes_cleared = bool(clear_reset_codes(user.user_uuid))
+
+    if is_google_only_email(email):
+        reset_email = "skipped_google_only"
+    else:
+        try:
+            await send_reset_password_code(request, db_session, current_user, org, email)
+            reset_email = "sent"
+        except Exception:  # noqa: BLE001 - the lock-out already happened; say the email did not go so the admin can retry
+            reset_email = "failed"
+    return {
+        "status": "handed_over", "sessions_revoked": sessions_revoked, "reset_codes_cleared": codes_cleared,
+        "reset_email": reset_email,
+    }

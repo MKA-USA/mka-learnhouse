@@ -45,7 +45,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_automation import SEND_KINDS, MkaAutomationSendLog, utcnow
-from src.services.email import utils as email_utils
+from src.services.email import pipeline as email_pipeline  # upstream 2.0.0: delivery seam (was email.utils.send_email)
 from src.services.mka import automation_config as cfg
 
 logger = logging.getLogger(__name__)
@@ -491,7 +491,9 @@ async def send_automation_email(
         await budget.pace()
     try:
         await asyncio.to_thread(
-            email_utils.send_email, effective_to, effective_subject, body, out_headers or None, sender_name
+            lambda: email_pipeline.deliver_message(
+                to=effective_to, subject=effective_subject, body=body, headers=out_headers or None, sender_name=sender_name
+            )
         )
     except Exception as exc:  # transport failure: record it, never leak the message (may contain addresses)
         code = getattr(exc, "status_code", None)

@@ -20,7 +20,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
 from src.db.courses.courses import Course
-from src.db.users import APITokenUser, SuperadminAPITokenUser
+from src.db.users import APITokenUser, BackofficeAPITokenUser
 from src.security.auth import get_authenticated_user
 from src.services.mka import attributes as attrs_svc
 from src.services.mka import audience as audience_svc
@@ -58,7 +58,7 @@ async def _course(db: AsyncSession, course_uuid: str) -> Course:
 
 async def _authorize(request: Request, current_user, course: Course, db: AsyncSession, *, write: bool) -> int | None:
     """The acting user id (None for an org API token). Org boundary enforced for tokens; 403 for everyone else."""
-    if isinstance(current_user, SuperadminAPITokenUser):
+    if isinstance(current_user, BackofficeAPITokenUser):
         raise HTTPException(status_code=403, detail="Use an organization API token")
     if isinstance(current_user, APITokenUser):
         if current_user.org_id != course.org_id:

@@ -1,3 +1,5 @@
+// The fork no longer preloads a DOM (bunfig.toml): upstream tests assert "server" behaviour without one, and bun test --isolate already gives each file fresh module state.
+import "./setup/dom.mjs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { mkaAudienceEnabled, mkaAudienceMock, waitForMkaAudienceEnabled } from "../services/mka/flags.ts";

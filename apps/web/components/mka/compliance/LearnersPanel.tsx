@@ -18,6 +18,7 @@ import type {
 import { StatusChip } from './badges'
 import { ErrorState } from './states'
 import { STATUS_META, STATUS_ORDER, fmtDate, learnerKey, lessonProgress, nz } from './format'
+import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 
 const PAGE_SIZE = 25
 const ALL = '__all__'
@@ -50,7 +51,7 @@ function FilterSelect({
       <SelectTrigger aria-label={label} className="h-9 w-full bg-white sm:w-44">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className={PORTAL_PRIVACY_CLASSES}>
         <SelectItem value={ALL}>{allLabel}</SelectItem>
         {options.map((o) => (
           <SelectItem key={o.value} value={o.value}>

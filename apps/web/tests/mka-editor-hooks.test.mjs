@@ -17,7 +17,10 @@ const SKIP_DIRS = new Set(["node_modules", ".next", ".git", "tests", "public", "
 const ALLOW = new Set([
   "components/Objects/Communities/DiscussionEditor.tsx",
   "components/Objects/Communities/DiscussionContent.tsx",
-  "components/Dashboard/Boards/BoardCanvas.tsx",
+  // 2.0.0 removed Boards/BoardCanvas.tsx. It added two learner-side editors that edit their own small docs
+  // (contributions, personal notes), never the lesson/activity JSON, so they need no audience nodes.
+  "components/Objects/Contributions/LightEditor.tsx",
+  "components/Objects/Activities/Notes/NoteEditor.tsx",
   // Upstream 1.4.5 moved the DynamicCanva extension list to activityExtensions.ts (hooked there, see REQUIRED);
   // DynamicCanva.tsx itself only calls getActivityExtensions().
   "components/Objects/Activities/DynamicCanva/DynamicCanva.tsx",
