@@ -32,7 +32,7 @@ from src.security.org_auth import get_user_org
 from src.security.rbac.constants import is_admin
 from src.services.mka.compliance_scope import Scope, _same, resolve_scope
 from src.services.mka import member_claim
-from src.services.mka.member_link import audit, blocked_claim, last_name_matches, link_member
+from src.services.mka.member_link import audit, blocked_claim, email_is_shared, last_name_matches, link_member
 from src.services.mka.member_office import OFFICE_ACCOUNT_REASON, OfficeAccountError, is_office_account
 from src.services.security.mka_signup_guard import mka_rate_limit_bucket
 from src.services.security.rate_limiting import check_rate_limit
@@ -264,7 +264,12 @@ async def redeem(db: AsyncSession, token: str, user: Any, request: Optional[Requ
     if not await _consume(db, jti, member_id, user_id, now):  # lost a race with another redeem
         return await finish("unknown_or_used", burn=False)
     roster_email = (member.sf_email or "").strip()
-    proven_owner = member_claim._same_email(getattr(user, "email", None), roster_email)
+    # the self-claim rule (a): a proven inbox equal to the roster email, and an address no other active member shares
+    proven_owner = (
+        inbox_proven(user)
+        and member_claim._same_email(getattr(user, "email", None), roster_email)
+        and not await email_is_shared(db, int(org_id), roster_email)
+    )
     try:
         if proven_owner:  # the account IS the roster mailbox: confirmed at once
             linked = await link_member(db, member_id, user_id, "claim_link", row.issued_by)  # commits on success

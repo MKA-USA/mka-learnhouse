@@ -452,3 +452,27 @@ async def test_the_minter_cannot_redeem_their_own_link(db, org, mail):
     assert [a.reason.split(" ")[0] for a in await audits(db, "claim_link_rejected")] == ["minter_cannot_redeem"]
     row = (await db.execute(select(MkaMemberClaimToken))).scalars().one()
     assert row.used_at is None  # the link still works for the real recipient
+
+
+async def test_a_shared_roster_email_never_confirms_a_claim_link(db, org, mail):
+    """M3 parity with self-claim rule (a): a family inbox shared by several active members proves nothing about WHICH."""
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2, email="family@test.invalid")
+    m = await mk_member(db, org.id, 1, email="family@test.invalid")
+    await mk_member(db, org.id, 2, email=" Family@Test.Invalid")  # a second active member on the same address
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is True
+    m = await reload(db, m)
+    assert (m.link_status, m.owner_notice) == ("provisional", "required")
+    mail.assert_called_once()
+
+
+async def test_an_unproven_inbox_never_redeems_even_with_the_roster_email(db, org, mail):
+    qaid = await mk_user(db, org.id, 1)
+    a = await mk_user(db, org.id, 2, email="parent@test.invalid", verified=False)
+    m = await mk_member(db, org.id, email="parent@test.invalid")
+    token, _ = await mct.mint_token(db, m, qaid.id)
+    with scope_returns(qaid_scope(org.id, qaid.id)):
+        assert await mct.redeem(db, token, a) is False
+    assert (await reload(db, m)).user_id is None
