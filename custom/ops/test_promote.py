@@ -97,6 +97,20 @@ class Gates(unittest.TestCase):
         self.assertFalse(p.coolify_url_ok("http://82.29.153.52:8000/api/v1"))
 
 
+class Defaults(unittest.TestCase):
+    def test_defaults(self):
+        if "MKA_COOLIFY_URL" not in os.environ:
+            self.assertEqual(p.COOLIFY, "https://coolify.mkausa.org/api/v1")
+        if "MKA_COOLIFY_KEYCHAIN_SERVICE" not in os.environ:
+            self.assertEqual(p.COOLIFY_KEYCHAIN, "MKA_COOLIFY_LAPTOP3")
+
+    def test_missing_compose_raw(self):
+        c = p.Coolify.__new__(p.Coolify)
+        c.call = lambda *a, **k: {"name": "x"}
+        with self.assertRaisesRegex(RuntimeError, "sensitive read"):
+            c.compose_raw("u")
+
+
 class ReviewNits(unittest.TestCase):
     def test_guard_in_coolify_ctor(self):
         old, p.COOLIFY = p.COOLIFY, "http://82.29.153.52:8000/api/v1"

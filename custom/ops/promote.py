@@ -9,6 +9,14 @@ Every step is idempotent. Secret values are never printed (key names only).
 Execution order (env and compose must land before the deploy picks them up):
     env -> compose -> code(+deploy) -> org -> backfill
 Python 3 stdlib only. See custom/ops/README.md.
+
+Operational notes:
+- After ANY dev->prod DB copy, webhook_endpoint secrets must be re-keyed to the
+  target env's MKA_AUTOMATION_WEBHOOK_SECRET.
+- Env vars only take effect after a service restart (POST /services/{uuid}/restart);
+  a GitHub deploy of an unchanged commit does not recreate the container.
+- The Coolify token (keychain MKA_COOLIFY_KEYCHAIN_SERVICE, default MKA_COOLIFY_LAPTOP3)
+  needs sensitive read.
 """
 import argparse
 import base64
@@ -27,7 +35,7 @@ import urllib.request
 import uuid as uuidlib
 
 REPO = "MKA-USA/mka-learnhouse"
-COOLIFY = os.environ.get("MKA_COOLIFY_URL", "http://82.29.153.52:8000/api/v1").rstrip("/")
+COOLIFY = os.environ.get("MKA_COOLIFY_URL", "https://coolify.mkausa.org/api/v1").rstrip("/")
 DEV_SERVICE = "wu1nbkd5gklumfdukk2xwykl"
 PROD_SERVICE = "7plsfizuqdvykh5oathbuefi"
 DEV_HOST = "ilm-dev.mkausa.org"
@@ -37,6 +45,8 @@ PROD_URL = f"https://{PROD_HOST}"
 ORG_SLUG = "default"
 DEPLOY_WORKFLOW = "mka-prod-deploy.yaml"
 PROD_TOKEN_KEYCHAIN = "MKA_LH_PROD_API_TOKEN"
+# Coolify token needs "sensitive read" (else docker_compose_raw is missing from service JSON).
+COOLIFY_KEYCHAIN = os.environ.get("MKA_COOLIFY_KEYCHAIN_SERVICE", "MKA_COOLIFY_LAPTOP3")
 BACKUP_DIR = os.path.expanduser("~/.mka-promote/backups")
 ALL_STEPS = ["env", "compose", "code", "org", "backfill"]
 
@@ -486,9 +496,9 @@ def guard_coolify_url():
 class Coolify:
     def __init__(self):
         guard_coolify_url()
-        tok = keychain_get("MKA_Coolify_API_Key")
+        tok = keychain_get(COOLIFY_KEYCHAIN)
         if not tok:
-            raise RuntimeError("keychain item MKA_Coolify_API_Key not found")
+            raise RuntimeError(f"keychain item {COOLIFY_KEYCHAIN} not found (override with MKA_COOLIFY_KEYCHAIN_SERVICE)")
         self.h = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json", "Accept": "application/json"}
 
     def call(self, method, path, payload=None):
@@ -501,7 +511,15 @@ class Coolify:
         return self.call("GET", f"/services/{svc}/envs")
 
     def service(self, svc):
-        return self.call("GET", f"/services/{svc}")
+        d = self.call("GET", f"/services/{svc}")
+        return d
+
+    def compose_raw(self, svc):
+        d = self.service(svc)
+        if not isinstance(d, dict) or "docker_compose_raw" not in d:
+            raise RuntimeError("docker_compose_raw missing from Coolify response: the API token needs "
+                               f"sensitive read (keychain {COOLIFY_KEYCHAIN}; set MKA_COOLIFY_KEYCHAIN_SERVICE)")
+        return d["docker_compose_raw"]
 
 
 def gh(args, check=True):
@@ -573,8 +591,8 @@ def step_env(ctx):
 def step_compose(ctx):
     say("== compose ==")
     cf = ctx.cf()
-    dev_raw = cf.service(DEV_SERVICE)["docker_compose_raw"]
-    prod_raw = cf.service(PROD_SERVICE)["docker_compose_raw"]
+    dev_raw = cf.compose_raw(DEV_SERVICE)
+    prod_raw = cf.compose_raw(PROD_SERVICE)
     new_raw, added, manual = compose_insert(dev_raw, prod_raw)
     for svc, var in manual:
         say(f"  MANUAL {svc}: {var} (not a pure pass-through line; not copied)")
@@ -597,7 +615,7 @@ def step_compose(ctx):
         f.write(prod_backup)
     say(f"  backup: {bpath}")
     cf.call("PATCH", f"/services/{PROD_SERVICE}", {"docker_compose_raw": base64.b64encode(new_raw.encode()).decode()})
-    after = cf.service(PROD_SERVICE)["docker_compose_raw"]
+    after = cf.compose_raw(PROD_SERVICE)
     old, new = set(prod_raw.splitlines()), set(after.splitlines())
     expected = {l for l in new_raw.splitlines()} - old
     removed, gained = old - new, new - old
