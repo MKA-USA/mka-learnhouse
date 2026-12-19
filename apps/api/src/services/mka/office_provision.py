@@ -26,7 +26,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession as _SaSession
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -162,18 +162,25 @@ async def _post_create(db: AsyncSession, snap: Any, org_id: int, counts: dict) -
 
 
 async def _needs_repair(db: AsyncSession, user_id: int) -> bool:
-    """A provisioned, never-entered account with neither a group membership nor an enrolment: its hooks did not (fully) run."""
+    """A provisioned, never-entered account missing a group membership OR an enrolment: a hook did not (fully) run. Both hooks are
+    idempotent, so a re-run of both is safe. (An account that legitimately has none of one kind is simply re-checked each run.)"""
     g = (await db.execute(select(UserGroupUser.id).where(UserGroupUser.user_id == user_id).limit(1))).first()
     t = (await db.execute(select(TrailRun.id).where(TrailRun.user_id == user_id).limit(1))).first()
-    return g is None and t is None
+    return g is None or t is None
 
 
-def _audit(db: AsyncSession, org_id: int, actor_user_id: int, cycle_id: int, counts: dict, kind: str) -> None:
-    db.add(MkaAutomationEvent(
+def _audit_note(actor_user_id: int, cycle_id: int, counts: dict, kind: str) -> str:
+    return json.dumps({"actor_user_id": actor_user_id, "cycle_id": cycle_id, "kind": kind, **counts}, sort_keys=True)
+
+
+def _audit(db: AsyncSession, org_id: int, actor_user_id: int, cycle_id: int, counts: dict, kind: str) -> MkaAutomationEvent:
+    ev = MkaAutomationEvent(
         org_id=org_id, delivery_id=f"{AUDIT_EVENT}:{uuid4()}", event=AUDIT_EVENT, user_id=actor_user_id, status="processed",
-        note=json.dumps({"actor_user_id": actor_user_id, "cycle_id": cycle_id, "kind": kind, **counts}, sort_keys=True),
+        note=_audit_note(actor_user_id, cycle_id, counts, kind),
         received_at=datetime.now(timezone.utc).replace(tzinfo=None),
-    ))
+    )
+    db.add(ev)
+    return ev
 
 
 async def provision_office_accounts(
@@ -289,13 +296,21 @@ async def provision_office_accounts(
                 counts["failed"] += 1
                 counts["errors"].append({"email": mask_email(email), "error": type(exc).__name__})
                 logger.error("MKA office provision: one account failed (rolled back): %s", type(exc).__name__)
+        # The chunk's audit row is written in the SAME transaction as its accounts (created / failed counts), so a killed request
+        # never leaves accounts without a trail; the hook results are added to the same row afterwards.
+        created_now = counts["created"] - chunk_before["created"]
+        ev = _audit(db, org_id, actor_user_id, cycle_id,
+                    {"created": created_now, "failed": counts["failed"] - chunk_before["failed"], "hooks": "pending"}, "chunk")
+        await db.flush()
+        ev_id = ev.id
         await db.commit()
         for snap in todo:
             await _post_create(db, snap, org_id, counts)
             if snap in to_repair:
                 counts["repaired"] += 1
-        delta = {k: counts[k] - v for k, v in chunk_before.items()}  # per-chunk audit row: survives a killed request
-        _audit(db, org_id, actor_user_id, cycle_id, delta, "chunk")
+        delta = {k: counts[k] - v for k, v in chunk_before.items()}
+        await db.execute(update(MkaAutomationEvent).where(MkaAutomationEvent.id == ev_id).values(  # type: ignore[arg-type]
+            note=_audit_note(actor_user_id, cycle_id, delta, "chunk")))
         await db.commit()
         audited = True
     if not audited:

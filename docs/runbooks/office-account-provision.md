@@ -50,10 +50,14 @@ On the first Google login `signWithGoogle` matches the existing row by lower-cas
 3. Apply IN BATCHES: `{"dry_run": false, "limit": 200}`, repeated until `would_create` is 0 and `would_repair` stops falling (offices with no group and no course are re-checked every run, so it may not reach 0; one request must stay under
    the proxy timeout, about 100 s on Cloudflare). `limit` caps the units of work of one call (creations first, then repairs).
    Read `created`, `repaired`, `failed`, `hooks_failed`, `errors`, `groups_added`, `enrolled`. A later run re-runs group sync + auto-enrol for
-   provisioned, never-entered accounts that have no group membership and no enrolment (`repaired`), so a failed hook heals on the next call.
+   provisioned, never-entered accounts that miss a group membership OR an enrolment (`repaired`; both hooks are idempotent), so a failed hook heals on the next call. An account that legitimately has none of one kind is re-checked on every run, so stop when `would_create` is 0 and `hooks_failed` is 0.
    One audit row is written per chunk of 50 (no addresses).
    Roster addresses that are not office mailboxes per the identity parser are skipped (`not_office_mailbox`).
 4. Turn the flag off again.
+
+Clearing a cycle's roster (`DELETE /cycles/{id}/expected`) also marks the never-entered provisioned accounts whose address is no longer on any
+roster as stale in the same transaction (their synthetic proof ends; a re-import re-proves them on the next refresh). Accounts that completed a
+Google login keep their `hd`-verified proof.
 
 ## Undo
 

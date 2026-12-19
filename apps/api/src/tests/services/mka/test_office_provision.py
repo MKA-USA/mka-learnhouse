@@ -418,3 +418,60 @@ async def test_refused_paths_for_provisioned_accounts(db, org, world):
     with pytest.raises(HTTPException) as e:
         block_non_google_auth((await user_of(db, QAID)).email)
     assert e.value.status_code == 403
+
+
+# --- round 2 -----------------------------------------------------------------------------------------------------------
+
+
+async def test_clearing_the_roster_ends_synthetic_proof_only(db, org, world):
+    from src.services.mka import compliance_import as imp
+
+    await run(db, org, world)
+    entered = await user_of(db, NAZIM)
+    entered_row, _ = await attrs.refresh_attributes(db, entered, proof_hd="office.test")  # a real Google login for this one
+    await db.commit()
+    assert attrs.SYNTHETIC_FLAG not in (entered_row.derived.get("flags") or [])
+    u = await user_of(db, QAID)
+    assert attrs.is_address_proven(await db.get(MkaUserAttributes, u.id), u)
+    assert await imp.clear_expected(db, org.id, world) == 3
+    assert not attrs.is_address_proven(await db.get(MkaUserAttributes, u.id), u)  # synthetic: gone with the roster
+    assert attrs.is_address_proven(await db.get(MkaUserAttributes, entered.id), entered)  # hd-verified: independent of the roster
+    # a re-import re-proves the never-entered account on the next refresh
+    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world.id, email=QAID, department="", level="local", majlis="Albany",
+                                 region="Northeast", role_title="Qaid"))
+    await db.commit()
+    row, _ = await attrs.refresh_attributes(db, u)
+    await db.commit()
+    assert attrs.is_address_proven(row, u)
+
+
+async def test_repair_when_only_one_hook_result_is_missing(db, org, world):
+    from sqlalchemy import delete as sa_delete
+
+    c = Course(id=900, name="Aud", description="d", public=True, published=True, open_to_contributors=False,
+               org_id=org.id, course_uuid="course_aud", creation_date=NOW, update_date=NOW)
+    db.add(c)
+    await db.commit()
+    await ca.apply(db, c, "officeholders", "required", None, 1)
+    await run(db, org, world)
+    q, z = await user_of(db, QAID), await user_of(db, NAZIM)
+    await db.execute(sa_delete(TrailRun).where(TrailRun.user_id == q.id))  # groups ok, enrolment failed
+    await db.execute(sa_delete(UserGroupUser).where(UserGroupUser.user_id == z.id))  # enrolled, groups failed
+    await db.commit()
+    dry = await run(db, org, world, dry_run=True)
+    assert dry["would_repair"] == 2
+    res = await run(db, org, world)
+    assert res["repaired"] == 2
+    assert (await db.execute(select(TrailRun.id).where(TrailRun.user_id == q.id))).first()
+    assert (await db.execute(select(UserGroupUser.id).where(UserGroupUser.user_id == z.id))).first()
+
+
+async def test_chunk_audit_row_is_committed_with_the_accounts(db, org, world):
+    with patch.object(op, "_post_create", new=AsyncMock(side_effect=RuntimeError("killed"))):
+        with pytest.raises(RuntimeError):
+            await run(db, org, world)
+    assert await user_of(db, QAID) is not None
+    audits = (await db.execute(select(MkaAutomationEvent).where(MkaAutomationEvent.event == "office_provision"))).scalars().all()
+    assert len(audits) == 1 and '"created": 2' in audits[0].note and "@" not in audits[0].note
+    done = await run(db, org, world)  # healed on the next call; the pending row got replaced by real counts on a normal run
+    assert done["repaired"] == 2

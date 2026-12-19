@@ -364,5 +364,9 @@ async def clear_expected(db: AsyncSession, org_id: int, cycle: MkaComplianceCycl
             MkaComplianceExpected.cycle_id == cycle.id, MkaComplianceExpected.org_id == org_id  # type: ignore[arg-type]
         )
     )
+    await db.flush()
+    from src.services.mka.attributes import revoke_synthetic_without_roster
+
+    await revoke_synthetic_without_roster(db, org_id)  # same transaction: provisioned accounts lose their synthetic proof
     await db.commit()
     return count

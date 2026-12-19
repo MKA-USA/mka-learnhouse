@@ -422,6 +422,29 @@ async def _on_expected_roster(db: AsyncSession, user_id: Optional[int], email: s
     return hit is not None
 
 
+async def revoke_synthetic_without_roster(db: AsyncSession, org_id: int) -> int:
+    """Roster rows were removed: end the SYNTHETIC proof (mark stale) of every never-entered provisioned account of ``org_id``
+    whose address is no longer on any roster of its orgs. Only rows carrying ``SYNTHETIC_FLAG``: login-verified rows do not depend
+    on the roster. Does NOT commit (the caller's transaction also holds the delete). A re-import re-proves them on the next refresh."""
+    rows = (
+        await db.execute(
+            select(MkaUserAttributes, User)
+            .join(User, User.id == MkaUserAttributes.user_id)
+            .join(UserOrganization, UserOrganization.user_id == User.id)
+            .where(UserOrganization.org_id == org_id, User.signup_method == PROVISION_SIGNUP_METHOD)
+        )
+    ).all()
+    n = 0
+    for row, user in rows:
+        if SYNTHETIC_FLAG not in ((row.derived or {}).get("flags") or []) or row.stale:
+            continue
+        if not await _on_expected_roster(db, user.id, normalize_email(user.email)):
+            row.stale = True
+            db.add(row)
+            n += 1
+    return n
+
+
 async def refresh_attributes(
     db: AsyncSession,
     user: User,
