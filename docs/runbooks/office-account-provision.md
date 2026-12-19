@@ -34,7 +34,7 @@ before its first login.
 and (b) it is on the expected roster (any cycle) of an org the user belongs to. The proof is SYNTHETIC until the first Google login:
 the row carries the derived flag `provisioned_unverified`, and every read (`is_address_proven`, `is_stale`) re-checks that the address is
 still Google-only. Remove the domain from `MKA_GOOGLE_ONLY_DOMAINS` and never-entered office accounts lose their officeholder scope
-at once. After the first Google login the `hd`-verified proof replaces it, as for any Google signup. It writes exactly what the Google-only rule writes
+at once (managed groups and roles are removed at that user's next identity sync). After the first Google login the `hd`-verified proof replaces it, as for any Google signup. It writes exactly what the Google-only rule writes
 (`verified_hd`, `email_seen`). No other signup method gains proof. The service refuses the whole run (409) when
 `MKA_GOOGLE_ONLY_DOMAINS` is empty, and skips any address outside it.
 
@@ -45,9 +45,9 @@ On the first Google login `signWithGoogle` matches the existing row by lower-cas
 
 1. Enable the endpoint: `MKA_OFFICE_PROVISION_ENABLED=true` (default off: the route 404s). Org ADMIN session only (no API token, no maintainer).
    The caller must be an org ADMIN member (backoffice staff without membership are refused).
-2. Dry run first (the default; writes nothing): `{"dry_run": true}`. Check `candidates`, `would_create`, `would_repair`, `skipped`, `member_limit`.
+2. Dry run first (the default; writes nothing): `{"dry_run": true}`. Check `candidates`, `would_create`, `would_repair`, `skipped`, `member_limit`. Before applying, `not_office_mailbox` and `not_google_only` must be 0 or explained.
    Try `{"dry_run": false, "limit": 5}` on a handful before the full run.
-3. Apply IN BATCHES: `{"dry_run": false, "limit": 200}`, repeated until `would_create` and `would_repair` are 0 (one request must stay under
+3. Apply IN BATCHES: `{"dry_run": false, "limit": 200}`, repeated until `would_create` is 0 and `would_repair` stops falling (offices with no group and no course are re-checked every run, so it may not reach 0; one request must stay under
    the proxy timeout, about 100 s on Cloudflare). `limit` caps the units of work of one call (creations first, then repairs).
    Read `created`, `repaired`, `failed`, `hooks_failed`, `errors`, `groups_added`, `enrolled`. A later run re-runs group sync + auto-enrol for
    provisioned, never-entered accounts that have no group membership and no enrolment (`repaired`), so a failed hook heals on the next call.
