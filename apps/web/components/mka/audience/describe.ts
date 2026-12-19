@@ -13,7 +13,7 @@ const LIST_KEYS = ['level', 'department', 'role', 'region', 'majlis'] as const
 /** The level each role key implies (parser role keys). */
 export const ROLE_LEVEL: Record<string, string> = {
   sadr: 'national', naib_sadr: 'national', mohtamim: 'national', national_staff: 'national',
-  regional_qaid: 'regional', regional_nazim_dept: 'regional', regional_motamid: 'regional',
+  regional_qaid: 'regional', regional_nazim_dept: 'regional', regional_murabbi_atfal: 'regional', regional_motamid: 'regional',
   nazim_dept: 'local', qaid: 'local', naib_qaid: 'local', motamid: 'local', nazim_atfal: 'local', murabbi_atfal: 'local',
 }
 
