@@ -99,8 +99,10 @@ class Gates(unittest.TestCase):
 
 class Defaults(unittest.TestCase):
     def test_defaults(self):
-        self.assertTrue(p.COOLIFY.startswith("https://coolify.mkausa.org") or "MKA_COOLIFY_URL" in os.environ)
-        self.assertTrue(p.COOLIFY_KEYCHAIN)
+        if "MKA_COOLIFY_URL" not in os.environ:
+            self.assertEqual(p.COOLIFY, "https://coolify.mkausa.org/api/v1")
+        if "MKA_COOLIFY_KEYCHAIN_SERVICE" not in os.environ:
+            self.assertEqual(p.COOLIFY_KEYCHAIN, "MKA_COOLIFY_LAPTOP3")
 
     def test_missing_compose_raw(self):
         c = p.Coolify.__new__(p.Coolify)
