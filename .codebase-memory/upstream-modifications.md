@@ -2245,3 +2245,27 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 -    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase())) {
 +    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase()) && isAllowed(typed)) {
 ```
+
+## Urdu UI locale (`ur`)
+- **Files**: `apps/web/lib/i18n.ts`, `apps/web/lib/languages.ts`, `apps/web/lib/format.ts`, `apps/web/locales/*.json` (21 upstream locales + `en.json`), `apps/web/tests/{rtl-guard,course-authors-line,editor-media-blocks,editor-layout-blocks,peer-review-admin-rubric,peer-review-learner}.test.mjs` (upstream-owned); new: `apps/web/locales/ur.json` (machine-translated, same keys as en.json).
+- **Reason**: no extension point for adding a UI locale. One line each in the loader map, `ALL_LANGUAGES` and the dayjs locale map; `common.urdu` ("Urdu") added after `common.persian` in every locale because upstream tests require every locale to carry every `en.json` key. Upstream tests that hard-code the locale count (22) or the RTL set (`ar`,`fa`) are bumped (23, `ar`,`fa`,`ur`).
+- **Re-apply after pulling upstream**: `grep -rn "MKA fork" apps/web/lib/{i18n,languages,format}.ts`; `grep -L '"urdu"' apps/web/locales/*.json` (new upstream locales/keys need `ur.json` keys: diff against `en.json`); bump the locale-count tests if they fail.
+
+```diff
+# lib/i18n.ts
+   sk: () => import('../locales/sk.json'),
++  ur: () => import('../locales/ur.json'), // MKA fork: Urdu UI
+# lib/languages.ts
+   { code: 'fa', ... dir: 'rtl' },
++  { code: 'ur', translationKey: 'common.urdu', nativeName: 'اردو', dir: 'rtl' }, // MKA fork: Urdu UI
+# lib/format.ts
+   uk: () => import('dayjs/locale/uk'),
++  ur: () => import('dayjs/locale/ur'), // MKA fork
+# locales/<each>.json
+     "persian": "...",
++    "urdu": "...",
+# tests: locales.length 22 -> 23 (+ "// MKA fork: +ur"); rtl-guard: toEqual(['ar', 'fa']) -> ['ar', 'fa', 'ur']
+```
+
+## Language allowlist: saved-language reset
+- **Files**: none upstream beyond the existing `lib/i18n.ts` hook. `i18nAllowlistOptions()` (already spread into `i18n.init`) now also calls `resetDisallowedSavedLanguage()` in `lib/mka-language-allowlist.ts`, which rewrites a disallowed saved `i18nextLng` (localStorage) / `i18next` (cookie) to `en` before detection, so saved `fr` + browser `ar` starts in English instead of falling through to Arabic.

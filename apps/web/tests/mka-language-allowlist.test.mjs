@@ -6,6 +6,7 @@ const {
   isLanguageAllowed,
   allowedLanguageOrEnglish,
   i18nAllowlistOptions,
+  resetDisallowedSavedLanguage,
 } = await import('../lib/mka-language-allowlist.ts')
 const { ALL_LANGUAGES, AVAILABLE_LANGUAGES } =
   await import('../lib/languages.ts')
@@ -40,10 +41,25 @@ describe('MKA_LANGUAGES allowlist (UI list)', () => {
     )
   })
 
-  test('unknown codes are ignored (ur has no UI language yet)', () => {
-    expect(codes(filterAllowedLanguages(ALL_LANGUAGES, 'en,ur,xx,ar'))).toEqual(
-      ['en', 'ar']
-    )
+  test('unknown codes are ignored', () => {
+    expect(codes(filterAllowedLanguages(ALL_LANGUAGES, 'en,xx,ar'))).toEqual([
+      'en',
+      'ar',
+    ])
+  })
+
+  test('en,ur,ar,es,bn gives those 5 in upstream order', () => {
+    expect(
+      codes(filterAllowedLanguages(ALL_LANGUAGES, 'bn,ur,es,ar,en'))
+    ).toEqual(['en', 'es', 'ar', 'bn', 'ur'])
+  })
+
+  test('ur is a shipped UI language and RTL', () => {
+    const ur = ALL_LANGUAGES.find((l) => l.code === 'ur')
+    expect(ur).toBeDefined()
+    expect(ur.dir).toBe('rtl')
+    expect(ur.nativeName).toBe('اردو')
+    expect(ur.translationKey).toBe('common.urdu')
   })
 
   test('English is always kept, case and whitespace tolerated', () => {
@@ -54,9 +70,15 @@ describe('MKA_LANGUAGES allowlist (UI list)', () => {
     ])
   })
 
-  test('with no env set AVAILABLE_LANGUAGES is the full list; captions keep ALL_LANGUAGES', () => {
-    expect(codes(AVAILABLE_LANGUAGES)).toEqual(codes(ALL_LANGUAGES))
-    expect(ALL_LANGUAGES.length).toBe(22)
+  test('with no allowlist the filter is the full list; captions keep ALL_LANGUAGES', () => {
+    // Explicit raw value: never depends on the real MKA_LANGUAGES config.
+    expect(codes(filterAllowedLanguages(ALL_LANGUAGES, ''))).toEqual(
+      codes(ALL_LANGUAGES)
+    )
+    expect(AVAILABLE_LANGUAGES.every((l) => ALL_LANGUAGES.includes(l))).toBe(
+      true
+    )
+    expect(ALL_LANGUAGES.length).toBe(23)
     const captions = readFileSync(
       new URL(
         '../components/Objects/Activities/Video/CaptionsSettings.tsx',
@@ -78,6 +100,31 @@ describe('saved-language fallback', () => {
     expect(allowedLanguageOrEnglish('fr', allowed)).toBe('en')
     expect(allowedLanguageOrEnglish('fa', allowed)).toBe('en')
     expect(allowedLanguageOrEnglish('fr', null)).toBe('fr')
+  })
+  test('saved disallowed language + allowed browser language resolves to en', () => {
+    const mem = { local: 'fr', cookie: 'fr' }
+    const store = {
+      getLocal: () => mem.local,
+      setLocal: (v) => (mem.local = v),
+      getCookie: () => mem.cookie,
+      setCookie: (v) => (mem.cookie = v),
+    }
+    expect(resetDisallowedSavedLanguage(allowed, store)).toBe(true)
+    // detector now finds saved 'en' first, before a browser 'ar'
+    expect(mem).toEqual({ local: 'en', cookie: 'en' })
+  })
+  test('allowed or empty saved language is left alone; no allowlist is a no-op', () => {
+    const mem = { local: 'ar', cookie: null }
+    const store = {
+      getLocal: () => mem.local,
+      setLocal: (v) => (mem.local = v),
+      getCookie: () => mem.cookie,
+      setCookie: (v) => (mem.cookie = v),
+    }
+    expect(resetDisallowedSavedLanguage(allowed, store)).toBe(false)
+    mem.local = 'fr'
+    expect(resetDisallowedSavedLanguage(null, store)).toBe(false)
+    expect(mem.local).toBe('fr')
   })
   test('i18next only gets supportedLngs when an allowlist is set', () => {
     expect(i18nAllowlistOptions(null)).toEqual({})

@@ -49,9 +49,9 @@ describe('language registry', () => {
     }
   })
 
-  test('ar and fa are the RTL entries', () => {
+  test('ar, fa and ur are the RTL entries', () => {
     const rtl = entries.filter((e) => /dir:\s*'rtl'/.test(e[0])).map((e) => e[1]).sort()
-    expect(rtl).toEqual(['ar', 'fa'])
+    expect(rtl).toEqual(['ar', 'fa', 'ur']) // MKA fork: Urdu
   })
 
   // A locale that loads but isn't in the registry can never be picked, and one

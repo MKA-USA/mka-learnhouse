@@ -34,6 +34,7 @@ const DAYJS_LOCALES: Record<string, () => Promise<unknown>> = {
   th: () => import('dayjs/locale/th'),
   tr: () => import('dayjs/locale/tr'),
   uk: () => import('dayjs/locale/uk'),
+  ur: () => import('dayjs/locale/ur'), // MKA fork
   vi: () => import('dayjs/locale/vi'),
   zh: () => import('dayjs/locale/zh'),
 }
