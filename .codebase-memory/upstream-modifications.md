@@ -2187,3 +2187,61 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 @@ in `sections`, after the Compliance entry
 +    mkaScope !== 'none' && { href: '/dash/goals', Icon: Target, label: 'Department goals' }, // MKA fork
 ```
+
+## Language allowlist (`MKA_LANGUAGES`)
+
+- **Date**: 2026-12-18
+- **Files**: `apps/web/lib/languages.ts`, `apps/web/lib/i18n.ts`, `apps/web/server-wrapper.js`, `apps/web/components/Objects/Activities/Video/CaptionsSettings.tsx`, `apps/web/components/Dashboard/Pages/Course/EditCourseLanguages/{LanguagePicker.tsx,courseLanguagesModel.ts}` (upstream-owned)
+- **Reason**: the language lists are hard-coded constants with no extension point. All logic lives in the new `apps/web/lib/mka-language-allowlist.ts` (+ `tests/mka-language-allowlist.test.mjs`); upstream files get one-line hooks. `MKA_LANGUAGES` (comma-separated, unset = all, `en` always kept, unknown ignored) reaches the browser at container start via `EXTRA_CLIENT_VARS` in `server-wrapper.js` (runtime-config.js), so no image rebuild. Video captions keep the full list (`ALL_LANGUAGES`). A saved/org-default language outside the allowlist falls back to English (`supportedLngs` at i18n init + guard in `changeLanguage`).
+- **Re-apply after pulling upstream**: `grep -rn "MKA fork" apps/web/lib/languages.ts apps/web/lib/i18n.ts apps/web/server-wrapper.js apps/web/components/Objects/Activities/Video/CaptionsSettings.tsx apps/web/components/Dashboard/Pages/Course/EditCourseLanguages/`; then `cd apps/web && bun test tests/mka-language-allowlist.test.mjs tests/course-languages-model.test.mjs`.
+
+```diff
+# lib/languages.ts
+ import type { Direction } from './direction'
++import { filterAllowedLanguages } from './mka-language-allowlist' // MKA fork
+-export const AVAILABLE_LANGUAGES: Language[] = [
++export const ALL_LANGUAGES: Language[] = [
+   ...
+ ]
++export const AVAILABLE_LANGUAGES: Language[] = filterAllowedLanguages(ALL_LANGUAGES) // MKA fork
+ export const getLanguageByCode = ...
+-  return AVAILABLE_LANGUAGES.find(lang => lang.code === code)
++  return ALL_LANGUAGES.find(lang => lang.code === code)
+
+# lib/i18n.ts
+ import { loadDateLocale } from './format';
++import { allowedLanguageOrEnglish, i18nAllowlistOptions } from './mka-language-allowlist'; // MKA fork
+     fallbackLng: 'en',
++    ...i18nAllowlistOptions(), // MKA fork: MKA_LANGUAGES allowlist
+ export async function changeLanguage(lng: string) {
++  lng = allowedLanguageOrEnglish(lng); // MKA fork: outside the MKA_LANGUAGES allowlist -> English
+
+# server-wrapper.js
+-const EXTRA_CLIENT_VARS = ['LEARNHOUSE_PLATFORM_URL'];
++const EXTRA_CLIENT_VARS = ['LEARNHOUSE_PLATFORM_URL', 'MKA_LANGUAGES']; // MKA fork: language allowlist
+
+# components/Objects/Activities/Video/CaptionsSettings.tsx
+-import { AVAILABLE_LANGUAGES } from '@/lib/languages'
++import { ALL_LANGUAGES as AVAILABLE_LANGUAGES } from '@/lib/languages' // MKA fork: captions keep every language
+
+# components/Dashboard/Pages/Course/EditCourseLanguages/LanguagePicker.tsx
+ import { languageOptions } from './courseLanguagesModel'
++import { getLanguageAllowlist } from '@/lib/mka-language-allowlist' // MKA fork
+         normalize: (v) => normalizeLocale(v),
++        allowed: getLanguageAllowlist(), // MKA fork: MKA_LANGUAGES
+
+# components/Dashboard/Pages/Course/EditCourseLanguages/courseLanguagesModel.ts
+   limit?: number
++  /** MKA fork: language allowlist (MKA_LANGUAGES, English included); null/undefined = every language. */
++  allowed?: readonly string[] | null
+ }): LanguageOption[] {
++  const allowed = opts.allowed ? new Set(opts.allowed.map((c) => c.toLowerCase())) : null // MKA fork
++  const isAllowed = (code: string) => !allowed || allowed.has(code.toLowerCase()) || allowed.has(code.toLowerCase().split('-')[0]) // MKA fork
+-    if (seen.has(key) || exclude.has(key) || !matches(o)) return
++    if (seen.has(key) || exclude.has(key) || !matches(o) || !isAllowed(o.code)) return
+   UI_LOCALES.forEach((c) => push(make(c, true)))
++  // MKA fork: allowlisted languages the UI doesn't ship (e.g. ur) are offered up front too
++  if (allowed) OTHER_LOCALES.filter((c) => allowed.has(c.toLowerCase())).forEach((c) => push(make(c, false)))
+-    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase())) {
++    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase()) && isAllowed(typed)) {
+```

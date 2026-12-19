@@ -9,6 +9,7 @@ import LanguageDetector from 'i18next-browser-languagedetector';
 // backoffice opens (loadAdminStrings below).
 import enCore from '../locales/generated/en.core.json';
 import { loadDateLocale } from './format';
+import { allowedLanguageOrEnglish, i18nAllowlistOptions } from './mka-language-allowlist'; // MKA fork
 
 const LOCALE_LOADERS: Record<string, () => Promise<{ default: any }>> = {
   fr: () => import('../locales/fr.json'),
@@ -163,6 +164,7 @@ i18n
   .init({
     resources,
     fallbackLng: 'en',
+    ...i18nAllowlistOptions(), // MKA fork: MKA_LANGUAGES allowlist
     ns: ['common'],
     defaultNS: 'common',
     interpolation: {
@@ -214,6 +216,7 @@ export const initialLocaleReady = Promise.all([
 export const SUPPORTED_LANGUAGES = ['en', ...Object.keys(LOCALE_LOADERS)]
 
 export async function changeLanguage(lng: string) {
+  lng = allowedLanguageOrEnglish(lng); // MKA fork: outside the MKA_LANGUAGES allowlist -> English
   await Promise.all([loadLocale(lng), loadDateLocale(lng)])
   return i18n.changeLanguage(lng)
 }
