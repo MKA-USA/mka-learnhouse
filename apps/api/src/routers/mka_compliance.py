@@ -12,6 +12,7 @@ The org is NEVER taken on trust: sessions must be members of the ``org_id`` they
 token's org. Every response is ``Cache-Control: private, no-store``.
 """
 
+import os
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -26,6 +27,7 @@ from src.services.mka import automation_reminders as reminders
 from src.services.mka import compliance as svc
 from src.services.mka import compliance_import as imp
 from src.services.mka import compliance_scope as scope_svc
+from src.services.mka import office_provision as office_svc
 
 router = APIRouter()
 
@@ -129,6 +131,50 @@ async def api_clear_expected(
     admin = await _admin(current_user, org_id, org_slug, db_session)
     cycle = await imp.require_cycle(db_session, admin.org_id, cycle_id=cycle_id, label=None)
     return {"cycle_id": cycle.id, "deleted": await imp.clear_expected(db_session, admin.org_id, cycle)}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# office-account provisioning (org ADMIN session ONLY; flag MKA_OFFICE_PROVISION_ENABLED, default off -> 404)
+# ---------------------------------------------------------------------------------------------------------
+
+class OfficeProvisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True
+    limit: Optional[int] = Field(default=None, ge=0, le=5000)
+
+
+def office_provision_enabled() -> bool:
+    return os.environ.get("MKA_OFFICE_PROVISION_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+@router.post("/cycles/{cycle_id}/office-accounts/provision")
+async def api_provision_office_accounts(
+    cycle_id: int,
+    body: OfficeProvisionIn,
+    response: Response,
+    org_id: Optional[int] = Query(None),
+    org_slug: Optional[str] = Query(None),
+    current_user=Depends(get_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Pre-create Ilm accounts for the Google-only office mailboxes on this cycle's expected roster (see
+    ``services/mka/office_provision``). Dry run by default. Org ADMIN session only: API tokens and maintainers are refused."""
+    _private(response)
+    if not office_provision_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    if isinstance(current_user, (APITokenUser, BackofficeAPITokenUser)):
+        raise HTTPException(status_code=403, detail="Admin session required")
+    admin = await _resolve_admin(current_user, org_id, org_slug, db_session, allow_token=False)
+    if admin.actor_user_id is None:
+        raise HTTPException(status_code=403, detail="Admin session required")
+    cycle = await imp.require_cycle(db_session, admin.org_id, cycle_id=cycle_id, label=None)
+    try:
+        return await office_svc.provision_office_accounts(
+            db_session, admin.org_id, cycle.id, actor_user_id=admin.actor_user_id, dry_run=body.dry_run, limit=body.limit
+        )
+    except office_svc.ProvisionRefused as exc:
+        raise office_svc.http_error(exc) from exc
 
 
 # ---------------------------------------------------------------------------------------------------------

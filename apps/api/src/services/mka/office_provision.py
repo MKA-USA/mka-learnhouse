@@ -210,8 +210,7 @@ async def provision_office_accounts(
 
     if to_create:
         counts["member_limit"] = await _check_batch_limit(db, org_id, len(to_create))  # raises ProvisionRefused
-    if dry_run:
-        await db.rollback()  # a dry run writes nothing
+    if dry_run:  # nothing above wrote anything: a dry run only reads
         return counts
 
     used: set[str] = set()
