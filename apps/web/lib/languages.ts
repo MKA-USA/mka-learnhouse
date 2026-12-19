@@ -1,4 +1,5 @@
 import type { Direction } from './direction'
+import { filterAllowedLanguages } from './mka-language-allowlist' // MKA fork
 
 export interface Language {
   code: string
@@ -8,7 +9,8 @@ export interface Language {
   dir: Direction
 }
 
-export const AVAILABLE_LANGUAGES: Language[] = [
+/** Every language the app ships (video captions use this unfiltered). */
+export const ALL_LANGUAGES: Language[] = [
   { code: 'en', translationKey: 'common.english', nativeName: 'English', dir: 'ltr' },
   { code: 'fr', translationKey: 'common.french', nativeName: 'Français', dir: 'ltr' },
   { code: 'de', translationKey: 'common.german', nativeName: 'Deutsch', dir: 'ltr' },
@@ -33,8 +35,11 @@ export const AVAILABLE_LANGUAGES: Language[] = [
   { code: 'fa', translationKey: 'common.persian', nativeName: 'فارسی', dir: 'rtl' },
 ]
 
+/** Languages offered in the pickers: ALL_LANGUAGES limited by MKA_LANGUAGES (MKA fork). */
+export const AVAILABLE_LANGUAGES: Language[] = filterAllowedLanguages(ALL_LANGUAGES) // MKA fork
+
 export const getLanguageByCode = (code: string): Language | undefined => {
-  return AVAILABLE_LANGUAGES.find(lang => lang.code === code)
+  return ALL_LANGUAGES.find(lang => lang.code === code)
 }
 
 export const getCurrentLanguageNativeName = (currentLang: string): string => {
