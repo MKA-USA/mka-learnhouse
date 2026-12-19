@@ -33,6 +33,7 @@ export const ALL_LANGUAGES: Language[] = [
   { code: 'bn', translationKey: 'common.bengali', nativeName: 'বাংলা', dir: 'ltr' },
   { code: 'sk', translationKey: 'common.slovak', nativeName: 'Slovenčina', dir: 'ltr' },
   { code: 'fa', translationKey: 'common.persian', nativeName: 'فارسی', dir: 'rtl' },
+  { code: 'ur', translationKey: 'common.urdu', nativeName: 'اردو', dir: 'rtl' }, // MKA fork: Urdu UI
 ]
 
 /** Languages offered in the pickers: ALL_LANGUAGES limited by MKA_LANGUAGES (MKA fork). */

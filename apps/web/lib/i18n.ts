@@ -33,6 +33,7 @@ const LOCALE_LOADERS: Record<string, () => Promise<{ default: any }>> = {
   bn: () => import('../locales/bn.json'),
   fa: () => import('../locales/fa.json'),
   sk: () => import('../locales/sk.json'),
+  ur: () => import('../locales/ur.json'), // MKA fork: Urdu UI
 };
 
 // The server keeps every English string: it renders the admin areas too, and

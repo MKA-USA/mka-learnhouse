@@ -64,10 +64,67 @@ export function allowedLanguageOrEnglish(
   return isLanguageAllowed(code, allowed) ? code : ENGLISH
 }
 
-/** i18next init options that make the detector skip a saved/browser language outside the allowlist (falls back to English). Empty when no allowlist. */
+/**
+ * A language the visitor saved earlier (localStorage `i18nextLng`, cookie `i18next`)
+ * that the allowlist now excludes is reset to English. Without this the detector
+ * skips the unsupported saved value and falls through to the browser language
+ * (saved `fr` + browser `ar` would start in Arabic). Returns true if it reset anything.
+ * `store` is injectable for tests; it defaults to the browser's localStorage/document.
+ */
+export function resetDisallowedSavedLanguage(
+  allowed: readonly string[] | null = getLanguageAllowlist(),
+  store: {
+    getLocal(): string | null
+    setLocal(_v: string): void
+    getCookie(): string | null
+    setCookie(_v: string): void
+  } | null = browserStore()
+): boolean {
+  if (!allowed || !store) return false
+  let reset = false
+  const local = store.getLocal()
+  if (local && !isLanguageAllowed(local, allowed)) {
+    store.setLocal(ENGLISH)
+    reset = true
+  }
+  const cookie = store.getCookie()
+  if (cookie && !isLanguageAllowed(cookie, allowed)) {
+    store.setCookie(ENGLISH)
+    reset = true
+  }
+  return reset
+}
+
+function browserStore() {
+  if (typeof window === 'undefined') return null
+  const safe = <T>(fn: () => T, fallback: T): T => {
+    try {
+      return fn()
+    } catch {
+      return fallback
+    }
+  }
+  return {
+    getLocal: () => safe(() => window.localStorage.getItem('i18nextLng'), null),
+    setLocal: (v: string) =>
+      safe(() => window.localStorage.setItem('i18nextLng', v), undefined),
+    getCookie: () =>
+      safe(() => {
+        const m = document.cookie.match(/(?:^|;\s*)i18next=([^;]*)/)
+        return m ? decodeURIComponent(m[1]) : null
+      }, null),
+    setCookie: (v: string) =>
+      safe(() => {
+        document.cookie = `i18next=${v}; path=/; SameSite=Lax`
+      }, undefined),
+  }
+}
+
+/** i18next init options that make the detector skip a saved/browser language outside the allowlist (falls back to English). Empty when no allowlist. Also resets a disallowed saved language to English (see resetDisallowedSavedLanguage). */
 export function i18nAllowlistOptions(
   allowed: readonly string[] | null = getLanguageAllowlist()
 ) {
+  resetDisallowedSavedLanguage(allowed)
   return allowed
     ? { supportedLngs: ['cimode', ...allowed], nonExplicitSupportedLngs: true }
     : {}
