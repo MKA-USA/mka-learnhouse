@@ -66,10 +66,11 @@ class MailboxProvider:
     @staticmethod
     def _regional_dept_mailbox(rules: IdentityRules, department: str) -> Optional[tuple[str, str, dict]]:
         """``{prefix}.{region slug}@domain`` convention of a department: a local prefix that declares a ``regional`` role.
-        Domains without one (atfalusa.org) have no regional pattern, so such departments get no row."""
+        A prefix may opt out with ``"counterpart_regional": false`` (atfalusa.org: its regional mailboxes parse, but are not
+        offered as counterparts), so such departments get no row."""
         for domain, dom in rules.domains.items():
             for prefix, entry in dom.get("local_prefixes", {}).items():
-                if entry.get("department") == department and entry.get("regional"):
+                if entry.get("department") == department and entry.get("regional") and entry.get("counterpart_regional", True):
                     return domain, prefix, entry
         return None
 
