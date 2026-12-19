@@ -33,7 +33,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_automation import MkaAutomationEvent
 from src.db.mka_compliance import MkaComplianceExpected
-from src.db.trail_runs import TrailRun
 from src.db.user_organizations import UserOrganization
 from src.db.usergroup_user import UserGroupUser
 from src.db.users import User
