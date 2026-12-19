@@ -5,7 +5,7 @@ owner for OFFICE mailboxes ONLY: Ilm creates an account for every Google-only of
 without waiting for a first sign-in. The Khuddam member roster stays roster-only (no placeholder users for members).
 
 * Why it is acceptable: Google-only domains can only be entered by the Workspace owner of the mailbox, so the pre-created account
-  cannot be taken over (see `docs/runbooks/office-account-provision.md`).
+  cannot be taken over, including by org API tokens, whose session mint refuses Google-only addresses (see `docs/runbooks/office-account-provision.md`).
 * The account represents the office (`first_name` = role title, `last_name` = Majlis / region / "National"); the person's name is never copied.
 * No email is sent and no signup analytics/webhook fires.
 

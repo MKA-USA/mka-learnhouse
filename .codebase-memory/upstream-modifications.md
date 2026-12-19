@@ -2269,3 +2269,16 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 
 ## Language allowlist: saved-language reset
 - **Files**: none upstream beyond the existing `lib/i18n.ts` hook. `i18nAllowlistOptions()` (already spread into `i18n.init`) now also calls `resetDisallowedSavedLanguage()` in `lib/mka-language-allowlist.ts`, which rewrites a disallowed saved `i18nextLng` (localStorage) / `i18next` (cookie) to `en` before detection, so saved `fr` + browser `ar` starts in English instead of falling through to Arabic.
+
+## API-token session mint: Google-only block
+- **Files**: `apps/api/src/services/admin/admin.py` (upstream-owned): `issue_user_token` and `issue_embed_session`.
+- **Reason**: both mint a session with `create_access_token(purpose="session")` directly and never pass `issue_session_or_challenge` (where `block_non_google_auth` lives), so an org API token with `users.update` could enter a Google-only office account (incl. pre-provisioned ones). Owner policy: MKA users log in with Google; only addresses on `MKA_GOOGLE_ONLY_DOMAINS` are refused, everyone else is unchanged. No extension point exists in these upstream functions.
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/api/src/services/admin/admin.py`; the call must sit after `_check_token_can_impersonate(...)` in both functions.
+
+```diff
+ from src.services.users.mka_profile import delete_profile, profile_status  # MKA fork
++from src.services.auth.mka_google_only import block_non_google_auth  # MKA fork
+@@ issue_user_token / issue_embed_session (after _check_token_can_impersonate)
+     await _check_token_can_impersonate(user, token_user, db_session)
++    block_non_google_auth(user.email)  # MKA fork: a token-minted session is a non-Google path
+```

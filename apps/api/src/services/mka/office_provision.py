@@ -33,6 +33,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_automation import MkaAutomationEvent
 from src.db.mka_compliance import MkaComplianceExpected
+from src.db.trail_runs import TrailRun
 from src.db.user_organizations import UserOrganization
 from src.db.usergroup_user import UserGroupUser
 from src.db.users import User
@@ -121,17 +122,20 @@ def _new_session(db: AsyncSession) -> _SaSession:
 
 
 async def _post_create(db: AsyncSession, snap: Any, org_id: int, counts: dict) -> None:
-    """Group sync + auto-enrol for ONE created user, through the same entry points a login uses (own sessions, never raise).
-    Flag-gated exactly like login: identity sync (which also runs the course-audience sync) when it is on, else the
-    course-audience sync alone; auto-enrol honours MKA_AUTOENROLL_ENABLED."""
+    """Group sync + auto-enrol for ONE provisioned user, through the same entry points a login uses (own sessions). Flag-gated
+    exactly like login: identity sync (which also runs the course-audience sync) when it is on, else the course-audience sync
+    alone; auto-enrol honours MKA_AUTOENROLL_ENABLED. Idempotent. A failure never raises: it is counted in ``hooks_failed``."""
+    import asyncio
+
     from src.services.mka import automation_enroll as enroll
     from src.services.mka import course_audience as ca
     from src.services.mka import identity_sync as isync
 
     factory = lambda: _new_session(db)  # noqa: E731
+    failed = False
     try:
-        if isync.enabled():
-            await isync.identity_sync_user(factory, snap)
+        if isync.enabled():  # ``_run`` (not the swallowing login wrapper) so a timeout / crash is visible here
+            await asyncio.wait_for(isync._run(factory, snap), timeout=isync.TIMEOUT_SECONDS)
         elif ca.enabled():
             async with factory() as s:
                 try:
@@ -140,9 +144,14 @@ async def _post_create(db: AsyncSession, snap: Any, org_id: int, counts: dict) -
                     await s.rollback()
                     raise
     except Exception as exc:  # noqa: BLE001
-        logger.error("MKA office provision: group sync failed (ignored): %s", type(exc).__name__)
+        failed = True
+        logger.error("MKA office provision: group sync failed: %s", type(exc).__name__)
     plan = await enroll.autoenroll_user(factory, snap)
-    counts["enrolled"] += len(plan.course_ids) if plan.reason in (None,) else 0
+    if plan.reason == "error":
+        failed = True
+    counts["enrolled"] += len(plan.course_ids)
+    if failed:
+        counts["hooks_failed"] += 1
     try:
         async with factory() as s:
             counts["groups_added"] += (
@@ -150,6 +159,21 @@ async def _post_create(db: AsyncSession, snap: Any, org_id: int, counts: dict) -
             ).scalar_one()
     except Exception as exc:  # noqa: BLE001
         logger.error("MKA office provision: group count failed (ignored): %s", type(exc).__name__)
+
+
+async def _needs_repair(db: AsyncSession, user_id: int) -> bool:
+    """A provisioned, never-entered account with neither a group membership nor an enrolment: its hooks did not (fully) run."""
+    g = (await db.execute(select(UserGroupUser.id).where(UserGroupUser.user_id == user_id).limit(1))).first()
+    t = (await db.execute(select(TrailRun.id).where(TrailRun.user_id == user_id).limit(1))).first()
+    return g is None and t is None
+
+
+def _audit(db: AsyncSession, org_id: int, actor_user_id: int, cycle_id: int, counts: dict, kind: str) -> None:
+    db.add(MkaAutomationEvent(
+        org_id=org_id, delivery_id=f"{AUDIT_EVENT}:{uuid4()}", event=AUDIT_EVENT, user_id=actor_user_id, status="processed",
+        note=json.dumps({"actor_user_id": actor_user_id, "cycle_id": cycle_id, "kind": kind, **counts}, sort_keys=True),
+        received_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    ))
 
 
 async def provision_office_accounts(
@@ -161,8 +185,12 @@ async def provision_office_accounts(
     dry_run: bool = True,
     limit: Optional[int] = None,
 ) -> dict:
+    """Create the missing office accounts and (re)run group sync + auto-enrol for provisioned accounts that never got them.
+    ``limit`` caps the units of work of ONE call (creations first, then repairs): apply in batches, repeat until
+    ``would_create`` and ``would_repair`` are 0."""
     from src.security.features_utils.usage import increase_feature_usage
     from src.services.mka import attributes as attrs
+    from src.services.mka.identity_parser import parse_identity
 
     if not _google_only_domains():
         raise ProvisionRefused(409, {"error": "MKA_GOOGLE_ONLY_DOMAINS is empty: office accounts are only provisioned for Google-only domains"})
@@ -180,17 +208,24 @@ async def provision_office_accounts(
         if e:
             by_email.setdefault(e, []).append(r)
 
+    rules = attrs.get_rules()
     counts: dict[str, Any] = {
-        "dry_run": dry_run, "candidates": len(by_email), "created": 0, "would_create": 0,
-        "skipped": {"not_google_only": 0, "exists": 0, "exists_not_member": 0, "over_limit_param": 0},
-        "groups_added": 0, "enrolled": 0, "failed": 0, "errors": [],
+        "dry_run": dry_run, "candidates": len(by_email), "created": 0, "would_create": 0, "repaired": 0, "would_repair": 0,
+        "skipped": {"not_google_only": 0, "not_office_mailbox": 0, "exists": 0, "exists_not_member": 0, "over_limit_param": 0},
+        "groups_added": 0, "enrolled": 0, "failed": 0, "hooks_failed": 0, "errors": [],
     }
     to_create: list[tuple[str, Any]] = []
+    to_repair: list[Any] = []
     for email in sorted(by_email):
         if not is_google_only_email(email):
             counts["skipped"]["not_google_only"] += 1
             continue
-        existing = (await db.execute(select(User.id).where(func.lower(User.email) == email))).first()
+        if parse_identity(email, rules).is_officeholder is not True:  # a personal mailbox is not an office (D4)
+            counts["skipped"]["not_office_mailbox"] += 1
+            continue
+        existing = (
+            await db.execute(select(User.id, User.signup_method, User.email_verified).where(func.lower(User.email) == email))
+        ).first()
         if existing is not None:
             member = (
                 await db.execute(
@@ -199,13 +234,19 @@ async def provision_office_accounts(
                     )
                 )
             ).first()
-            counts["skipped"]["exists" if member is not None else "exists_not_member"] += 1
+            if member is None:
+                counts["skipped"]["exists_not_member"] += 1
+            elif existing[1] == PROVISION_SIGNUP_METHOD and not existing[2] and await _needs_repair(db, existing[0]):
+                to_repair.append(SimpleNamespace(id=existing[0], email=email, signup_method=existing[1]))
+            else:
+                counts["skipped"]["exists"] += 1
             continue
         to_create.append((email, _pick(by_email[email])))
-    if limit is not None and limit >= 0 and len(to_create) > limit:
-        counts["skipped"]["over_limit_param"] = len(to_create) - limit
+    if limit is not None and limit >= 0:
+        counts["skipped"]["over_limit_param"] = max(len(to_create) + len(to_repair) - limit, 0)
         to_create = to_create[:limit]
-    counts["would_create"] = len(to_create)
+        to_repair = to_repair[: max(limit - len(to_create), 0)]
+    counts["would_create"], counts["would_repair"] = len(to_create), len(to_repair)
 
     if to_create:
         counts["member_limit"] = await _check_batch_limit(db, org_id, len(to_create))  # raises ProvisionRefused
@@ -214,9 +255,16 @@ async def provision_office_accounts(
 
     used: set[str] = set()
     now = str(datetime.now())
-    for start in range(0, len(to_create), CHUNK):
-        created_snaps: list[Any] = []
-        for email, row in to_create[start:start + CHUNK]:
+    work: list[tuple[str, Any]] = [("create", c) for c in to_create] + [("repair", r) for r in to_repair]
+    audited = False
+    for start in range(0, len(work), CHUNK):
+        chunk_before = {k: counts[k] for k in ("created", "repaired", "failed", "hooks_failed", "groups_added", "enrolled")}
+        todo: list[Any] = []
+        for kind, item in work[start:start + CHUNK]:
+            if kind == "repair":
+                todo.append(item)
+                continue
+            email, row = item
             try:
                 async with db.begin_nested():
                     first, last = office_names(row)
@@ -235,24 +283,25 @@ async def provision_office_accounts(
                     if not attrs.is_address_proven(arow, user):  # the proof rule did not hold: undo this user
                         raise RuntimeError("unproven")
                     await increase_feature_usage("members", org_id, db)
-                    created_snaps.append(SimpleNamespace(id=user.id, email=user.email, signup_method=user.signup_method))
+                    todo.append(SimpleNamespace(id=user.id, email=user.email, signup_method=user.signup_method))
+                    counts["created"] += 1
             except Exception as exc:  # noqa: BLE001 - one failure never aborts the rest
                 counts["failed"] += 1
                 counts["errors"].append({"email": mask_email(email), "error": type(exc).__name__})
                 logger.error("MKA office provision: one account failed (rolled back): %s", type(exc).__name__)
         await db.commit()
-        counts["created"] += len(created_snaps)
-        for snap in created_snaps:
+        for snap in todo:
             await _post_create(db, snap, org_id, counts)
-
-    db.add(MkaAutomationEvent(
-        org_id=org_id, delivery_id=f"{AUDIT_EVENT}:{uuid4()}", event=AUDIT_EVENT, user_id=actor_user_id, status="processed",
-        note=json.dumps({"actor_user_id": actor_user_id, "cycle_id": cycle_id, "candidates": counts["candidates"],
-                         "created": counts["created"], "skipped": counts["skipped"], "failed": counts["failed"],
-                         "groups_added": counts["groups_added"], "enrolled": counts["enrolled"]}, sort_keys=True),
-        received_at=datetime.now(timezone.utc).replace(tzinfo=None),
-    ))
-    await db.commit()
+            if snap in to_repair:
+                counts["repaired"] += 1
+        delta = {k: counts[k] - v for k, v in chunk_before.items()}  # per-chunk audit row: survives a killed request
+        _audit(db, org_id, actor_user_id, cycle_id, delta, "chunk")
+        await db.commit()
+        audited = True
+    if not audited:
+        _audit(db, org_id, actor_user_id, cycle_id, {"created": 0, "repaired": 0, "failed": 0, "skipped": counts["skipped"],
+                                                      "candidates": counts["candidates"]}, "run")
+        await db.commit()
     return counts
 
 

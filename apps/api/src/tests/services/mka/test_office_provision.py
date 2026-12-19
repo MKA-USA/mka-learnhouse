@@ -28,7 +28,7 @@ from src.tests.services.mka.test_automation_enroll import make_cycle
 
 TODAY = "2026-11-05"
 QAID = "qaid.albany@office.test"
-NAZIM = "nazim.tabligh@office.test"
+NAZIM = "tabligh.albany@office.test"
 OUTSIDE = "someone@elsewhere.test"
 PERSON = "Zed Q. Personname"
 NOW = str(datetime.now())
@@ -114,15 +114,22 @@ async def test_names_are_the_office_never_the_person(db, org, world):
         assert PERSON.split()[0] not in " ".join(str(v) for v in (x.first_name, x.last_name, x.username, x.bio, x.details, x.profile))
 
 
+async def test_personal_mailbox_is_not_provisioned(db, org, world):
+    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world.id, email="some.person@office.test", level="local", role_title="Qaid"))
+    await db.commit()
+    res = await run(db, org, world)
+    assert await user_of(db, "some.person@office.test") is None and res["skipped"]["not_office_mailbox"] == 1
+
+
 async def test_national_row_wins_and_last_name_falls_back(db, org, world):
     world_cycle = world
-    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world_cycle.id, email="nat@office.test", department="aitmad",
+    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world_cycle.id, email="tabligh@office.test", department="aitmad",
                                  level="national", role_title="Mohtamim Aitmad"))
-    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world_cycle.id, email="nat@office.test", department="x",
+    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world_cycle.id, email="tabligh@office.test", department="x",
                                  level="local", majlis="Boston", role_title="Aaa"))
     await db.commit()
     await run(db, org, world)
-    u = await user_of(db, "nat@office.test")
+    u = await user_of(db, "tabligh@office.test")
     assert (u.first_name, u.last_name) == ("Mohtamim Aitmad", "National")
 
 
@@ -149,9 +156,10 @@ async def test_no_mail_no_analytics_no_webhook(db, org, world):
     with patch("src.services.users.users.send_account_creation_email") as a, \
          patch("src.services.users.users.dispatch_webhooks", new=AsyncMock()) as w, \
          patch("src.services.users.users.track", new=AsyncMock()) as t, \
-         patch("src.services.users.users.create_user", new=AsyncMock()) as c:
+         patch("src.services.users.users.create_user", new=AsyncMock()) as c, \
+         patch("src.services.email.pipeline.send_email") as low:  # the lowest-level sender: nothing is mailed at all
         await run(db, org, world)
-    assert not a.called and not w.called and not t.called and not c.called
+    assert not a.called and not w.called and not t.called and not c.called and not low.called
     from src.db.mka_automation import MkaAutomationSendLog
 
     assert await n(db, MkaAutomationSendLog) == 0
@@ -306,4 +314,107 @@ async def test_google_login_enters_the_provisioned_account_and_keeps_groups(db, 
     with patch("src.services.auth.utils.get_google_user_info", new=AsyncMock(return_value={**payload, "hd": None})):
         with pytest.raises(HTTPException) as e:
             await signWithGoogle(request, "tok", QAID, None, None, db)
+    assert e.value.status_code == 403
+
+
+# --- I1: API-token sessions ---------------------------------------------------------------------------------------
+
+
+def _token(org_id):
+    from src.db.users import APITokenUser
+
+    return APITokenUser(org_id=org_id, rights={"users": {"action_update": True}})
+
+
+async def test_token_mint_is_refused_for_google_only_accounts_but_not_others(db, org, world):
+    from fastapi import HTTPException
+
+    from src.services.admin.admin import issue_embed_session, issue_user_token
+
+    await run(db, org, world)
+    office = await user_of(db, QAID)
+    await add_user(db, org.id, 80, "general.member@gmail.test", signup="email")
+    for mint in (issue_user_token, issue_embed_session):
+        with pytest.raises(HTTPException) as e:
+            await mint(_token(org.id), office.id, db)
+        assert e.value.status_code == 403
+        assert (await mint(_token(org.id), 80, db))["user_id"] == 80  # general membership is unchanged
+
+
+# --- I2: synthetic proof fails closed -----------------------------------------------------------------------------
+
+
+async def test_proof_of_a_never_entered_account_dies_with_the_google_only_config(db, org, world, monkeypatch):
+    await run(db, org, world)
+    u = await user_of(db, QAID)
+    row = await db.get(MkaUserAttributes, u.id)
+    assert attrs.is_address_proven(row, u) and not attrs.is_stale(row, u)
+    monkeypatch.setenv("MKA_GOOGLE_ONLY_DOMAINS", "other.test")
+    assert not attrs.is_address_proven(row, u) and attrs.is_stale(row, u)
+    assert not attrs.is_address_proven(row, type("S", (), {"id": u.id, "email": u.email})())  # bare snapshot too
+    # a refresh / recompute cannot revive it from the stored row either
+    row2, _ = await attrs.refresh_attributes(db, u)
+    await db.commit()
+    assert not attrs.is_address_proven(row2, u)
+    await attrs.recompute_users(db, org_id=org.id)
+    assert not attrs.is_address_proven(await db.get(MkaUserAttributes, u.id), u)
+
+
+async def test_proof_after_a_real_google_login_survives_the_config(db, org, world, monkeypatch):
+    await run(db, org, world)
+    u = await user_of(db, QAID)
+    row, _ = await attrs.refresh_attributes(db, u, proof_hd="office.test")  # what the login hook does
+    await db.commit()
+    assert attrs.SYNTHETIC_FLAG not in (row.derived.get("flags") or [])
+    monkeypatch.setenv("MKA_GOOGLE_ONLY_DOMAINS", "other.test")
+    assert attrs.is_address_proven(row, u)  # hd-checked evidence, same as any Google signup
+
+
+# --- I3: repair, batching, hook failures, per-chunk audit ---------------------------------------------------------------
+
+
+async def test_rerun_repairs_accounts_whose_hooks_did_not_run(db, org, world, monkeypatch):
+    for f in ("MKA_AUTOENROLL_ENABLED", "MKA_IDENTITY_SYNC_ENABLED", "MKA_COURSE_AUDIENCE_ENABLED"):
+        monkeypatch.setenv(f, "false")
+    first = await run(db, org, world)
+    assert first["created"] == 2 and first["enrolled"] == 0
+    for f in ("MKA_AUTOENROLL_ENABLED", "MKA_IDENTITY_SYNC_ENABLED", "MKA_COURSE_AUDIENCE_ENABLED"):
+        monkeypatch.setenv(f, "true")
+    dry = await run(db, org, world, dry_run=True)
+    assert dry["would_repair"] == 2 and dry["would_create"] == 0
+    second = await run(db, org, world)
+    assert second["created"] == 0 and second["repaired"] == 2 and second["enrolled"] >= 2
+    third = await run(db, org, world)
+    assert third["repaired"] == 0 and third["skipped"]["exists"] == 2
+
+
+async def test_hook_failures_are_counted(db, org, world):
+    from src.services.mka import identity_sync as isync
+
+    async def boom(factory, snap):
+        raise RuntimeError("x")
+
+    with patch.object(isync, "_run", boom):
+        res = await run(db, org, world)
+    assert res["created"] == 2 and res["hooks_failed"] == 2
+
+
+async def test_limit_batches_and_audit_row_per_chunk(db, org, world):
+    a = await run(db, org, world, limit=1)
+    b = await run(db, org, world, limit=1)
+    c = await run(db, org, world, limit=1)
+    assert (a["created"], b["created"], c["created"]) == (1, 1, 0)
+    audits = (await db.execute(select(MkaAutomationEvent).where(MkaAutomationEvent.event == "office_provision"))).scalars().all()
+    assert len(audits) == 3 and all("@" not in (x.note or "") for x in audits)
+
+
+async def test_refused_paths_for_provisioned_accounts(db, org, world):
+    """Password login / magic link / reset stay blocked for this account shape (the mechanism is google-only by email)."""
+    from fastapi import HTTPException
+
+    from src.services.auth.mka_google_only import block_non_google_auth
+
+    await run(db, org, world)
+    with pytest.raises(HTTPException) as e:
+        block_non_google_auth((await user_of(db, QAID)).email)
     assert e.value.status_code == 403

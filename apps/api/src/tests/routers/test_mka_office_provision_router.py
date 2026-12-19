@@ -24,6 +24,10 @@ NOW = str(datetime.now())
 
 @pytest.fixture(autouse=True)
 def cfg(monkeypatch):
+    from src.services.mka import attributes as attrs
+
+    rules = attrs.get_rules()  # the parser must recognise the synthetic domain like mkausa.org
+    monkeypatch.setitem(rules.domains, "office.test", rules.domains["mkausa.org"])
     monkeypatch.setenv("MKA_GOOGLE_ONLY_DOMAINS", "office.test")
     monkeypatch.setenv("MKA_OFFICE_PROVISION_ENABLED", "true")
 
@@ -114,8 +118,13 @@ async def test_empty_google_only_config_is_409(db, org, cycle, monkeypatch):
 
 
 async def test_cross_org_cycle_is_not_found(db, org, other_org, cycle):
-    r = await post(client_for(db, 1), other_org, cycle)
-    assert r.status_code in (403, 404)
+    from src.db.user_organizations import UserOrganization
+
+    db.add(UserOrganization(user_id=1, org_id=other_org.id, role_id=1, creation_date=NOW, update_date=NOW))  # admin of BOTH orgs
+    await db.commit()
+    r = await post(client_for(db, 1), other_org, cycle)  # the cycle belongs to org 1
+    assert r.status_code == 404
+    assert (await db.execute(select(func.count()).select_from(User).where(User.email == "qaid.albany@office.test"))).scalar_one() == 0
 
 
 async def test_unknown_body_field_is_422(db, org, cycle):

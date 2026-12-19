@@ -25,11 +25,16 @@ Code: `apps/api/src/services/mka/office_provision.py`. Endpoint: `POST /api/v1/m
 
 Production sets `MKA_GOOGLE_ONLY_DOMAINS=mkausa.org`. For those addresses password login, magic link, password reset, signup
 and every non-Google session are blocked; only a Google login whose `hd` claim equals the domain gets in. So such an account
-can only ever be entered by the Workspace owner of that mailbox. That is the ONLY reason it may carry officeholder attributes
+can only be entered by the Workspace owner of that mailbox. This includes org API tokens: `POST /admin/{org_slug}/...token` and the
+embed-session mint refuse Google-only addresses (fork edit in `services/admin/admin.py`, logged in `upstream-modifications.md`);
+general-membership users on other domains (username + password) are unaffected. That is the ONLY reason it may carry officeholder attributes
 before its first login.
 
 `refresh_attributes` therefore accepts `signup_method = mka_office_provision` as proof ONLY when (a) the address is Google-only
-and (b) it is on the expected roster of an org the user belongs to. It writes exactly what the Google-only rule writes
+and (b) it is on the expected roster (any cycle) of an org the user belongs to. The proof is SYNTHETIC until the first Google login:
+the row carries the derived flag `provisioned_unverified`, and every read (`is_address_proven`, `is_stale`) re-checks that the address is
+still Google-only. Remove the domain from `MKA_GOOGLE_ONLY_DOMAINS` and never-entered office accounts lose their officeholder scope
+at once. After the first Google login the `hd`-verified proof replaces it, as for any Google signup. It writes exactly what the Google-only rule writes
 (`verified_hd`, `email_seen`). No other signup method gains proof. The service refuses the whole run (409) when
 `MKA_GOOGLE_ONLY_DOMAINS` is empty, and skips any address outside it.
 
@@ -39,17 +44,27 @@ On the first Google login `signWithGoogle` matches the existing row by lower-cas
 ## Running it
 
 1. Enable the endpoint: `MKA_OFFICE_PROVISION_ENABLED=true` (default off: the route 404s). Org ADMIN session only (no API token, no maintainer).
-2. Dry run first (the default; writes nothing): `{"dry_run": true}`. Check `candidates`, `would_create`, `skipped`, `member_limit`.
+   The caller must be an org ADMIN member (backoffice staff without membership are refused).
+2. Dry run first (the default; writes nothing): `{"dry_run": true}`. Check `candidates`, `would_create`, `would_repair`, `skipped`, `member_limit`.
    Try `{"dry_run": false, "limit": 5}` on a handful before the full run.
-3. Apply: `{"dry_run": false}`. Read `created`, `failed`, `errors`, `groups_added`, `enrolled`.
+3. Apply IN BATCHES: `{"dry_run": false, "limit": 200}`, repeated until `would_create` and `would_repair` are 0 (one request must stay under
+   the proxy timeout, about 100 s on Cloudflare). `limit` caps the units of work of one call (creations first, then repairs).
+   Read `created`, `repaired`, `failed`, `hooks_failed`, `errors`, `groups_added`, `enrolled`. A later run re-runs group sync + auto-enrol for
+   provisioned, never-entered accounts that have no group membership and no enrolment (`repaired`), so a failed hook heals on the next call.
+   One audit row is written per chunk of 50 (no addresses).
+   Roster addresses that are not office mailboxes per the identity parser are skipped (`not_office_mailbox`).
 4. Turn the flag off again.
 
 ## Undo
 
 Only never-logged-in provisioned accounts should be removed (a user who has signed in is a real account). Take a database backup first.
-List them with `SELECT id, username, last_login_at FROM "user" WHERE signup_method = 'mka_office_provision'`, then remove the ones
-whose `last_login_at` is NULL through the normal user-removal path (or a reviewed `DELETE ... WHERE signup_method = 'mka_office_provision'
-AND last_login_at IS NULL`). Deleting cascades the org membership, attributes and group rows.
+List them with `SELECT id, username, last_login_at FROM "user" WHERE signup_method = 'mka_office_provision'`, then remove only the ones with
+`email_verified = false` AND `last_login_at IS NULL` (a Google login sets both; `email_verified` is the stronger signal), preferably through the
+normal user-removal path, which also records the member-usage decrease. A raw SQL delete cascades the org membership, attributes and group rows
+but bypasses `decrease_feature_usage` (the `UsageEvent` billing ledger): record that separately.
+
+Known and accepted: provisioned accounts are unverified, so `POST /auth/resend-verification` can send a verification mail to an office mailbox on
+request (rate-limited; the link cannot sign anyone in).
 
 ## Out of scope
 

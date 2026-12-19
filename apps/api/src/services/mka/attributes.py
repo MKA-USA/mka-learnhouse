@@ -232,6 +232,18 @@ def _domain(email: Optional[str]) -> str:
     return e.rsplit("@", 1)[1] if "@" in e else ""
 
 
+SYNTHETIC_FLAG = "provisioned_unverified"  # derived flag: proof is the Google-only config + roster, not a Google login
+
+
+def _synthetic_unproven(row: Optional[MkaUserAttributes], user: Any) -> bool:
+    """True for a row whose proof is only SYNTHETIC (an office account that never completed a Google login) while the
+    address is no longer Google-only. Fails closed at READ time: removing a domain from MKA_GOOGLE_ONLY_DOMAINS also
+    removes the officeholder scope of accounts that were never entered through Google."""
+    if row is None or SYNTHETIC_FLAG not in ((row.derived or {}).get("flags") or []):
+        return False
+    return not is_google_only_email(getattr(user, "email", None))
+
+
 def is_stale(row: MkaUserAttributes, user: User, rules: Optional[IdentityRules] = None) -> bool:
     """Fail-closed freshness check for a stored row (see ``read_effective``).
 
@@ -242,6 +254,8 @@ def is_stale(row: MkaUserAttributes, user: User, rules: Optional[IdentityRules] 
     if row.stale:
         return True
     if row.email_seen != normalize_email(user.email):
+        return True
+    if _synthetic_unproven(row, user):
         return True
     if (
         row.override is None
@@ -260,7 +274,7 @@ def is_address_proven(row: Optional[MkaUserAttributes], user: User, rules: Optio
     ownership does not depend on the identity-rules version, so a rules bump does NOT invalidate it (it only marks the
     ATTRIBUTES for refresh, see ``is_stale``). An admin override does NOT count (it changes attributes, it does not prove
     who owns the mailbox). Used by compliance matching and by attribute-based compliance scope."""
-    if row is None or not row.verified_hd or row.stale:
+    if row is None or not row.verified_hd or row.stale or _synthetic_unproven(row, user):
         return False
     return row.verified_hd == _domain(row.email_seen) and row.email_seen == normalize_email(user.email)
 
@@ -439,20 +453,26 @@ async def refresh_attributes(
     email = normalize_email(user.email)
     domain = _domain(email)
     row = await get_row(db, user.id)
-    proven = bool(domain) and (
-        (proof_hd or "").strip().lower() == domain
-        or (row is not None and (row.verified_hd or "") == domain and row.email_seen == email)  # proof is per ADDRESS
-        or (user.signup_method == "google" and is_google_only_email(email))
+    row_proof = (  # stored proof is per ADDRESS; a SYNTHETIC row (never Google-entered) is not evidence, it is re-derived below
+        row is not None and (row.verified_hd or "") == domain and row.email_seen == email
+        and SYNTHETIC_FLAG not in ((row.derived or {}).get("flags") or [])
+    )
+    hard = bool(domain) and ((proof_hd or "").strip().lower() == domain or row_proof)
+    proven = hard or (bool(domain) and (
+        (user.signup_method == "google" and is_google_only_email(email))
         or (
             user.signup_method == PROVISION_SIGNUP_METHOD
             and is_google_only_email(email)
             and await _on_expected_roster(db, user.id, email)
         )
-    )
+    ))
+    synthetic = proven and not hard and user.signup_method == PROVISION_SIGNUP_METHOD
     if not proven and user.signup_method != "google" and (proof_hd is None):
         return row, False
     parsed = parse_identity(email, rules).to_dict()
     derived = parsed if (proven or parsed["status"] == "not_applicable") else dict(BLANK_DERIVED)
+    if synthetic:
+        derived = {**derived, "flags": list(derived.get("flags") or []) + [SYNTHETIC_FLAG]}
     verified_hd = domain if proven else None
     roster_row = await roster_for_user(db, user.id, email)
 

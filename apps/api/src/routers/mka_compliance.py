@@ -168,6 +168,12 @@ async def api_provision_office_accounts(
     admin = await _resolve_admin(current_user, org_id, org_slug, db_session, allow_token=False)
     if admin.actor_user_id is None:
         raise HTTPException(status_code=403, detail="Admin session required")
+    from src.security.org_auth import get_user_org
+    from src.security.rbac.constants import is_admin
+
+    membership = await get_user_org(admin.actor_user_id, admin.org_id, db_session)  # backoffice staff alone do not qualify
+    if membership is None or not is_admin(membership.role_id):
+        raise HTTPException(status_code=403, detail="Org admin membership required")
     cycle = await imp.require_cycle(db_session, admin.org_id, cycle_id=cycle_id, label=None)
     try:
         return await office_svc.provision_office_accounts(
