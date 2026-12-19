@@ -43,6 +43,7 @@ from src.db.users import (
 )
 from src.services.trail.trail import _build_trail_read, get_or_create_trail
 from src.services.users.mka_profile import delete_profile, profile_status  # MKA fork
+from src.services.auth.mka_google_only import block_non_google_auth  # MKA fork
 from src.core.ee_hooks import notify_ee_learner_progress
 from src.services.courses.certifications import (
     check_course_completion_and_create_certificate,
@@ -412,6 +413,7 @@ async def issue_user_token(
     user = await _get_user_in_org(user_id, token_user.org_id, db_session)
 
     await _check_token_can_impersonate(user, token_user, db_session)
+    block_non_google_auth(user.email)  # MKA fork: a token-minted session is a non-Google path
 
     # Issue a short-lived token (1 hour) for headless use, shorter than the
     # default 8-hour session token to limit blast radius if leaked.
@@ -470,6 +472,7 @@ async def issue_embed_session(
 
     user = await _get_user_in_org(user_id, token_user.org_id, db_session)
     await _check_token_can_impersonate(user, token_user, db_session)
+    block_non_google_auth(user.email)  # MKA fork: a token-minted session is a non-Google path
 
     expires_at = datetime.now(timezone.utc) + ttl
     access_token = create_access_token(
