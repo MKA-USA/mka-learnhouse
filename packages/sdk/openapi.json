@@ -3215,6 +3215,93 @@
         }
       }
     },
+    "/api/v1/mka/compliance/cycles/{cycle_id}/office-accounts/provision": {
+      "post": {
+        "tags": [
+          "mka-compliance"
+        ],
+        "summary": "Api Provision Office Accounts",
+        "description": "Pre-create Ilm accounts for the Google-only office mailboxes on this cycle's expected roster (see\n``services/mka/office_provision``). Dry run by default. Org ADMIN session only: API tokens and maintainers are refused.",
+        "operationId": "api_provision_office_accounts_api_v1_mka_compliance_cycles__cycle_id__office_accounts_provision_post",
+        "parameters": [
+          {
+            "name": "cycle_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Cycle Id"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Org Id"
+            }
+          },
+          {
+            "name": "org_slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Org Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfficeProvisionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Provision Office Accounts Api V1 Mka Compliance Cycles  Cycle Id  Office Accounts Provision Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/compliance/scope": {
       "get": {
         "tags": [
@@ -77303,6 +77390,31 @@
           "title"
         ],
         "title": "NumberAnswerTask"
+      },
+      "OfficeProvisionIn": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": true
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5000,
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "OfficeProvisionIn"
       },
       "OrgCloudConfig": {
         "properties": {
