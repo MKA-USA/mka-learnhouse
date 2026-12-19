@@ -47,11 +47,16 @@ On the first Google login `signWithGoogle` matches the existing row by lower-cas
    The caller must be an org ADMIN member (backoffice staff without membership are refused).
 2. Dry run first (the default; writes nothing): `{"dry_run": true}`. Check `candidates`, `would_create`, `would_repair`, `skipped`, `member_limit`. Before applying, `not_office_mailbox` and `not_google_only` must be 0 or explained.
    Try `{"dry_run": false, "limit": 5}` on a handful before the full run.
-3. Apply IN BATCHES: `{"dry_run": false, "limit": 200}`, repeated until `would_create` is 0 and `would_repair` stops falling (offices with no group and no course are re-checked every run, so it may not reach 0; one request must stay under
-   the proxy timeout, about 100 s on Cloudflare). `limit` caps the units of work of one call (creations first, then repairs).
-   Read `created`, `repaired`, `failed`, `hooks_failed`, `errors`, `groups_added`, `enrolled`. A later run re-runs group sync + auto-enrol for
-   provisioned, never-entered accounts that miss a group membership OR an enrolment (`repaired`; both hooks are idempotent), so a failed hook heals on the next call. An account that legitimately has none of one kind is re-checked on every run, so stop when `would_create` is 0 and `hooks_failed` is 0.
-   One audit row is written per chunk of 50 (no addresses).
+3. Apply IN BATCHES (one request must stay under the proxy timeout, about 100 s on Cloudflare): `{"dry_run": false, "limit": 200}`.
+   `limit` caps the units of work of one call (creations first by email, then repairs by user id). Loop: take `next_cursor` from the response
+   and send it back as `"cursor"` (repairs then only consider user ids above it). A FULL PASS is complete when `would_create` is 0 AND
+   `next_cursor` is null (all repair candidates were processed); the final pass must also report `hooks_failed` 0. If creations fill a
+   call, `next_cursor` is 0 (repairs not started); keep looping. `repair_remaining` counts the repair candidates not processed yet.
+   Read `created`, `repaired`, `failed`, `hooks_failed`, `errors`, `groups_added`, `enrolled`. Repairs re-run group sync + auto-enrol for
+   provisioned, never-entered accounts that miss a group membership OR an enrolment (both hooks are idempotent), so a failed hook heals on
+   the next pass. Accounts that legitimately have no group or no course show up as `repaired` no-ops on every pass: that is expected, not a
+   failure (and why the cursor, not a zero count, ends a pass).
+   One audit row is written per chunk of 50 (no addresses). Member usage is recorded after the chunk's accounts, membership and audit row commit.
    Roster addresses that are not office mailboxes per the identity parser are skipped (`not_office_mailbox`).
 4. Turn the flag off again.
 

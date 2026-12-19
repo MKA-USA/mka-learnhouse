@@ -142,6 +142,7 @@ class OfficeProvisionIn(BaseModel):
 
     dry_run: bool = True
     limit: Optional[int] = Field(default=None, ge=0, le=5000)
+    cursor: Optional[int] = Field(default=None, ge=0, description="previous response's next_cursor (repairs continue after this user id)")
 
 
 def office_provision_enabled() -> bool:
@@ -177,7 +178,7 @@ async def api_provision_office_accounts(
     cycle = await imp.require_cycle(db_session, admin.org_id, cycle_id=cycle_id, label=None)
     try:
         return await office_svc.provision_office_accounts(
-            db_session, admin.org_id, cycle.id, actor_user_id=admin.actor_user_id, dry_run=body.dry_run, limit=body.limit
+            db_session, admin.org_id, cycle.id, actor_user_id=admin.actor_user_id, dry_run=body.dry_run, limit=body.limit, cursor=body.cursor
         )
     except office_svc.ProvisionRefused as exc:
         raise office_svc.http_error(exc) from exc

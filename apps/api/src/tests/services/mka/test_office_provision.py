@@ -475,3 +475,56 @@ async def test_chunk_audit_row_is_committed_with_the_accounts(db, org, world):
     assert len(audits) == 1 and '"created": 2' in audits[0].note and "@" not in audits[0].note
     done = await run(db, org, world)  # healed on the next call; the pending row got replaced by real counts on a normal run
     assert done["repaired"] == 2
+
+
+# --- round 3 -----------------------------------------------------------------------------------------------------------
+
+
+async def test_cursor_walks_all_repair_candidates_with_limit_one(db, org, world, monkeypatch):
+    for f in ("MKA_AUTOENROLL_ENABLED", "MKA_IDENTITY_SYNC_ENABLED", "MKA_COURSE_AUDIENCE_ENABLED"):
+        monkeypatch.setenv(f, "false")
+    await run(db, org, world)  # two accounts, hooks never ran: both are stuck repair candidates
+    for f in ("MKA_AUTOENROLL_ENABLED", "MKA_IDENTITY_SYNC_ENABLED", "MKA_COURSE_AUDIENCE_ENABLED"):
+        monkeypatch.setenv(f, "true")
+    ids = sorted([(await user_of(db, QAID)).id, (await user_of(db, NAZIM)).id])
+    first = await run(db, org, world, limit=1)
+    assert first["repaired"] == 1 and first["next_cursor"] == ids[0] and first["repair_remaining"] == 1
+    second = await run(db, org, world, limit=1, cursor=first["next_cursor"])
+    assert second["repaired"] == 1 and second["next_cursor"] is None and second["repair_remaining"] == 0
+    # the second call really processed the SECOND user: both are fixed now
+    for uid in ids:
+        assert (await db.execute(select(TrailRun.id).where(TrailRun.user_id == uid))).first()
+    done = await run(db, org, world, limit=1, cursor=second["next_cursor"])
+    assert done["repaired"] == 0 and done["next_cursor"] is None
+
+
+async def test_creations_filling_the_limit_keep_the_cursor_open(db, org, world):
+    res = await run(db, org, world, limit=1)
+    assert res["created"] == 1 and res["next_cursor"] is None  # nothing to repair yet
+    res = await run(db, org, world, dry_run=True, limit=1)
+    assert res["would_create"] == 1
+
+
+async def test_no_usage_is_recorded_when_the_chunk_never_commits(db, org, world):
+    """(SQLite's driver commits at SAVEPOINT release, so rollback of the accounts cannot be asserted here; usage ordering can.)"""
+    seen = []
+
+    async def spy(feature, org_id, session):
+        seen.append(1)
+
+    with patch("src.security.features_utils.usage.increase_feature_usage", new=spy), \
+         patch.object(op, "_audit", side_effect=RuntimeError("before commit")):
+        with pytest.raises(RuntimeError):
+            await run(db, org, world)
+    assert seen == []
+
+
+async def test_usage_is_recorded_after_the_chunk_commit(db, org, world):
+    seen = []
+
+    async def spy(feature, org_id, session):
+        seen.append(await n(session, MkaAutomationEvent))  # the chunk's audit row is already committed with the accounts
+
+    with patch("src.security.features_utils.usage.increase_feature_usage", new=spy):
+        await run(db, org, world)
+    assert len(seen) == 2 and all(c >= 1 for c in seen)

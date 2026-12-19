@@ -77410,6 +77410,19 @@
               }
             ],
             "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor",
+            "description": "previous response's next_cursor (repairs continue after this user id)"
           }
         },
         "additionalProperties": false,

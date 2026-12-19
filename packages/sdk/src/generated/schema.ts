@@ -25284,6 +25284,11 @@ export interface components {
             dry_run?: boolean;
             /** Limit */
             limit?: number | null;
+            /**
+             * Cursor
+             * @description previous response's next_cursor (repairs continue after this user id)
+             */
+            cursor?: number | null;
         };
         /** OrgCloudConfig */
         OrgCloudConfig: {

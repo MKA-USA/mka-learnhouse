@@ -191,10 +191,12 @@ async def provision_office_accounts(
     actor_user_id: int,
     dry_run: bool = True,
     limit: Optional[int] = None,
+    cursor: Optional[int] = None,
 ) -> dict:
     """Create the missing office accounts and (re)run group sync + auto-enrol for provisioned accounts that never got them.
     ``limit`` caps the units of work of ONE call (creations first, then repairs): apply in batches, repeat until
-    ``would_create`` and ``would_repair`` are 0."""
+    ``would_create`` is 0 and ``next_cursor`` is null. Repairs are ordered by user id; pass the previous ``next_cursor`` as
+    ``cursor`` to continue after it (stateless: repairs only consider user ids greater than ``cursor``)."""
     from src.security.features_utils.usage import increase_feature_usage
     from src.services.mka import attributes as attrs
     from src.services.mka.identity_parser import parse_identity
@@ -243,17 +245,23 @@ async def provision_office_accounts(
             ).first()
             if member is None:
                 counts["skipped"]["exists_not_member"] += 1
-            elif existing[1] == PROVISION_SIGNUP_METHOD and not existing[2] and await _needs_repair(db, existing[0]):
+            elif (existing[1] == PROVISION_SIGNUP_METHOD and not existing[2] and (cursor is None or existing[0] > cursor)
+                  and await _needs_repair(db, existing[0])):
                 to_repair.append(SimpleNamespace(id=existing[0], email=email, signup_method=existing[1]))
             else:
                 counts["skipped"]["exists"] += 1
             continue
         to_create.append((email, _pick(by_email[email])))
+    to_repair.sort(key=lambda r: r.id)
+    repair_total = len(to_repair)
     if limit is not None and limit >= 0:
-        counts["skipped"]["over_limit_param"] = max(len(to_create) + len(to_repair) - limit, 0)
+        counts["skipped"]["over_limit_param"] = max(len(to_create) + repair_total - limit, 0)
         to_create = to_create[:limit]
         to_repair = to_repair[: max(limit - len(to_create), 0)]
     counts["would_create"], counts["would_repair"] = len(to_create), len(to_repair)
+    counts["repair_remaining"] = repair_total - len(to_repair)
+    # null = every repair candidate after the cursor was processed; otherwise continue after this user id (0 = nothing processed yet)
+    counts["next_cursor"] = (to_repair[-1].id if to_repair else (cursor or 0)) if counts["repair_remaining"] > 0 else None
 
     if to_create:
         counts["member_limit"] = await _check_batch_limit(db, org_id, len(to_create))  # raises ProvisionRefused
@@ -289,7 +297,6 @@ async def provision_office_accounts(
                     await db.flush()
                     if not attrs.is_address_proven(arow, user):  # the proof rule did not hold: undo this user
                         raise RuntimeError("unproven")
-                    await increase_feature_usage("members", org_id, db)
                     todo.append(SimpleNamespace(id=user.id, email=user.email, signup_method=user.signup_method))
                     counts["created"] += 1
             except Exception as exc:  # noqa: BLE001 - one failure never aborts the rest
@@ -304,6 +311,11 @@ async def provision_office_accounts(
         await db.flush()
         ev_id = ev.id
         await db.commit()
+        for _ in range(created_now):  # AFTER the commit: log_usage_event commits the session, so it must not split the chunk
+            try:
+                await increase_feature_usage("members", org_id, db)
+            except Exception as exc:  # noqa: BLE001 - the accounts exist; a ledger hiccup must not abort the run
+                logger.error("MKA office provision: usage increment failed: %s", type(exc).__name__)
         for snap in todo:
             await _post_create(db, snap, org_id, counts)
             if snap in to_repair:
