@@ -36,7 +36,9 @@ from src.services.mka.identity_parser import (
     load_rules,
     parse_identity,
 )
+from src.db.mka_compliance import MkaComplianceExpected
 from src.services.auth.mka_google_only import is_google_only_email, take_verified_hd
+from src.services.mka.office_provision import PROVISION_SIGNUP_METHOD
 from src.services.users.mka_profile import MAJLIS_TO_REGION
 
 logger = logging.getLogger(__name__)
@@ -390,6 +392,22 @@ BLANK_DERIVED = {
 }
 
 
+async def _on_expected_roster(db: AsyncSession, user_id: Optional[int], email: str) -> bool:
+    """True when ``email`` is on the expected roster of an org the user belongs to (the office-provision proof, see
+    ``office_provision``). Any cycle counts: the roster is what makes the mailbox an office mailbox."""
+    if user_id is None or not email:
+        return False
+    hit = (
+        await db.execute(
+            select(MkaComplianceExpected.id)
+            .join(UserOrganization, UserOrganization.org_id == MkaComplianceExpected.org_id)
+            .where(UserOrganization.user_id == user_id, MkaComplianceExpected.email == email)
+            .limit(1)
+        )
+    ).first()
+    return hit is not None
+
+
 async def refresh_attributes(
     db: AsyncSession,
     user: User,
@@ -406,7 +424,10 @@ async def refresh_attributes(
       * ``proof_hd`` == the email domain (the verified ``hd`` claim of THIS Google login),
       * the row already records that proof (``verified_hd`` from an earlier login),
       * the account signed up with Google AND its domain is in MKA_GOOGLE_ONLY_DOMAINS
-        (upstream then enforced ``hd`` at every Google login).
+        (upstream then enforced ``hd`` at every Google login),
+      * the account was pre-provisioned for an OFFICE mailbox (``PROVISION_SIGNUP_METHOD``) AND its domain is
+        Google-only AND the address is on the expected roster of one of its orgs (same guarantee: only the Workspace
+        owner of the mailbox can ever sign in to it). No other signup_method gains proof.
     Without proof the derived value is BLANK (unrecognized), never a parse of the address.
     An account that is not a Google signup and has no proof gets no row at all.
 
@@ -422,6 +443,11 @@ async def refresh_attributes(
         (proof_hd or "").strip().lower() == domain
         or (row is not None and (row.verified_hd or "") == domain and row.email_seen == email)  # proof is per ADDRESS
         or (user.signup_method == "google" and is_google_only_email(email))
+        or (
+            user.signup_method == PROVISION_SIGNUP_METHOD
+            and is_google_only_email(email)
+            and await _on_expected_roster(db, user.id, email)
+        )
     )
     if not proven and user.signup_method != "google" and (proof_hd is None):
         return row, False
@@ -574,7 +600,7 @@ async def recompute_users(
             )
         stmt = stmt.where(
             or_(
-                User.signup_method == "google",
+                User.signup_method.in_(("google", PROVISION_SIGNUP_METHOD)),  # type: ignore[attr-defined]
                 User.id.in_(select(MkaUserAttributes.user_id)),  # type: ignore[attr-defined]
             )
         )
