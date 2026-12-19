@@ -8,7 +8,9 @@ One command that promotes dev to prod: code, env, compose, org settings, backfil
     python3 custom/ops/promote.py --only env,compose
     python3 custom/ops/promote.py --apply --urgent   # deploy even if PROD_FREEZE is on
 
-Requires `gh` (authenticated), macOS `security`, and keychain item `MKA_Coolify_API_Key`.
+Requires `gh` (authenticated), macOS `security`, and keychain item `MKA_COOLIFY_LAPTOP3` (token with sensitive read; override the service name with env `MKA_COOLIFY_KEYCHAIN_SERVICE`). Default API URL is `https://coolify.mkausa.org/api/v1` (`MKA_COOLIFY_URL` overrides).
+
+After any dev->prod DB copy, re-key `webhook_endpoint` secrets to the target env's `MKA_AUTOMATION_WEBHOOK_SECRET`. Env vars only take effect after a service restart (`POST /services/{uuid}/restart`); a GitHub deploy of an unchanged commit does not recreate the container.
 Python 3 stdlib only.
 
 ## Security notes
