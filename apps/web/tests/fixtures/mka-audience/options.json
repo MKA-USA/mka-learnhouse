@@ -635,6 +635,11 @@
         "title": "Nazim Atfal"
       },
       {
+        "key": "regional_murabbi_atfal",
+        "plural": "Regional Murabbis Atfal",
+        "title": "Regional Murabbi Atfal"
+      },
+      {
         "key": "murabbi_atfal",
         "plural": "Murabbis Atfal",
         "title": "Murabbi Atfal"
@@ -645,7 +650,7 @@
         "title": "National staff"
       }
     ],
-    "rules_version": "2026.4"
+    "rules_version": "2026.5"
   },
   "path": "options?org_id=1",
   "status": 200

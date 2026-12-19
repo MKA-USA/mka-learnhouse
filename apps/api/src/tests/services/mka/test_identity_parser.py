@@ -149,7 +149,7 @@ HAND_ROWS = [
     ("tabligh.northeast@mkausa.org", M, True, "regional", "tabligh", "regional_nazim_dept", None, "Northeast"),
     ("tabligh.syracuse@mkausa.org", "partial", True, None, "tabligh", "nazim_dept", None, None),
     ("nazim.atlantis@atfalusa.org", "partial", True, None, "atfal", "nazim_atfal", None, None),
-    ("nazim.northeast@atfalusa.org", "partial", True, None, "atfal", "nazim_atfal", None, None),
+    ("nazim.northeast@atfalusa.org", "matched", True, "regional", "atfal", "regional_nazim_dept", None, "Northeast"),
     # --- unrecognized: officeholder domain, no rule -------------------------------------------------------------------
     ("john.smith@mkausa.org", "unrecognized", None, None, None, None, None, None),
     ("jsmith@mkausa.org", "unrecognized", None, None, None, None, None, None),
@@ -390,9 +390,9 @@ def test_synthetic_collision_is_ambiguous_never_guessed():
     # department prefixes now have regional roles too: also ambiguous, never guessed
     b = parse_identity("tabligh.gulf@mkausa.org", rules)
     assert b.status == "ambiguous" and b.level is None and b.region is None and b.majlis is None
-    # a prefix without a regional role is unambiguous: the Majlis wins
+    # since rules 2026.5 atfalusa.org nazim./murabbi. have a regional role too: the same slug is ambiguous there as well
     c = parse_identity("nazim.gulf@atfalusa.org", rules)
-    assert (c.status, c.level, c.majlis) == (M, "local", "Gulf")
+    assert c.status == "ambiguous" and c.level is None and c.majlis is None
 
 
 def test_default_rules_have_no_collisions():
@@ -445,7 +445,7 @@ def test_non_ascii_never_matches():
 # --- rules file integrity -------------------------------------------------------------------------
 
 def test_rules_version_and_domains():
-    assert RULES.version == "2026.4"
+    assert RULES.version == "2026.5"
     assert set(RULES.domains) == {"mkausa.org", "atfalusa.org"}
 
 
@@ -502,8 +502,57 @@ def test_rules_2026_4_differs_from_2026_3_only_by_the_naib_additions():
 
     from src.services.mka.identity_parser import load_rules
 
-    old, new = copy.deepcopy(load_rules("2026.3").raw), copy.deepcopy(RULES.raw)
+    old, new = copy.deepcopy(load_rules("2026.3").raw), copy.deepcopy(load_rules("2026.4").raw)
     assert new["role_titles"].pop("naib_mohtamim") == "Naib Mohtamim {department}"
     assert new["domains"]["mkausa.org"]["local_prefixes"]["naibqaid"].pop("regional") == "naib_qaid"
     new["version"] = old["version"]
     assert new == old
+
+
+# --- rules 2026.5: office-mailbox shapes found in the real roster ----------------------------------
+
+def test_rules_2026_5_differs_from_2026_4_only_by_the_roster_mailbox_additions():
+    old, new = copy.deepcopy(load_rules("2026.4").raw), copy.deepcopy(RULES.raw)
+    assert new["role_titles"].pop("regional_murabbi_atfal") == "Regional Murabbi Atfal"
+    mka, atfal = new["domains"]["mkausa.org"], new["domains"]["atfalusa.org"]
+    for p in ("naibqaid2", "naibqaid3"):
+        assert mka["local_prefixes"].pop(p) == mka["local_prefixes"]["naibqaid"]
+    assert mka["personal_mailboxes"].pop("additional.maal") == {"department": "maal", "role": "mohtamim"}
+    for prefix, role in (("nazim", "regional_nazim_dept"), ("murabbi", "regional_murabbi_atfal")):
+        assert atfal["local_prefixes"][prefix].pop("regional") == role
+        assert atfal["local_prefixes"][prefix].pop("counterpart_regional") is False  # keeps counterparts output unchanged
+    new["version"] = old["version"]
+    assert new == old
+
+
+@pytest.mark.parametrize("prefix", ["naibqaid", "naibqaid2", "naibqaid3"])
+def test_naibqaid_numbered_mailboxes_behave_like_naibqaid(prefix):
+    local = parse_identity(f"{prefix}.albany@mkausa.org", RULES)
+    assert (local.status, local.level, local.role, local.department, local.majlis) == ("matched", "local", "naib_qaid", None, "Albany")
+    assert local.role_title == "Naib Qaid"
+    regional = parse_identity(f"{prefix}.northeast@mkausa.org", RULES)
+    assert (regional.status, regional.level, regional.role, regional.region) == ("matched", "regional", "naib_qaid", "Northeast")
+
+
+@pytest.mark.parametrize("prefix,role,title", [
+    ("nazim", "regional_nazim_dept", "Regional Nazim Atfal"),
+    ("murabbi", "regional_murabbi_atfal", "Regional Murabbi Atfal"),
+])
+def test_atfalusa_regional_mailboxes(prefix, role, title):
+    a = parse_identity(f"{prefix}.northeast@atfalusa.org", RULES)
+    assert (a.status, a.level, a.department, a.role, a.role_title, a.region, a.majlis) == (
+        "matched", "regional", "atfal", role, title, "Northeast", None)
+
+
+def test_atfalusa_local_prefixes_unchanged():
+    for prefix, role, title in (("nazim", "nazim_atfal", "Nazim Atfal"), ("murabbi", "murabbi_atfal", "Murabbi Atfal")):
+        a = parse_identity(f"{prefix}.albany@atfalusa.org", RULES)
+        assert (a.status, a.level, a.department, a.role, a.role_title, a.majlis, a.region) == (
+            "matched", "local", "atfal", role, title, "Albany", "Northeast")
+    assert set(RULES.domains["atfalusa.org"]["local_prefixes"]) == {"nazim", "murabbi"}
+
+
+def test_additional_maal_is_the_national_maal_mohtamim():
+    a = parse_identity("additional.maal@mkausa.org", RULES)
+    assert (a.status, a.level, a.department, a.role, a.role_title, a.majlis, a.region) == (
+        "matched", "national", "maal", "mohtamim", "Mohtamim Maal", None, None)
