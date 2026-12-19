@@ -5,6 +5,7 @@ import { MagnifyingGlass, Translate } from '@phosphor-icons/react'
 import { Popover, PopoverContent, PopoverTrigger } from '@components/ui/popover'
 import { localeName, normalizeLocale } from '@services/courses/translations'
 import { languageOptions } from './courseLanguagesModel'
+import { getLanguageAllowlist } from '@/lib/mka-language-allowlist' // MKA fork
 
 function capitalize(name: string, locale: string): string {
   try {
@@ -41,6 +42,7 @@ export function LanguagePicker({
         displayLocale: display,
         nameOf: (code, d) => localeName(code, d),
         normalize: (v) => normalizeLocale(v),
+        allowed: getLanguageAllowlist(), // MKA fork: MKA_LANGUAGES
       }),
     [query, exclude, display],
   )

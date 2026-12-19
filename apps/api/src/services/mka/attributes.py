@@ -36,7 +36,9 @@ from src.services.mka.identity_parser import (
     load_rules,
     parse_identity,
 )
+from src.db.mka_compliance import MkaComplianceExpected
 from src.services.auth.mka_google_only import is_google_only_email, take_verified_hd
+from src.services.mka.office_provision import PROVISION_SIGNUP_METHOD
 from src.services.users.mka_profile import MAJLIS_TO_REGION
 
 logger = logging.getLogger(__name__)
@@ -230,6 +232,18 @@ def _domain(email: Optional[str]) -> str:
     return e.rsplit("@", 1)[1] if "@" in e else ""
 
 
+SYNTHETIC_FLAG = "provisioned_unverified"  # derived flag: proof is the Google-only config + roster, not a Google login
+
+
+def _synthetic_unproven(row: Optional[MkaUserAttributes], user: Any) -> bool:
+    """True for a row whose proof is only SYNTHETIC (an office account that never completed a Google login) while the
+    address is no longer Google-only. Fails closed at READ time: removing a domain from MKA_GOOGLE_ONLY_DOMAINS also
+    removes the officeholder scope of accounts that were never entered through Google."""
+    if row is None or SYNTHETIC_FLAG not in ((row.derived or {}).get("flags") or []):
+        return False
+    return not is_google_only_email(getattr(user, "email", None))
+
+
 def is_stale(row: MkaUserAttributes, user: User, rules: Optional[IdentityRules] = None) -> bool:
     """Fail-closed freshness check for a stored row (see ``read_effective``).
 
@@ -240,6 +254,8 @@ def is_stale(row: MkaUserAttributes, user: User, rules: Optional[IdentityRules] 
     if row.stale:
         return True
     if row.email_seen != normalize_email(user.email):
+        return True
+    if _synthetic_unproven(row, user):
         return True
     if (
         row.override is None
@@ -258,7 +274,7 @@ def is_address_proven(row: Optional[MkaUserAttributes], user: User, rules: Optio
     ownership does not depend on the identity-rules version, so a rules bump does NOT invalidate it (it only marks the
     ATTRIBUTES for refresh, see ``is_stale``). An admin override does NOT count (it changes attributes, it does not prove
     who owns the mailbox). Used by compliance matching and by attribute-based compliance scope."""
-    if row is None or not row.verified_hd or row.stale:
+    if row is None or not row.verified_hd or row.stale or _synthetic_unproven(row, user):
         return False
     return row.verified_hd == _domain(row.email_seen) and row.email_seen == normalize_email(user.email)
 
@@ -390,6 +406,45 @@ BLANK_DERIVED = {
 }
 
 
+async def _on_expected_roster(db: AsyncSession, user_id: Optional[int], email: str) -> bool:
+    """True when ``email`` is on the expected roster of an org the user belongs to (the office-provision proof, see
+    ``office_provision``). Any cycle counts: the roster is what makes the mailbox an office mailbox."""
+    if user_id is None or not email:
+        return False
+    hit = (
+        await db.execute(
+            select(MkaComplianceExpected.id)
+            .join(UserOrganization, UserOrganization.org_id == MkaComplianceExpected.org_id)
+            .where(UserOrganization.user_id == user_id, MkaComplianceExpected.email == email)
+            .limit(1)
+        )
+    ).first()
+    return hit is not None
+
+
+async def revoke_synthetic_without_roster(db: AsyncSession, org_id: int) -> int:
+    """Roster rows were removed: end the SYNTHETIC proof (mark stale) of every never-entered provisioned account of ``org_id``
+    whose address is no longer on any roster of its orgs. Only rows carrying ``SYNTHETIC_FLAG``: login-verified rows do not depend
+    on the roster. Does NOT commit (the caller's transaction also holds the delete). A re-import re-proves them on the next refresh."""
+    rows = (
+        await db.execute(
+            select(MkaUserAttributes, User)
+            .join(User, User.id == MkaUserAttributes.user_id)
+            .join(UserOrganization, UserOrganization.user_id == User.id)
+            .where(UserOrganization.org_id == org_id, User.signup_method == PROVISION_SIGNUP_METHOD)
+        )
+    ).all()
+    n = 0
+    for row, user in rows:
+        if SYNTHETIC_FLAG not in ((row.derived or {}).get("flags") or []) or row.stale:
+            continue
+        if not await _on_expected_roster(db, user.id, normalize_email(user.email)):
+            row.stale = True
+            db.add(row)
+            n += 1
+    return n
+
+
 async def refresh_attributes(
     db: AsyncSession,
     user: User,
@@ -406,7 +461,10 @@ async def refresh_attributes(
       * ``proof_hd`` == the email domain (the verified ``hd`` claim of THIS Google login),
       * the row already records that proof (``verified_hd`` from an earlier login),
       * the account signed up with Google AND its domain is in MKA_GOOGLE_ONLY_DOMAINS
-        (upstream then enforced ``hd`` at every Google login).
+        (upstream then enforced ``hd`` at every Google login),
+      * the account was pre-provisioned for an OFFICE mailbox (``PROVISION_SIGNUP_METHOD``) AND its domain is
+        Google-only AND the address is on the expected roster of one of its orgs (same guarantee: only the Workspace
+        owner of the mailbox can ever sign in to it). No other signup_method gains proof.
     Without proof the derived value is BLANK (unrecognized), never a parse of the address.
     An account that is not a Google signup and has no proof gets no row at all.
 
@@ -418,15 +476,26 @@ async def refresh_attributes(
     email = normalize_email(user.email)
     domain = _domain(email)
     row = await get_row(db, user.id)
-    proven = bool(domain) and (
-        (proof_hd or "").strip().lower() == domain
-        or (row is not None and (row.verified_hd or "") == domain and row.email_seen == email)  # proof is per ADDRESS
-        or (user.signup_method == "google" and is_google_only_email(email))
+    row_proof = (  # stored proof is per ADDRESS; a SYNTHETIC row (never Google-entered) is not evidence, it is re-derived below
+        row is not None and (row.verified_hd or "") == domain and row.email_seen == email
+        and SYNTHETIC_FLAG not in ((row.derived or {}).get("flags") or [])
     )
+    hard = bool(domain) and ((proof_hd or "").strip().lower() == domain or row_proof)
+    proven = hard or (bool(domain) and (
+        (user.signup_method == "google" and is_google_only_email(email))
+        or (
+            user.signup_method == PROVISION_SIGNUP_METHOD
+            and is_google_only_email(email)
+            and await _on_expected_roster(db, user.id, email)
+        )
+    ))
+    synthetic = proven and not hard and user.signup_method == PROVISION_SIGNUP_METHOD
     if not proven and user.signup_method != "google" and (proof_hd is None):
         return row, False
     parsed = parse_identity(email, rules).to_dict()
     derived = parsed if (proven or parsed["status"] == "not_applicable") else dict(BLANK_DERIVED)
+    if synthetic:
+        derived = {**derived, "flags": list(derived.get("flags") or []) + [SYNTHETIC_FLAG]}
     verified_hd = domain if proven else None
     roster_row = await roster_for_user(db, user.id, email)
 
@@ -574,7 +643,7 @@ async def recompute_users(
             )
         stmt = stmt.where(
             or_(
-                User.signup_method == "google",
+                User.signup_method.in_(("google", PROVISION_SIGNUP_METHOD)),  # type: ignore[attr-defined]
                 User.id.in_(select(MkaUserAttributes.user_id)),  # type: ignore[attr-defined]
             )
         )

@@ -86,6 +86,8 @@ export function languageOptions(opts: {
   nameOf: (_code: string, _display: string) => string
   normalize: (_raw: string) => string | null
   limit?: number
+  /** MKA fork: language allowlist (MKA_LANGUAGES, English included); null/undefined = every language. */
+  allowed?: readonly string[] | null
 }): LanguageOption[] {
   const exclude = new Set(opts.exclude.map((c) => c.toLowerCase()))
   const q = opts.query.trim().toLowerCase()
@@ -100,17 +102,21 @@ export function languageOptions(opts: {
 
   const out: LanguageOption[] = []
   const seen = new Set<string>()
+  const allowed = opts.allowed ? new Set(opts.allowed.map((c) => c.toLowerCase())) : null // MKA fork
+  const isAllowed = (code: string) => !allowed || allowed.has(code.toLowerCase()) || allowed.has(code.toLowerCase().split('-')[0]) // MKA fork
   const push = (o: LanguageOption) => {
     const key = o.code.toLowerCase()
-    if (seen.has(key) || exclude.has(key) || !matches(o)) return
+    if (seen.has(key) || exclude.has(key) || !matches(o) || !isAllowed(o.code)) return
     seen.add(key)
     out.push(o)
   }
   UI_LOCALES.forEach((c) => push(make(c, true)))
+  // MKA fork: allowlisted languages the UI doesn't ship (e.g. ur) are offered up front too
+  if (allowed) OTHER_LOCALES.filter((c) => allowed.has(c.toLowerCase())).forEach((c) => push(make(c, false)))
   if (q) OTHER_LOCALES.forEach((c) => push(make(c, false)))
   if (q) {
     const typed = opts.normalize(opts.query)
-    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase())) {
+    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase()) && isAllowed(typed)) {
       seen.add(typed.toLowerCase())
       out.push({ ...make(typed, false) })
     }

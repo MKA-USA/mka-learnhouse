@@ -2187,3 +2187,98 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 @@ in `sections`, after the Compliance entry
 +    mkaScope !== 'none' && { href: '/dash/goals', Icon: Target, label: 'Department goals' }, // MKA fork
 ```
+
+## Language allowlist (`MKA_LANGUAGES`)
+
+- **Date**: 2026-12-18
+- **Files**: `apps/web/lib/languages.ts`, `apps/web/lib/i18n.ts`, `apps/web/server-wrapper.js`, `apps/web/components/Objects/Activities/Video/CaptionsSettings.tsx`, `apps/web/components/Dashboard/Pages/Course/EditCourseLanguages/{LanguagePicker.tsx,courseLanguagesModel.ts}` (upstream-owned)
+- **Reason**: the language lists are hard-coded constants with no extension point. All logic lives in the new `apps/web/lib/mka-language-allowlist.ts` (+ `tests/mka-language-allowlist.test.mjs`); upstream files get one-line hooks. `MKA_LANGUAGES` (comma-separated, unset = all, `en` always kept, unknown ignored) reaches the browser at container start via `EXTRA_CLIENT_VARS` in `server-wrapper.js` (runtime-config.js), so no image rebuild. Video captions keep the full list (`ALL_LANGUAGES`). A saved/org-default language outside the allowlist falls back to English (`supportedLngs` at i18n init + guard in `changeLanguage`).
+- **Re-apply after pulling upstream**: `grep -rn "MKA fork" apps/web/lib/languages.ts apps/web/lib/i18n.ts apps/web/server-wrapper.js apps/web/components/Objects/Activities/Video/CaptionsSettings.tsx apps/web/components/Dashboard/Pages/Course/EditCourseLanguages/`; then `cd apps/web && bun test tests/mka-language-allowlist.test.mjs tests/course-languages-model.test.mjs`.
+
+```diff
+# lib/languages.ts
+ import type { Direction } from './direction'
++import { filterAllowedLanguages } from './mka-language-allowlist' // MKA fork
+-export const AVAILABLE_LANGUAGES: Language[] = [
++export const ALL_LANGUAGES: Language[] = [
+   ...
+ ]
++export const AVAILABLE_LANGUAGES: Language[] = filterAllowedLanguages(ALL_LANGUAGES) // MKA fork
+ export const getLanguageByCode = ...
+-  return AVAILABLE_LANGUAGES.find(lang => lang.code === code)
++  return ALL_LANGUAGES.find(lang => lang.code === code)
+
+# lib/i18n.ts
+ import { loadDateLocale } from './format';
++import { allowedLanguageOrEnglish, i18nAllowlistOptions } from './mka-language-allowlist'; // MKA fork
+     fallbackLng: 'en',
++    ...i18nAllowlistOptions(), // MKA fork: MKA_LANGUAGES allowlist
+ export async function changeLanguage(lng: string) {
++  lng = allowedLanguageOrEnglish(lng); // MKA fork: outside the MKA_LANGUAGES allowlist -> English
+
+# server-wrapper.js
+-const EXTRA_CLIENT_VARS = ['LEARNHOUSE_PLATFORM_URL'];
++const EXTRA_CLIENT_VARS = ['LEARNHOUSE_PLATFORM_URL', 'MKA_LANGUAGES']; // MKA fork: language allowlist
+
+# components/Objects/Activities/Video/CaptionsSettings.tsx
+-import { AVAILABLE_LANGUAGES } from '@/lib/languages'
++import { ALL_LANGUAGES as AVAILABLE_LANGUAGES } from '@/lib/languages' // MKA fork: captions keep every language
+
+# components/Dashboard/Pages/Course/EditCourseLanguages/LanguagePicker.tsx
+ import { languageOptions } from './courseLanguagesModel'
++import { getLanguageAllowlist } from '@/lib/mka-language-allowlist' // MKA fork
+         normalize: (v) => normalizeLocale(v),
++        allowed: getLanguageAllowlist(), // MKA fork: MKA_LANGUAGES
+
+# components/Dashboard/Pages/Course/EditCourseLanguages/courseLanguagesModel.ts
+   limit?: number
++  /** MKA fork: language allowlist (MKA_LANGUAGES, English included); null/undefined = every language. */
++  allowed?: readonly string[] | null
+ }): LanguageOption[] {
++  const allowed = opts.allowed ? new Set(opts.allowed.map((c) => c.toLowerCase())) : null // MKA fork
++  const isAllowed = (code: string) => !allowed || allowed.has(code.toLowerCase()) || allowed.has(code.toLowerCase().split('-')[0]) // MKA fork
+-    if (seen.has(key) || exclude.has(key) || !matches(o)) return
++    if (seen.has(key) || exclude.has(key) || !matches(o) || !isAllowed(o.code)) return
+   UI_LOCALES.forEach((c) => push(make(c, true)))
++  // MKA fork: allowlisted languages the UI doesn't ship (e.g. ur) are offered up front too
++  if (allowed) OTHER_LOCALES.filter((c) => allowed.has(c.toLowerCase())).forEach((c) => push(make(c, false)))
+-    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase())) {
++    if (typed && !seen.has(typed.toLowerCase()) && !exclude.has(typed.toLowerCase()) && isAllowed(typed)) {
+```
+
+## Urdu UI locale (`ur`)
+- **Files**: `apps/web/lib/i18n.ts`, `apps/web/lib/languages.ts`, `apps/web/lib/format.ts`, `apps/web/locales/*.json` (21 upstream locales + `en.json`), `apps/web/tests/{rtl-guard,course-authors-line,editor-media-blocks,editor-layout-blocks,peer-review-admin-rubric,peer-review-learner}.test.mjs` (upstream-owned); new: `apps/web/locales/ur.json` (machine-translated, same keys as en.json).
+- **Reason**: no extension point for adding a UI locale. One line each in the loader map, `ALL_LANGUAGES` and the dayjs locale map; `common.urdu` ("Urdu") added after `common.persian` in every locale because upstream tests require every locale to carry every `en.json` key. Upstream tests that hard-code the locale count (22) or the RTL set (`ar`,`fa`) are bumped (23, `ar`,`fa`,`ur`).
+- **Re-apply after pulling upstream**: `grep -rn "MKA fork" apps/web/lib/{i18n,languages,format}.ts`; `grep -L '"urdu"' apps/web/locales/*.json` (new upstream locales/keys need `ur.json` keys: diff against `en.json`); bump the locale-count tests if they fail.
+
+```diff
+# lib/i18n.ts
+   sk: () => import('../locales/sk.json'),
++  ur: () => import('../locales/ur.json'), // MKA fork: Urdu UI
+# lib/languages.ts
+   { code: 'fa', ... dir: 'rtl' },
++  { code: 'ur', translationKey: 'common.urdu', nativeName: 'اردو', dir: 'rtl' }, // MKA fork: Urdu UI
+# lib/format.ts
+   uk: () => import('dayjs/locale/uk'),
++  ur: () => import('dayjs/locale/ur'), // MKA fork
+# locales/<each>.json
+     "persian": "...",
++    "urdu": "...",
+# tests: locales.length 22 -> 23 (+ "// MKA fork: +ur"); rtl-guard: toEqual(['ar', 'fa']) -> ['ar', 'fa', 'ur']
+```
+
+## Language allowlist: saved-language reset
+- **Files**: none upstream beyond the existing `lib/i18n.ts` hook. `i18nAllowlistOptions()` (already spread into `i18n.init`) now also calls `resetDisallowedSavedLanguage()` in `lib/mka-language-allowlist.ts`, which rewrites a disallowed saved `i18nextLng` (localStorage) / `i18next` (cookie) to `en` before detection, so saved `fr` + browser `ar` starts in English instead of falling through to Arabic.
+
+## API-token session mint: Google-only block
+- **Files**: `apps/api/src/services/admin/admin.py` (upstream-owned): `issue_user_token` and `issue_embed_session`.
+- **Reason**: both mint a session with `create_access_token(purpose="session")` directly and never pass `issue_session_or_challenge` (where `block_non_google_auth` lives), so an org API token with `users.update` could enter a Google-only office account (incl. pre-provisioned ones). Owner policy: MKA users log in with Google; only addresses on `MKA_GOOGLE_ONLY_DOMAINS` are refused, everyone else is unchanged. No extension point exists in these upstream functions.
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/api/src/services/admin/admin.py`; the call must sit after `_check_token_can_impersonate(...)` in both functions.
+
+```diff
+ from src.services.users.mka_profile import delete_profile, profile_status  # MKA fork
++from src.services.auth.mka_google_only import block_non_google_auth  # MKA fork
+@@ issue_user_token / issue_embed_session (after _check_token_can_impersonate)
+     await _check_token_can_impersonate(user, token_user, db_session)
++    block_non_google_auth(user.email)  # MKA fork: a token-minted session is a non-Google path
+```

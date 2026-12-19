@@ -1,7 +1,7 @@
 'use client'
 import React from 'react'
 import { ClosedCaptioning, Plus, X } from '@phosphor-icons/react'
-import { AVAILABLE_LANGUAGES } from '@/lib/languages'
+import { ALL_LANGUAGES as AVAILABLE_LANGUAGES } from '@/lib/languages' // MKA fork: captions keep every language
 import { AIChip } from '@components/Objects/AI/AIBrand'
 import toast from 'react-hot-toast'
 import { useTranslation } from 'react-i18next'

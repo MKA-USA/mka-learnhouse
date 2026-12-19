@@ -963,6 +963,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mka/compliance/cycles/{cycle_id}/office-accounts/provision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Provision Office Accounts
+         * @description Pre-create Ilm accounts for the Google-only office mailboxes on this cycle's expected roster (see
+         *     ``services/mka/office_provision``). Dry run by default. Org ADMIN session only: API tokens and maintainers are refused.
+         */
+        post: operations["api_provision_office_accounts_api_v1_mka_compliance_cycles__cycle_id__office_accounts_provision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mka/compliance/scope": {
         parameters: {
             query?: never;
@@ -25254,6 +25275,21 @@ export interface components {
              */
             points?: number;
         };
+        /** OfficeProvisionIn */
+        OfficeProvisionIn: {
+            /**
+             * Dry Run
+             * @default true
+             */
+            dry_run?: boolean;
+            /** Limit */
+            limit?: number | null;
+            /**
+             * Cursor
+             * @description previous response's next_cursor (repairs continue after this user id)
+             */
+            cursor?: number | null;
+        };
         /** OrgCloudConfig */
         OrgCloudConfig: {
             /**
@@ -32683,6 +32719,46 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_provision_office_accounts_api_v1_mka_compliance_cycles__cycle_id__office_accounts_provision_post: {
+        parameters: {
+            query?: {
+                org_id?: number | null;
+                org_slug?: string | null;
+            };
+            header?: never;
+            path: {
+                cycle_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfficeProvisionIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
