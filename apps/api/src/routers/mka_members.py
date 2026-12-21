@@ -10,12 +10,14 @@
 * ``POST /claim/redeem``: any signed-in account (API tokens get 403). ALWAYS answers ``{"status": "submitted"}`` whatever the outcome.
 * ``GET ""`` (``org_slug``, ``state``), ``POST /claims/{id}/approve|reject``: the Qaid queue. Scope is
   ``scope_manages_member`` (admins, superadmins, majlis/region Qaideen); everybody else gets 403. Row identity follows
-  the report tiers (``member_identity``). Approve/reject lock the member row first (a deadlock answers 409); approve
+  the report tiers (``member_identity``); unclaimed / pending rows of a MAJLIS Qaid also carry the roster ``email``
+  (nobody else). API tokens get 403. Approve/reject lock the member row first (a deadlock answers 409); approve
   needs the claimant in the member's org. A ``provisional_link`` claim (a self-claim linked the member provisionally):
   approve confirms the link, reject unlinks. A ``contested_provisional`` approval swaps the provisional holder out.
 * ``POST /{member_id}/link`` and ``/unlink``: org ADMIN (role 1) or superadmin only, never maintainers or Qaideen.
 * ``GET /report`` (``org_slug``, ``course_uuid``): member-wide course report. Scope is ``resolve_scope`` exactly as for the
-  compliance reports (membership, MFA, token rights). Every viewer gets rollups, a per-lesson breakdown and ``rows``;
+  compliance reports (membership, MFA, token rights). Every human viewer gets rollups, a per-lesson breakdown and ``rows``; an org API
+  token with read rights (own org) gets the rollups and lessons only: no ``rows`` and no audit row (no identity served);
   identity per row shrinks as the scope widens (majlis: full + email; region: first name + last initial + AMC ID;
   all / department: first name + AMC ID). Department Mohtamims only get their department's courses. Maintainers are
   NOT excluded here (reports are not member management).
@@ -59,6 +61,7 @@ from src.services.mka.member_office import (
     is_office_account,
 )
 from src.services.mka.compliance_scope import resolve_scope, uuid_candidates
+from src.services.mka.member_identity import rollups_only
 from src.services.mka.goals_programs import ensure_default_programs
 from src.services.security.mka_signup_guard import mka_client_ip
 from src.services.mka.token_rights import TOKEN_WRITE_FULL
@@ -617,9 +620,10 @@ async def api_member_report(
     await db_session.refresh(course)  # a skipped auto-confirm rolled the session back, which expires the loaded course
     result = await reports.member_report(db_session, scope, course)
     course_uuid_served = str(result["course"]["course_uuid"])
-    await view_audit.record_view(
-        db_session, scope, action="view_report", row_count=len(result.get("rows", [])), filters=f"course={course_uuid_served}"
-    )
+    if not rollups_only(scope):  # a token rollup serves no identity data, so there is nothing to audit
+        await view_audit.record_view(
+            db_session, scope, action="view_report", row_count=len(result.get("rows", [])), filters=f"course={course_uuid_served}"
+        )
     return result
 
 

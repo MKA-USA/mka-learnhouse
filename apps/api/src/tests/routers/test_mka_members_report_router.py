@@ -3,15 +3,20 @@
 from datetime import datetime
 from unittest.mock import patch
 
+import json
+
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from src.db.mka_member import MkaMemberAudit, MkaMemberCourse
+from src.db.api_tokens import APIToken
+from src.db.mka_member import MkaMemberAudit, MkaMemberCourse, MkaMemberViewAudit
 from src.db.organization_config import OrganizationConfig
 from src.db.roles import Role, RoleTypeEnum
 from src.services.mka.compliance_scope import Scope, resolve_scope as real_resolve_scope
 from src.tests.routers.mka_compliance_world import add_course
-from src.tests.routers.test_mka_members_import_router import session_client
+from src.services.api_tokens.api_tokens import generate_api_token
+from src.tests.routers.test_mka_members_import_router import RESOURCES, _app, session_client, token_client
 from src.tests.services.mka.test_member_reports import add_members, member_values
 
 ROUTER_SCOPE_PATCH = "src.routers.mka_members.resolve_scope"
@@ -146,3 +151,43 @@ async def test_report_auto_confirms_stale_provisional_links_and_counts_unconfirm
     body = (await call(db, admin_user.id, "get", report(org))).json()
     assert body["rollup"]["overall"]["claimed"] == 2 and body["rollup"]["overall"]["unconfirmed"] == 1  # the old one is hard now
     assert [a.action for a in (await db.execute(select(MkaMemberAudit).where(MkaMemberAudit.action == "auto_confirmed"))).scalars().all()] == ["auto_confirmed"]
+
+
+async def _token(db, org, uuid, rights):
+    full, prefix, hashed = generate_api_token()
+    db.add(APIToken(name=uuid, token_uuid=uuid, token_prefix=prefix, token_hash=hashed, org_id=org.id, created_by_user_id=1,
+                    rights=rights, creation_date=str(datetime.now()), update_date=str(datetime.now())))
+    await db.commit()
+    return AsyncClient(transport=ASGITransport(app=_app(db)), base_url="http://t", headers={"Authorization": f"Bearer {full}"})
+
+
+async def test_token_gets_rollups_only_and_no_view_audit_row(db, org):
+    c = await token_client(db, org, update=False)  # a Read-only token
+    r = await c.get(f"{BASE}{report(org)}")
+    assert r.status_code == 200
+    body = r.json()
+    assert "rows" not in body and body["rollup"]["overall"]["total"] == 2 and len(body["lessons"]) == 2
+    assert {m["majlis"] for m in body["rollup"]["by_majlis"]} == {"Dallas", "Boston"}
+    dumped = json.dumps(body)
+    for needle in ("F1", "F2", "AMC000", "example.invalid", "first_name", "last_name", "last_initial", "amc_id", "email", "user_id", "sf_contact_id"):
+        assert needle not in dumped
+    assert (await c.get(f"{BASE}/report/courses?org_slug={org.slug}")).status_code == 200
+    assert (await db.execute(select(MkaMemberViewAudit))).scalars().all() == []  # nothing identifying was served: no audit row
+
+
+async def test_token_report_refusals_and_queue_stays_closed(db, org, other_org):
+    c = await token_client(db, org, update=True)
+    assert (await c.get(f"{BASE}?org_slug={org.slug}&state=unclaimed")).status_code == 403
+    assert (await c.put(f"{BASE}/courses?org_slug={org.slug}", json=[])).status_code == 403
+    assert (await c.post(f"{BASE}/1/link?org_slug={org.slug}", json={"user_id": 1})).status_code in (403, 404, 422)
+    assert (await c.get(f"{BASE}{report(org, 'course_two')}")).status_code == 404  # not member-wide: same as for humans
+    # another org's token cannot read this org's report
+    db.add(OrganizationConfig(org_id=other_org.id, config={"config_version": "2.0"},
+                              creation_date=str(datetime.now()), update_date=str(datetime.now())))
+    await db.commit()
+    theirs = await _token(db, other_org, "apitoken_other", {r: {"action_read": True} for r in RESOURCES})
+    assert (await theirs.get(f"{BASE}{report(org)}")).status_code in (401, 403, 404)  # refused by the token auth layer
+    # a token without read rights
+    weak = await _token(db, org, "apitoken_weak", {"courses": {"action_update": True}})
+    assert (await weak.get(f"{BASE}{report(org)}")).status_code == 403
+    assert (await weak.get(f"{BASE}/report/courses?org_slug={org.slug}")).status_code == 403
