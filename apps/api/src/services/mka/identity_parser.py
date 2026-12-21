@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+HALQA_SEGMENT_RE = re.compile(r"^[a-z0-9-]+$")  # halqa segment: lower-cased already; anything else is not a mailbox we issue
 
 RULES_DIR = Path(__file__).resolve().parent / "identity_rules"
 DEFAULT_RULES_VERSION = "2026.6"
@@ -243,7 +246,7 @@ def _parse(email: Any, rules: IdentityRules) -> MkaAttributes:
     if entry.get("halqa"):
         # A halqa lives inside one Majlis: the slug must resolve to a Majlis; the halqa segment is ignored.
         majlis = rules.resolve_majlis(domain, slug)
-        if not majlis or slug in rules.unconfirmed_slugs:
+        if not HALQA_SEGMENT_RE.fullmatch(parts[2]) or not majlis or slug in rules.unconfirmed_slugs:
             return _unrecognized()
         return _make(rules, entry, status="matched", level="local", role=entry.get("role"),
                      majlis=majlis, region=rules.majlis_to_region[majlis])

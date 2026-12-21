@@ -602,6 +602,11 @@ def test_zaeem_halqa_segment_is_ignored_and_case_and_plus_tag_are_normalised():
     "zaeem.chicago.noor@atfalusa.org",       # zaeem is an mkausa.org office only
     "qaid.chicago.noor@mkausa.org",          # three segments are only for halqa prefixes
     "tabligh.chicago.noor@mkausa.org",
+    "zaeem.chicago.no%or@mkausa.org",        # halqa segment must be [a-z0-9-]
+    'zaeem.chicago.no"or@mkausa.org',
+    "zaeem.chicago.no_or@mkausa.org",
+    "zaeem.chicago.n\u00f6or@mkausa.org",
+    "zaeem.chicago.no'or@mkausa.org",
 ])
 def test_non_zaeem_shapes_are_not_officeholders(email):
     a = parse_identity(email, RULES)
@@ -627,3 +632,8 @@ def test_rules_2026_6_differs_from_2026_5_only_by_the_zaeem_addition():
         r["version"] = ""
         r["domains"]["mkausa.org"].pop("_comment_prefixes")
     assert new == old
+
+
+def test_zaeem_halqa_segment_allows_digits_and_hyphen():
+    for halqa in ("noor", "halqa-2", "9"):
+        assert parse_identity(f"zaeem.chicago.{halqa}@mkausa.org", RULES).role == "zaeem"
