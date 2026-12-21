@@ -191,3 +191,17 @@ async def test_token_report_refusals_and_queue_stays_closed(db, org, other_org):
     weak = await _token(db, org, "apitoken_weak", {"courses": {"action_update": True}})
     assert (await weak.get(f"{BASE}{report(org)}")).status_code == 403
     assert (await weak.get(f"{BASE}/report/courses?org_slug={org.slug}")).status_code == 403
+
+
+async def test_token_report_does_not_auto_confirm_stale_links_but_admin_does(db, org, admin_user):
+    from unittest.mock import AsyncMock
+
+    import src.routers.mka_members as R
+
+    c = await token_client(db, org, update=False)
+    spy = AsyncMock(return_value=0)
+    with patch.object(R.queue, "confirm_stale_provisional_safely", spy):
+        assert (await c.get(f"{BASE}{report(org)}")).status_code == 200
+        spy.assert_not_called()  # a token read never writes
+        assert (await call(db, admin_user.id, "get", report(org))).status_code == 200
+        spy.assert_awaited_once()

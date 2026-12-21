@@ -616,7 +616,8 @@ async def api_member_report(
     response.headers["Cache-Control"] = "private, no-store"
     scope = await resolve_scope(request, current_user, None, org_slug, db_session)
     _link, course = await reports.resolve_report_course(db_session, scope, course_uuid)  # 403 / 404
-    await queue.confirm_stale_provisional_safely(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting (a lock conflict skips it)
+    if not rollups_only(scope):  # a token read must not write: only human viewers trigger the auto-confirm
+        await queue.confirm_stale_provisional_safely(db_session, scope.org_id)  # a link past its 30 days is confirmed before counting (a lock conflict skips it)
     await db_session.refresh(course)  # a skipped auto-confirm rolled the session back, which expires the loaded course
     result = await reports.member_report(db_session, scope, course)
     course_uuid_served = str(result["course"]["course_uuid"])
