@@ -445,7 +445,7 @@ def test_non_ascii_never_matches():
 # --- rules file integrity -------------------------------------------------------------------------
 
 def test_rules_version_and_domains():
-    assert RULES.version == "2026.5"
+    assert RULES.version == "2026.6"
     assert set(RULES.domains) == {"mkausa.org", "atfalusa.org"}
 
 
@@ -512,7 +512,7 @@ def test_rules_2026_4_differs_from_2026_3_only_by_the_naib_additions():
 # --- rules 2026.5: office-mailbox shapes found in the real roster ----------------------------------
 
 def test_rules_2026_5_differs_from_2026_4_only_by_the_roster_mailbox_additions():
-    old, new = copy.deepcopy(load_rules("2026.4").raw), copy.deepcopy(RULES.raw)
+    old, new = copy.deepcopy(load_rules("2026.4").raw), copy.deepcopy(load_rules("2026.5").raw)
     assert new["role_titles"].pop("regional_murabbi_atfal") == "Regional Murabbi Atfal"
     mka, atfal = new["domains"]["mkausa.org"], new["domains"]["atfalusa.org"]
     for p in ("naibqaid2", "naibqaid3"):
@@ -556,3 +556,84 @@ def test_additional_maal_is_the_national_maal_mohtamim():
     a = parse_identity("additional.maal@mkausa.org", RULES)
     assert (a.status, a.level, a.department, a.role, a.role_title, a.majlis, a.region) == (
         "matched", "national", "maal", "mohtamim", "Mohtamim Maal", None, None)
+
+
+# --- rules 2026.6: Zaeem (halqa leader) office mailboxes: zaeem.{majlis}.{halqa}@mkausa.org -----------------------
+
+# Every real shape found in the 2026-27 Reporting Center "Halqa Jaat" sheet (role mailboxes only): majlis slug -> Majlis.
+ZAEEM_SHAPES = [
+    ("zaeem.chicago.vanburen@mkausa.org", "Chicago", "Midwest"),
+    ("zaeem.chicago.baituljaamay@mkausa.org", "Chicago", "Midwest"),
+    ("zaeem.harrisburg.mechanicsburg@mkausa.org", "Harrisburg", "East"),
+    ("zaeem.losangeles.east@mkausa.org", "Los Angeles", "Southwest"),
+    ("zaeem.losangeles.sandiego@mkausa.org", "Los Angeles", "Southwest"),
+    ("zaeem.muqami.annearundelcounty@mkausa.org", "Muqami", "Muqami"),
+    ("zaeem.muqami.pgcounty@mkausa.org", "Muqami", "Muqami"),
+    ("zaeem.northjersey.middletown@mkausa.org", "North Jersey", "East"),
+    ("zaeem.northvirginia.pwc@mkausa.org", "North Virginia", "Virginia"),
+    ("zaeem.rochester.buffalo@mkausa.org", "Rochester", "Northeast"),
+    ("zaeem.southvirginia.woodbridgenorth@mkausa.org", "South Virginia", "Virginia"),
+]
+
+
+@pytest.mark.parametrize("email,majlis,region", ZAEEM_SHAPES)
+def test_zaeem_mailbox_is_a_local_officeholder_of_its_majlis(email, majlis, region):
+    a = parse_identity(email, RULES)
+    assert (a.status, a.is_officeholder, a.level, a.department, a.role, a.role_title, a.majlis, a.region) == (
+        "matched", True, "local", None, "zaeem", "Zaeem", majlis, region)
+
+
+def test_zaeem_halqa_segment_is_ignored_and_case_and_plus_tag_are_normalised():
+    a = parse_identity("zaeem.chicago.noor@mkausa.org", RULES)
+    assert parse_identity("ZAEEM.Chicago.Sadiq+x@MKAUSA.org", RULES) == a
+
+
+@pytest.mark.parametrize("email", [
+    "zaeem.chicago@mkausa.org",              # halqa prefix needs the halqa segment
+    "zaeem@mkausa.org",                      # no national zaeem mailbox
+    "zaeem.northeast.foo@mkausa.org",        # a Region is not a Majlis
+    "zaeem.atlantis.foo@mkausa.org",         # unknown Majlis: fail closed, never partial
+    "zaeem.chicago.foo.bar@mkausa.org",      # too many segments
+    "zaeem.chicago.@mkausa.org",             # empty halqa
+    "zaeem..foo@mkausa.org",                 # empty majlis
+    "zaeemkhan@mkausa.org",                  # lookalike, no dot
+    "zaeem.chicago.noor@gmail.com",          # personal domain
+    "zaeem.losangeles.orangecounty",         # the sheet row that lacks a domain
+    "zaeem.chicago.noor@atfalusa.org",       # zaeem is an mkausa.org office only
+    "qaid.chicago.noor@mkausa.org",          # three segments are only for halqa prefixes
+    "tabligh.chicago.noor@mkausa.org",
+    "zaeem.chicago.no%or@mkausa.org",        # halqa segment must be [a-z0-9-]
+    'zaeem.chicago.no"or@mkausa.org',
+    "zaeem.chicago.no_or@mkausa.org",
+    "zaeem.chicago.n\u00f6or@mkausa.org",
+    "zaeem.chicago.no'or@mkausa.org",
+])
+def test_non_zaeem_shapes_are_not_officeholders(email):
+    a = parse_identity(email, RULES)
+    assert a.is_officeholder is not True, (email, a)
+
+
+def test_zaeem_domain_outside_mkausa_is_not_applicable_or_unrecognized():
+    assert parse_identity("zaeem.chicago.noor@gmail.com", RULES).status == "not_applicable"
+    assert parse_identity("zaeem.chicago.noor@atfalusa.org", RULES).status == "unrecognized"
+
+
+def test_existing_two_segment_shapes_unchanged_by_halqa_support():
+    assert parse_identity("qaid.albany@mkausa.org", RULES).level == "local"
+    assert parse_identity("qaid.northeast@mkausa.org", RULES).level == "regional"
+    assert parse_identity("tabligh.chicago@mkausa.org", RULES).department == "tabligh"
+
+
+def test_rules_2026_6_differs_from_2026_5_only_by_the_zaeem_addition():
+    old, new = copy.deepcopy(load_rules("2026.5").raw), copy.deepcopy(RULES.raw)
+    assert new["role_titles"].pop("zaeem") == "Zaeem"
+    assert new["domains"]["mkausa.org"]["local_prefixes"].pop("zaeem") == {"department": None, "role": "zaeem", "halqa": True}
+    for r in (old, new):
+        r["version"] = ""
+        r["domains"]["mkausa.org"].pop("_comment_prefixes")
+    assert new == old
+
+
+def test_zaeem_halqa_segment_allows_digits_and_hyphen():
+    for halqa in ("noor", "halqa-2", "9"):
+        assert parse_identity(f"zaeem.chicago.{halqa}@mkausa.org", RULES).role == "zaeem"

@@ -640,6 +640,11 @@
         "title": "Regional Murabbi Atfal"
       },
       {
+        "key": "zaeem",
+        "plural": "Zaeems",
+        "title": "Zaeem"
+      },
+      {
         "key": "murabbi_atfal",
         "plural": "Murabbis Atfal",
         "title": "Murabbi Atfal"
@@ -650,7 +655,7 @@
         "title": "National staff"
       }
     ],
-    "rules_version": "2026.5"
+    "rules_version": "2026.6"
   },
   "path": "options?org_id=1",
   "status": 200
