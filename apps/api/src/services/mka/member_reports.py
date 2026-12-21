@@ -14,9 +14,12 @@ and sets how much identity each ``rows`` entry carries. The server enforces the 
 * ``filtered`` region (regional Qaid)    ``first_name``, ``last_initial``, ``amc_id``;
 * ``all`` (national / admin) and ``filtered`` department (department head: all members, only for courses whose
   member-wide setting names that department, 403 otherwise)   ``first_name``, ``amc_id``;
+* ``all`` with source ``token`` (an org API token with read rights, its own org only)  rollups and lessons ONLY: no
+  ``rows`` key at all, so no name, AMC ID, email, user id or Salesforce id (``member_identity.rollups_only``);
 * ``own`` / ``none``                     403.
 
-The tiers live in ``member_identity`` (the Qaid queue uses them too). A provisional link (a self-claim a Qaid has not
+The tiers live in ``member_identity`` (the Qaid queue uses them too; it adds the roster email for the majlis tier on
+unclaimed / pending rows only). A provisional link (a self-claim a Qaid has not
 confirmed yet) counts as linked everywhere (the endpoint auto-confirms stale ones first); rollups add ``unconfirmed`` (those links) and ``claimed`` (incl. them), and
 only majlis-tier rows carry ``confirmed``.
 
@@ -40,16 +43,20 @@ from src.db.courses.courses import Course
 from src.db.mka_member import MkaMember, MkaMemberCourse
 from src.services.mka import trail_counts
 from src.services.mka.compliance_scope import Scope, require_national_roster, uuid_candidates
-from src.services.mka.member_identity import is_majlis_tier, tier_identity
+from src.services.mka.member_identity import is_majlis_tier, rollups_only, tier_identity
 
 STATES = ("not_claimed", "not_started", "in_progress", "completed")
 MEMBER_COLUMNS = {"region": MkaMember.region, "majlis": MkaMember.majlis}
 
 
 def require_report_viewer(scope: Scope) -> None:
-    """Whole-org (``all``, national tier only) and filtered viewers may read member reports; everybody else gets 403."""
+    """Whole-org (``all``, national tier only) and filtered viewers may read member reports; everybody else gets 403.
+    An org API token is the one explicit exception: ``resolve_scope`` has already checked its read rights and its org, and
+    :func:`member_report` serves it rollups only (``member_identity.rollups_only``)."""
     if scope.kind not in ("all", "filtered"):
         raise HTTPException(status_code=403, detail="Member report access required")
+    if rollups_only(scope):
+        return
     require_national_roster(scope, "Member report access required")
 
 
@@ -208,6 +215,6 @@ async def member_report(db: AsyncSession, scope: Scope, course: Course) -> dict:
         },
         "lessons": lessons,
     }
-    if scope.source != "token":  # an API token gets the rollup and lessons only, never row-level data
+    if not rollups_only(scope):  # an API token gets the rollup and lessons only, never row-level data
         out["rows"] = rows
     return out

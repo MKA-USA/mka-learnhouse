@@ -85,8 +85,8 @@ async def test_list_filtered_by_scope(db, org, admin_user, regular_user):
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "private, no-store"
     assert [x["id"] for x in r.json()] == [dallas.id]
-    assert r.json()[0] == {"id": dallas.id, "first_name": "F", "last_name": "L", "amc_id": None, "majlis": "Dallas",
-                           "region": "Gulf", "state": "unclaimed"}
+    assert r.json()[0] == {"id": dallas.id, "first_name": "F", "last_name": "L", "amc_id": None, "email": None,
+                           "majlis": "Dallas", "region": "Gulf", "state": "unclaimed"}
     r = await call(db, q_region.id, "get", "?org_slug=" + org.slug, scopes)
     assert sorted(x["id"] for x in r.json()) == sorted([dallas.id, austin.id])
     assert (await call(db, q_other.id, "get", "?org_slug=" + org.slug, scopes)).json() == []
@@ -692,7 +692,7 @@ async def test_queue_identity_tiers_exact_keys(db, org, admin_user):
     claim_full = {"id", "account_name", "account_email", "created_at", "last_name_matches", "reason", "auto_confirms_at"}
 
     (maj,) = (await call(db, q_majlis.id, "get", path, scopes)).json()
-    assert set(maj) == base | {"first_name", "last_name", "amc_id"} and set(maj["claim"]) == claim_full
+    assert set(maj) == base | {"first_name", "last_name", "amc_id", "email"} and set(maj["claim"]) == claim_full
     assert (maj["last_name"], maj["amc_id"], maj["claim"]["account_email"]) == ("L", "1001", claimant.email)
 
     (reg,) = (await call(db, q_region.id, "get", path, scopes)).json()
@@ -820,3 +820,34 @@ async def test_concurrent_decisions_on_one_member_never_deadlock_on_postgres():
             assert approved[0].user_id == holder
     finally:
         await eng.dispose()
+
+
+async def test_roster_email_in_the_queue_is_majlis_tier_only(db, org, admin_user, regular_user):
+    dallas = await mk_member(db, org.id, 1, majlis="Dallas", region="Gulf", email="roster.dallas@example.invalid")
+    boston = await mk_member(db, org.id, 3, majlis="Boston", region="Northeast", email="roster.boston@example.invalid")
+    await pending(db, org, boston, await mk_user(db, org.id, 40))
+    q_majlis, q_region, q_dept, q_national = [await mk_user(db, org.id, n) for n in (41, 42, 43, 44)]
+    scopes = {
+        q_majlis.id: qaid(org.id, q_majlis.id, "majlis", "Dallas"),
+        q_region.id: qaid(org.id, q_region.id, "region", "Gulf"),
+    }
+    q = "?org_slug=" + org.slug
+    # majlis Qaid: unclaimed row carries the roster email
+    rows = (await call(db, q_majlis.id, "get", q, scopes)).json()
+    assert [(r["id"], r["email"]) for r in rows] == [(dallas.id, "roster.dallas@example.invalid")]
+    # the pending state too (Boston Qaid)
+    boston_qaid = await mk_user(db, org.id, 45)
+    bscopes = {boston_qaid.id: qaid(org.id, boston_qaid.id, "majlis", "Boston")}
+    pend = (await call(db, boston_qaid.id, "get", q + "&state=pending", bscopes)).json()
+    assert [r["email"] for r in pend] == ["roster.boston@example.invalid"]
+    # region, admin and everyone else: no email key on any row, in any state
+    for uid, sc in ((q_region.id, scopes), (admin_user.id, None)):
+        for state in ("unclaimed", "pending", "all"):
+            body = await call(db, uid, "get", f"{q}&state={state}", sc)
+            assert body.status_code == 200 and "roster." not in body.text
+            assert all("email" not in r for r in body.json())
+    # national / department scopes cannot open the queue at all
+    for field, value in (("department", "tabligh"),):
+        deny = {q_dept.id: qaid(org.id, q_dept.id, field, value)}
+        assert (await call(db, q_dept.id, "get", q, deny)).status_code == 403
+    assert (await call(db, q_national.id, "get", q, {q_national.id: Scope("all", org.id, "attributes", q_national.id)})).status_code == 403

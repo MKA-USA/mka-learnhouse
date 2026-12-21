@@ -73,11 +73,11 @@ async def test_report_majlis_and_region_tiers_count_only_served_rows(db, org, re
         assert_no_pii(r)
 
 
-async def test_report_token_is_refused_and_logs_nothing(db, org):
-    """m8: a token no longer reads the whole-roster report, so there is nothing to audit."""
+async def test_report_token_gets_rollups_and_logs_nothing(db, org):
+    """A token reads rollups only (no ``rows``, no identity), so there is nothing to audit."""
     async with await token_client(db, org, update=False) as c:
         r = await c.get(f"{BASE}{report(org)}")
-    assert r.status_code == 403
+    assert r.status_code == 200 and "rows" not in r.json()
     assert await rows(db) == []
 
 

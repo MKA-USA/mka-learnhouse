@@ -1,5 +1,7 @@
 """MKA fork: member-wide course reports (member roster, Tasks 7 and 9). Synthetic data only."""
 
+import json
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import event, insert
@@ -258,13 +260,20 @@ async def test_report_non_member_wide_course_404(db, org, other_org):
     assert (await resolve_report_course(db, ALL(org), "mw2"))[1].id == 2  # the bare uuid resolves too (stored as course_mw2)
 
 
-async def test_report_token_scope_is_refused(db, org):
-    """m8: the token scope is outside the national tier; an admin still gets rows."""
+async def test_report_token_scope_gets_rollups_only(db, org):
+    """A token passes the explicit rollups-only branch (not the national tier); an admin still gets rows."""
     course = await world(db, org)
-    with pytest.raises(HTTPException) as exc:
-        await member_report(db, Scope("all", org.id, "token"), course)
-    assert exc.value.status_code == 403
+    token = Scope("all", org.id, "token")
+    report = await member_report(db, token, course)
+    assert "rows" not in report and report["rollup"]["overall"]["total"] == 6 and report["lessons"]
+    dumped = json.dumps(report)
+    for needle in ("F2", "F3", "AMC000", "example.invalid", "L3", "003000"):
+        assert needle not in dumped
     assert "rows" in await member_report(db, ALL(org), course)
+    # the loosening is token-only: other 'all' sources outside the national tier stay refused
+    with pytest.raises(HTTPException) as exc:
+        await member_report(db, Scope("all", org.id, "org_update_right"), course)
+    assert exc.value.status_code == 403
 
 
 async def test_course_activities_keeps_lessons_whose_chapter_row_is_missing(db, org):
