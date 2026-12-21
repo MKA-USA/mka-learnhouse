@@ -83,13 +83,19 @@ async def test_a_department_head_keeps_their_own_department(db, world):
 
 
 @pytest.mark.parametrize("update", [False, True])
-async def test_an_api_token_gets_403_on_the_whole_roster_report(db, world, update):
+async def test_an_api_token_gets_rollups_only_from_the_roster_report(db, world, update):
+    """Owner decision 2026-12-20 (supersedes m8 for reads): rollups and lessons, never rows or identity."""
     from src.tests.security_mka.conftest import token_client
 
     async with await token_client(db, world.org.id, update=update, name=f"rep{int(update)}") as c:
-        for path in (report_path(world), f"/report/courses?org_slug={world.org.slug}"):
-            r = await c.get(f"/api/v1/mka/members{path}")
-            assert r.status_code == 403, (path, r.text)
+        r = await c.get(f"/api/v1/mka/members{report_path(world)}")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert "rows" not in body and body["rollup"]["overall"]["total"] > 0 and "lessons" in body
+        for key in ("first_name", "last_name", "last_initial", "amc_id", "email", "user_id", "sf_contact_id"):
+            assert f'"{key}"' not in r.text, key
+        assert (await c.get(f"/api/v1/mka/members/report/courses?org_slug={world.org.slug}")).status_code == 200
+        assert (await c.get(f"/api/v1/mka/members?org_slug={world.org.slug}&state=unclaimed")).status_code == 403  # queue stays closed
 
 
 @pytest.mark.parametrize("update", [False, True])

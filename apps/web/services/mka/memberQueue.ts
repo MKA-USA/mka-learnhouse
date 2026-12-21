@@ -38,6 +38,8 @@ export type MemberRow = {
   last_name?: string
   last_initial?: string
   amc_id?: string | null
+  /** The member's roster email. Only a majlis Qaid gets it, and only on unclaimed / pending rows. */
+  email?: string | null
   majlis: string
   region: string
   state: MemberState
