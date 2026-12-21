@@ -10,7 +10,7 @@ Precedence of the algorithm (first match wins):
   2. domain not an officeholder domain           -> ``not_applicable``
   3. explicit personal-name mailbox              -> ``matched``
   4. no dot in local part: national role mailbox -> ``matched`` / rule status
-  5. ``{prefix}.{slug}``: resolve the slug against Majlis / Region lists;
+  5. ``{prefix}.{slug}`` (``zaeem.{majlis}.{halqa}`` for halqa prefixes): resolve the slug against Majlis / Region lists;
      a slug that is truly both a Region and a Majlis under a regional-capable
      prefix is ``ambiguous`` (never guessed)
   6. anything else                               -> ``unrecognized``
@@ -28,7 +28,7 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 RULES_DIR = Path(__file__).resolve().parent / "identity_rules"
-DEFAULT_RULES_VERSION = "2026.5"
+DEFAULT_RULES_VERSION = "2026.6"
 
 STATUSES = ("matched", "partial", "ambiguous", "unrecognized", "not_applicable")
 LEVELS = ("national", "regional", "local")
@@ -231,12 +231,22 @@ def _parse(email: Any, rules: IdentityRules) -> MkaAttributes:
         return _unrecognized()  # misconfigured alias: fail closed
 
     parts = local.split(".")
-    if len(parts) != 2:
+    if len(parts) not in (2, 3) or not all(parts):
         return _unrecognized()
-    prefix, slug = parts
+    prefix, slug = parts[0], parts[1]
     entry = dom.get("local_prefixes", {}).get(prefix)
-    if entry is None or not slug:
+    if entry is None:
         return _unrecognized()
+    if bool(entry.get("halqa")) != (len(parts) == 3):
+        # {prefix}.{majlis}.{halqa} is only for halqa prefixes (zaeem.), and they need all three segments.
+        return _unrecognized()
+    if entry.get("halqa"):
+        # A halqa lives inside one Majlis: the slug must resolve to a Majlis; the halqa segment is ignored.
+        majlis = rules.resolve_majlis(domain, slug)
+        if not majlis or slug in rules.unconfirmed_slugs:
+            return _unrecognized()
+        return _make(rules, entry, status="matched", level="local", role=entry.get("role"),
+                     majlis=majlis, region=rules.majlis_to_region[majlis])
 
     # An unconfirmed slug is known-but-unresolved: never guess a Majlis or level.
     if slug in rules.unconfirmed_slugs:
