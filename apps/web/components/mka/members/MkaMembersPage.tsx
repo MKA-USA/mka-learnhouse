@@ -155,6 +155,9 @@ function MemberCell({ row }: { row: MemberRow }) {
         {row.majlis} · {row.region}
         {row.amc_id ? ` · AMC ${row.amc_id}` : ''}
       </p>
+      {row.email !== undefined && (row.state === 'unclaimed' || row.state === 'pending') ? (
+        <p className="truncate text-sm text-gray-500">Roster email: {row.email || 'none on file'}</p>
+      ) : null}
       {row.claim ? (
         <p className="mt-1 text-sm text-gray-700">
           Claimed by {row.claim.account_name || 'an account'}

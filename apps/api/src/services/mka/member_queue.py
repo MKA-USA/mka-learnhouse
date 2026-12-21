@@ -326,7 +326,8 @@ def _row(
     scope: Scope, member: MkaMember, state: str, claim: Optional[tuple] = None, disputed: bool = False,
     owner_not_notified: bool = False,
 ) -> dict:
-    row = {"id": member.id, **tier_identity(scope, member), "majlis": member.majlis, "region": member.region, "state": state}
+    roster_email = state in ("unclaimed", "pending")  # the majlis Qaid also sees the roster email on these rows
+    row = {"id": member.id, **tier_identity(scope, member, include_roster_email=roster_email), "majlis": member.majlis, "region": member.region, "state": state}
     if disputed:  # a provisionally linked member that another account also claims: the Qaid decides the dispute
         row["disputed"] = True
     if owner_not_notified:  # a case-(b) provisional link whose owner email was never sent: only the Qaid can confirm it

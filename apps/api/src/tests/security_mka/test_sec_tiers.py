@@ -123,6 +123,8 @@ async def test_queue_row_keys_and_leaks_by_tier(db, world, state, name):
     for row in rows:
         extra = {"link_status"} if row["state"] == "linked" else set()
         extra |= {"claim"} if row["state"] == "pending" else set()
+        if tier == "majlis" and row["state"] in ("unclaimed", "pending"):  # owner decision 2026-12-20: the roster email
+            extra |= {"email"}
         assert set(row) == QUEUE_ROW_BASE | IDENTITY_KEYS[tier] | extra, row
         if row["state"] == "pending":
             assert set(row["claim"]) == claim_keys, row["claim"]
