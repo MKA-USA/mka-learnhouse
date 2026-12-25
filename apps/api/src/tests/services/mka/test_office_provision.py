@@ -121,16 +121,37 @@ async def test_personal_mailbox_is_not_provisioned(db, org, world):
     assert await user_of(db, "some.person@office.test") is None and res["skipped"]["not_office_mailbox"] == 1
 
 
-async def test_national_row_wins_and_last_name_falls_back(db, org, world):
+async def test_national_row_wins_and_last_name_is_empty(db, org, world):
     world_cycle = world
+    # the national row's majlis is the holder's home Majlis: it must not reach the office account's name
     db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world_cycle.id, email="tabligh@office.test", department="aitmad",
-                                 level="national", role_title="Mohtamim Aitmad"))
+                                 level="national", majlis="South Virginia", role_title="Mohtamim Aitmad"))
     db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world_cycle.id, email="tabligh@office.test", department="x",
                                  level="local", majlis="Boston", role_title="Aaa"))
     await db.commit()
     await run(db, org, world)
     u = await user_of(db, "tabligh@office.test")
-    assert (u.first_name, u.last_name) == ("Mohtamim Aitmad", "National")
+    assert (u.first_name, u.last_name) == ("Mohtamim Aitmad", "")
+
+
+async def test_regional_office_is_named_by_region_not_holder_majlis(db, org, world):
+    db.add(MkaComplianceExpected(org_id=org.id, cycle_id=world.id, email="amoomi.east@office.test", department="amoomi",
+                                 level="regional", majlis="Philadelphia", region="East", role_title="Regional Nazim Amoomi"))
+    await db.commit()
+    await run(db, org, world)
+    u = await user_of(db, "amoomi.east@office.test")
+    assert (u.first_name, u.last_name) == ("Regional Nazim Amoomi", "East")
+
+
+def test_office_names_by_level():
+    from types import SimpleNamespace as R
+    from src.services.mka.office_provision import office_names
+    assert office_names(R(level="National", role_title="Mohtamim Amoomi", majlis="South Virginia", region="")) == ("Mohtamim Amoomi", "")
+    assert office_names(R(level="regional", role_title="Regional Nazim Amoomi", majlis="Houston", region="Gulf")) == ("Regional Nazim Amoomi", "Gulf")
+    assert office_names(R(level="regional", role_title="Regional Qaid", majlis="Houston", region=None)) == ("Regional Qaid", "")
+    assert office_names(R(level="local", role_title="Nazim Amoomi", majlis="Albany", region="Northeast")) == ("Nazim Amoomi", "Albany")
+    assert office_names(R(level="local", role_title="Qaid", majlis="", region="Northeast")) == ("Qaid", "Northeast")
+    assert office_names(R(level=None, role_title="", majlis=None, region=None)) == ("Office", "")
 
 
 async def test_username_collision_gets_a_suffix(db, org, world):

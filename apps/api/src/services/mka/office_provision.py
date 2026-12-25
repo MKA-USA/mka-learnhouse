@@ -10,7 +10,8 @@ so the account can only ever be entered by the Workspace owner of that mailbox. 
 give such an account officeholder attributes before its first login (see ``attributes.refresh_attributes``, which accepts
 ``PROVISION_SIGNUP_METHOD`` as proof only for a Google-only address that is on the expected roster of one of the user's orgs).
 
-The account represents the OFFICE, not the person: first_name = role title, last_name = Majlis / region / "National".
+The account represents the OFFICE, not the person: first_name = role title, last_name = the office's location (see
+``office_names``).
 ``person_name`` is NEVER copied onto the user. The user is created directly (not through ``users.create_user``): no email of
 any kind is sent, no ``USER_SIGNED_UP`` analytics/webhook fires. Password stays "" and ``email_verified`` False.
 """
@@ -68,9 +69,19 @@ def _clean(value: Optional[str]) -> str:
 
 
 def office_names(row: Any) -> tuple[str, str]:
-    """(first_name, last_name) for the OFFICE: role title, then Majlis / region / "National". Never the person."""
+    """(first_name, last_name) for the OFFICE: role title, then the OFFICE's location. Never the person.
+
+    The roster's ``majlis`` column on a national or regional row is the HOLDER's home Majlis, not the office's, so it is
+    never used there (owner decision 2026-12-24): national -> "" ("Mohtamim Amoomi"), regional -> region ("Regional Nazim
+    Amoomi East"), local -> Majlis, then region ("Nazim Amoomi Albany")."""
     first = _clean(row.role_title) or "Office"
-    last = _clean(row.majlis) or _clean(row.region) or "National"
+    level = (row.level or "").strip().lower()
+    if level == "national":
+        last = ""
+    elif level == "regional":
+        last = _clean(row.region)
+    else:
+        last = _clean(row.majlis) or _clean(row.region)
     return first, last
 
 
