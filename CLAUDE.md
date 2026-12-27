@@ -180,17 +180,6 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 - **Keep the fork footprint small.** Prefer new `mka-` files and extension points over editing upstream files; every upstream-file edit is a future conflict and must be logged in `upstream-modifications.md`. Never edit upstream workflows (use `gh workflow disable`).
 - **Secrets/settings:** `MKA_SYNC_APP_ID`, `MKA_SYNC_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`). Rulesets in `.github/mka/rulesets/`; the single required check is `MKA CI gate` (`mka-ci-gate.yaml`).
 
-## Pull requests and pushes (CodeRabbit review budget)
+## Reviews and pull requests
 
-- Commit as often as you like locally, but push only when a chunk of work is ready for review.
-- Keep unfinished work in a draft PR, and mark it ready once it's done.
-- Avoid needless rebases, force-pushes and "Update branch" clicks; each can trigger another review.
-- Keep PRs small and focused.
-- Before marking a PR ready, check it for secrets, missing auth checks and exposed personal data.
-
-## Urgent reviews (only if CodeRabbit can't review)
-
-- Claude-written PR: comment "@codex security review".
-- Codex-written PR: comment "@claude review this for security and data protection".
-- Treat auth gaps, exposed data and secrets as blockers.
-- Never merge on your own review. A person decides.
+Before a push, pull request or code review, read the review, checks and pull request sections at the end of [`AGENTS.md`](AGENTS.md).
