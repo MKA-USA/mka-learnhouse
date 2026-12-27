@@ -150,3 +150,11 @@ Key APIs available:
 - `POST /ai/quiz/generate` — Generate inline quiz questions
 - `POST /ai/assignments/generate` — Generate graded assignments (QUIZ, FORM, SHORT_ANSWER, NUMBER_ANSWER, FILE_SUBMISSION)
 - `POST /ai/scenario/generate` — Generate branching decision scenarios
+
+## Pull requests and pushes (CodeRabbit review budget)
+
+- Commit as often as you like locally, but push only when a chunk of work is ready for review.
+- Keep unfinished work in a draft PR, and mark it ready once it's done.
+- Avoid needless rebases, force-pushes and "Update branch" clicks; each can trigger another review.
+- Keep PRs small and focused.
+- Before marking a PR ready, check it for secrets, missing auth checks and exposed personal data.
