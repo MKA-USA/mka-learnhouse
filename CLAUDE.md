@@ -179,3 +179,7 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
   4. Only then promote dev -> prod (confirm the Coolify DB backup is recent first).
 - **Keep the fork footprint small.** Prefer new `mka-` files and extension points over editing upstream files; every upstream-file edit is a future conflict and must be logged in `upstream-modifications.md`. Never edit upstream workflows (use `gh workflow disable`).
 - **Secrets/settings:** `MKA_SYNC_APP_ID`, `MKA_SYNC_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`). Rulesets in `.github/mka/rulesets/`; the single required check is `MKA CI gate` (`mka-ci-gate.yaml`).
+
+## Reviews and pull requests
+
+Before a push, pull request or code review, read the review, checks and pull request sections at the end of [`AGENTS.md`](AGENTS.md).

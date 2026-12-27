@@ -150,3 +150,51 @@ Key APIs available:
 - `POST /ai/quiz/generate` — Generate inline quiz questions
 - `POST /ai/assignments/generate` — Generate graded assignments (QUIZ, FORM, SHORT_ANSWER, NUMBER_ANSWER, FILE_SUBMISSION)
 - `POST /ai/scenario/generate` — Generate branching decision scenarios
+
+## Code Review Rules
+
+This code is largely AI-generated and handles MKA USA member data, including minors' data.
+Review security and data protection before style.
+
+Flag as major or critical:
+
+- Missing server-side authentication or authorization
+- Users reading or changing other users' or regions' records (IDOR)
+- Tables without row-level security or tenant scoping
+- Secrets, keys or tokens in code, client bundles or logs
+- Personal data in logs, URLs, errors, analytics or third-party/AI calls
+- Unvalidated input, SQL or command injection, XSS, SSRF, path traversal
+- Unprotected API routes, unsigned webhooks, open CORS
+- Weak sessions or cookies, no rate limits on login or public forms
+- Public file storage, risky or unknown dependencies
+- CI or deploy changes that expose secrets, destructive migrations
+- Placeholder or mock auth, disabled checks, swallowed errors, dead code
+
+Rate High or Critical and require a human for changes to: auth, roles or sessions;
+database schema, migrations or row-level security; member or minors' data;
+secrets or environment config; CI, deploy or infrastructure; dependencies;
+public API routes or webhooks.
+
+## Required checks before review or merge
+
+Run these, plus the repo's own linters and tests:
+
+- `gitleaks git`
+- `trufflehog git file://. --results=verified,unknown --fail`
+- `semgrep scan --config auto --error`
+- `osv-scanner scan source -r .`
+- `trivy fs --scanners vuln,misconfig,secret --exit-code 1 .`
+- `checkov -d .`
+
+Report each result. If a tool is missing or fails to run, say so; never call it passed.
+
+## Pushes and pull requests
+
+- Push only when a chunk of work is ready. Keep unfinished work in a draft PR.
+- Keep PRs small. Avoid needless rebases, force-pushes and "Update branch" clicks; each can trigger another review.
+
+## Urgent reviews (only if CodeRabbit can't review)
+
+- Claude-written PR: comment "@codex security review".
+- Codex-written PR: comment "@claude review this using the Code Review Rules in AGENTS.md".
+- The reviewer runs the checks above. Never merge on your own review. A person decides.
