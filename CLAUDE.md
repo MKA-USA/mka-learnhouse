@@ -187,3 +187,10 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/d
 - Avoid needless rebases, force-pushes and "Update branch" clicks; each can trigger another review.
 - Keep PRs small and focused.
 - Before marking a PR ready, check it for secrets, missing auth checks and exposed personal data.
+
+## Urgent reviews (only if CodeRabbit can't review)
+
+- Claude-written PR: comment "@codex security review".
+- Codex-written PR: comment "@claude review this for security and data protection".
+- Treat auth gaps, exposed data and secrets as blockers.
+- Never merge on your own review. A person decides.
