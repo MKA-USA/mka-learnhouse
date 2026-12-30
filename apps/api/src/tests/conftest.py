@@ -61,6 +61,12 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 from starlette.requests import Request
 
+# Import every router, and what they pull in, before any test can run. A module
+# first imported while a test has sys.modules stubbed (test_root_router) keeps
+# the stubs for good, and one first imported after database is reloaded
+# (test_events_database) binds a different get_db_session than the one tests
+# override. A full run happened to import them at collection; a CI shard may not.
+import src.router  # noqa: F401
 from src.db.courses.activities import (
     Activity,
     ActivitySubTypeEnum,
