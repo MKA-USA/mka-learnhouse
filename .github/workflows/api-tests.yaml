@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "apps/api/**"
+      - ".github/workflows/api-tests.yaml"
 
 # See api-lint.yaml: one live run per PR, dev runs always finish.
 concurrency:
