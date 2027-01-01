@@ -463,5 +463,19 @@ jobs:
             echo "::error::goal-snapshots/run (production) returned HTTP $status but the answer is not the expected JSON"
             exit 1
           fi
-          echo "goal-snapshots/run (production): HTTP $status $(jq -c '{dry_run, orgs, programs, rows}' snapshots-prod-response.json)"
+          summary=$(jq -c '{dry_run, orgs, programs, rows, skipped}' snapshots-prod-response.json)
+          programs=$(jq -r '.programs // 0' snapshots-prod-response.json)
+          rows=$(jq -r '.rows // 0' snapshots-prod-response.json)
+          skipped=$(jq -r '.skipped // 0' snapshots-prod-response.json)
           rm -f snapshots-prod-response.json
+          echo "goal-snapshots/run (production): HTTP $status $summary"
+          # Fail loudly on an empty run: a green run that wrote nothing would alert no one.
+          # Production has live goal programs, so 0 programs (or 0 rows with nothing skipped) means something broke.
+          if [ "$programs" -eq 0 ]; then
+            echo "::error::goal-snapshots/run (production) found 0 goal programs. Expected at least one; check member-wide courses and goal programs on prod."
+            exit 1
+          fi
+          if [ "$rows" -eq 0 ] && [ "$skipped" -eq 0 ]; then
+            echo "::error::goal-snapshots/run (production) covered $programs program(s) but wrote 0 rows and skipped none."
+            exit 1
+          fi
