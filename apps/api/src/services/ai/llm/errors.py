@@ -82,4 +82,8 @@ def log_ai_failure(log: logging.Logger, exc: BaseException, message: str, *args)
 
 def ai_error_message(exc: BaseException, default: str) -> str:
     """The message to show the user for a failed AI call."""
+    # MKA fork: a bring-your-own-key refusal is written for the user ("Add your own AI key ...").
+    from src.services.mka.byok.model import ByokError
+    if isinstance(exc, ByokError):
+        return str(exc.detail)
     return AI_QUOTA_MESSAGE if is_quota_error(exc) else default

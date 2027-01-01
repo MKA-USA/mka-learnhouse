@@ -28,7 +28,9 @@ from src.db.mka_compliance import (
     MkaComplianceCycleCourse,
     MkaComplianceExpected,
 )
-from src.services.mka.identity_parser import LEVELS
+from src.services.mka.attributes import get_rules, normalize_email
+from src.services.mka.byok.store import clear_keys_for_emails
+from src.services.mka.identity_parser import LEVELS, parse_identity
 
 MAX_EXPECTED_ROWS = 2000
 MAX_COURSE_ROWS = 100
@@ -287,8 +289,41 @@ _KEY = ("email", "department", "level", "role_title")
 _VALUE_FIELDS = ("majlis", "region", "person_name", "appointed_on", "source", "formula_unconfirmed")
 
 
+def _holder(name: Optional[str]) -> str:
+    return " ".join((name or "").split()).casefold()
+
+
+async def _changed_holders(db: AsyncSession, org_id: int, seen: dict, existing: dict) -> set[str]:
+    """Emails whose office holder differs from what is stored: the same row's ``person_name``, or, for a row new to
+    this cycle, the latest earlier row for that email (a new term is usually a new cycle)."""
+    changed: set[str] = set()
+    new_rows: dict[str, set[str]] = {}
+    for key, clean in seen.items():
+        row = existing.get(key)
+        if row is None:
+            new_rows.setdefault(clean["email"], set()).add(_holder(clean["person_name"]))
+        elif _holder(row.person_name) != _holder(clean["person_name"]):
+            changed.add(clean["email"])
+    if new_rows:
+        latest: dict[str, str] = {}
+        for email, name in (
+            await db.execute(
+                select(MkaComplianceExpected.email, MkaComplianceExpected.person_name)
+                .where(
+                    MkaComplianceExpected.org_id == org_id,
+                    MkaComplianceExpected.email.in_(list(new_rows)),  # type: ignore[attr-defined]
+                )
+                .order_by(MkaComplianceExpected.id)  # type: ignore[arg-type]
+            )
+        ).all():
+            latest[email] = _holder(name)
+        changed |= {e for e, names in new_rows.items() if e in latest and latest[e] not in names}
+    return changed
+
+
 async def import_expected(
-    db: AsyncSession, org_id: int, cycle: MkaComplianceCycle, rows: list[Any], dry_run: bool = False
+    db: AsyncSession, org_id: int, cycle: MkaComplianceCycle, rows: list[Any], dry_run: bool = False,
+    actor_user_id: Optional[int] = None,
 ) -> dict:
     existing = {
         (r.email, r.department, r.level, r.role_title): r
@@ -310,6 +345,15 @@ async def import_expected(
             errors.append({"row": idx, "error": str(exc)})
             continue
         seen[tuple(clean[k] for k in _KEY)] = clean  # a later duplicate within the batch wins
+    if not dry_run:
+        # A new holder of an office mailbox must not inherit the previous holder's AI key (same transaction).
+        # Office mailboxes only: a personal account stays the same person whatever the roster calls them.
+        rules = get_rules()
+        offices = {
+            email for email in await _changed_holders(db, org_id, seen, existing)
+            if parse_identity(normalize_email(email), rules).is_officeholder is True
+        }
+        await clear_keys_for_emails(db, offices, actor_user_id)
     for key, clean in seen.items():
         row = existing.get(key)
         if row is None:
