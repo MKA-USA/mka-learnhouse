@@ -330,11 +330,42 @@ def _safe_headers(headers: Optional[dict], test_mode: bool, contact: str) -> dic
     return out
 
 
+_FULL_PAGE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html)\b", re.IGNORECASE | re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Where the banner goes in a full page, best first. Quoted attribute values may contain ">".
+_BANNER_AFTER = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"""<body(?![\w-])(?:"[^"]*"|'[^']*'|[^>"'])*>""",
+        r"</head\s*>",
+        r"""<html(?![\w-])(?:"[^"]*"|'[^']*'|[^>"'])*>""",
+        r"<!doctype[^>]*>",
+    )
+)
+
+
+def _test_note(intended: str) -> str:
+    return f"TEST MODE: this message would have gone to {intended}."
+
+
 def _test_banner(intended: str) -> str:
     return (
         '<div style="border:1px solid #c0392b;padding:8px;margin-bottom:12px;font:13px sans-serif">'
-        f"TEST MODE: this message would have gone to {html.escape(intended)}.</div>"
+        f"{_test_note(html.escape(intended))}</div>"
     )
+
+
+def _with_test_banner(html_body: str, intended: str) -> str:
+    """Put the banner in front of a fragment, or inside ``<body>`` of a full page (nothing may precede its doctype)."""
+    banner = _test_banner(intended)
+    if not _FULL_PAGE.match(html_body):
+        return banner + html_body
+    # Blank out comments (same length, so positions still fit): mail templates hide tags in conditional comments.
+    visible = _COMMENT.sub(lambda m: " " * len(m.group()), html_body)
+    for pattern in _BANNER_AFTER:
+        if found := pattern.search(visible):
+            return html_body[: found.end()] + banner + html_body[found.end() :]
+    return banner + html_body  # unreachable: a full page has a doctype or an html tag
 
 
 STALE_CLAIM_MARK = "reclaimed_stale_queued"
@@ -413,6 +444,7 @@ async def send_automation_email(
     to_email: str,
     subject: str,
     html_body: str,
+    text_body: Optional[str] = None,
     user_id: Optional[int] = None,
     cycle_id: Optional[int] = None,
     course_id: Optional[int] = None,
@@ -423,6 +455,9 @@ async def send_automation_email(
     now: Optional[datetime] = None,
 ) -> SendResult:
     """Send (or preview) ONE automation email. See the module docstring for the guarantees.
+
+    ``html_body`` is a fragment or a complete page; ``text_body`` is the optional plain-text part. In test mode both
+    carry the test-mode notice.
 
     ``now`` is the current instant (naive = UTC); tests inject it, production leaves it ``None``.
 
@@ -447,7 +482,10 @@ async def send_automation_email(
     test_mode = redirect is not None
     effective_to = redirect if test_mode else intended
     effective_subject = _clean_subject(f"[TEST → {intended}] {clean_subject}") if test_mode else clean_subject
-    body = (_test_banner(intended) + html_body) if test_mode else html_body
+    body = _with_test_banner(html_body, intended) if test_mode else html_body
+    text_part: dict = {}  # left out entirely without a text body, so those callers' transport call is unchanged
+    if text_body:
+        text_part["text"] = f"{_test_note(intended)}\n\n{text_body}" if test_mode else text_body
     effective_key = f"{TEST_KEY_PREFIX}{key}" if test_mode else key
     out_headers = _safe_headers(headers, test_mode, cfg.contact_email())
 
@@ -492,7 +530,8 @@ async def send_automation_email(
     try:
         await asyncio.to_thread(
             lambda: email_pipeline.deliver_message(
-                to=effective_to, subject=effective_subject, body=body, headers=out_headers or None, sender_name=sender_name
+                to=effective_to, subject=effective_subject, body=body, headers=out_headers or None, sender_name=sender_name,
+                **text_part,
             )
         )
     except Exception as exc:  # transport failure: record it, never leak the message (may contain addresses)
