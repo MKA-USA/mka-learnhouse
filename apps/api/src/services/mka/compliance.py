@@ -204,6 +204,26 @@ async def load_user_map(
     return out
 
 
+async def signoff_rows(db: AsyncSession, org_id: int, assignment_ids: list[int], users: Any) -> list[tuple]:
+    """``(user_id, assignment_id, created)`` for the submitted sign-offs of ``users`` (a list of ids or a ``SELECT id``
+    subquery). One query; none without assignments."""
+    if not assignment_ids:
+        return []
+    rows = (
+        await db.execute(
+            select(AssignmentUserSubmission.user_id, AssignmentUserSubmission.assignment_id, AssignmentUserSubmission.creation_date)
+            .join(Assignment, Assignment.id == AssignmentUserSubmission.assignment_id)
+            .where(
+                AssignmentUserSubmission.assignment_id.in_(assignment_ids),  # type: ignore[attr-defined]
+                Assignment.org_id == org_id,
+                AssignmentUserSubmission.submission_status.in_(SUBMITTED_STATES),  # type: ignore[attr-defined]
+                AssignmentUserSubmission.user_id.in_(users),  # type: ignore[attr-defined]
+            )
+        )
+    ).all()
+    return [tuple(r) for r in rows]
+
+
 async def load_progress(
     db: AsyncSession, org_id: int, cycle: MkaComplianceCycle, links: list[MkaComplianceCycleCourse],
     roster_filter: Optional[dict] = None,
@@ -252,20 +272,7 @@ async def load_progress(
     ).all()
 
     signoff = {cc.signoff_assignment_id: cc.course_id for cc in links if cc.signoff_assignment_id}
-    attest_rows = []
-    if signoff:
-        attest_rows = (
-            await db.execute(
-                select(AssignmentUserSubmission.user_id, AssignmentUserSubmission.assignment_id, AssignmentUserSubmission.creation_date)
-                .join(Assignment, Assignment.id == AssignmentUserSubmission.assignment_id)
-                .where(
-                    AssignmentUserSubmission.assignment_id.in_(list(signoff)),  # type: ignore[attr-defined]
-                    Assignment.org_id == org_id,
-                    AssignmentUserSubmission.submission_status.in_(SUBMITTED_STATES),  # type: ignore[attr-defined]
-                    AssignmentUserSubmission.user_id.in_(roster_users),  # type: ignore[attr-defined]
-                )
-            )
-        ).all()
+    attest_rows = await signoff_rows(db, org_id, list(signoff), roster_users)
 
     progress: dict[tuple[int, int], dict] = {}
 

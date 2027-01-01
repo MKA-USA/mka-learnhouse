@@ -148,7 +148,7 @@ def _name(first: str | None, last: str | None) -> str:
     return f"{first or ''} {last or ''}".strip()
 
 
-async def _members(db: AsyncSession, org_id: int) -> list[tuple]:
+async def members(db: AsyncSession, org_id: int) -> list[tuple]:
     """(user_id, name, email, trusted viewer | None) for EVERY member of the org. Reads only."""
     rows = (
         await db.execute(
@@ -188,7 +188,7 @@ async def matching(db: AsyncSession, org_id: int, audience: str, custom: dict | 
     """Members of the org (user_id, name, email) the audience reaches."""
     rule = eval_rule(audience, custom)
     compiled = compile_rule(rule) if rule else None
-    return [(uid, n, e) for uid, n, e, viewer in await _members(db, org_id) if _matches(audience, compiled, viewer)]
+    return [(uid, n, e) for uid, n, e, viewer in await members(db, org_id) if _matches(audience, compiled, viewer)]
 
 
 async def _enrolled_ids(db: AsyncSession, course_id: int) -> set[int]:
