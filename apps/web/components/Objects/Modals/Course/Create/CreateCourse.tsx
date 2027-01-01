@@ -69,7 +69,7 @@ function CreateCourseModal({ closeModal, orgslug, onCancel }: any) {
       name: '',
       description: '',
       learnings: '',
-      visibility: true,
+      visibility: false, // MKA fork: new courses start private
       tags: '',
       thumbnail: null
     },
