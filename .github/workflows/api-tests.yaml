@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "apps/api/**"
+      - ".github/workflows/api-tests.yaml"
 
 # See api-lint.yaml: one live run per PR, dev runs always finish.
 concurrency:
@@ -17,8 +18,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  test-shard:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -60,18 +65,97 @@ jobs:
         working-directory: apps/api
 
       - name: Run tests with coverage
+        # Each shard takes every Nth test file of the sorted list, so a new file
+        # is picked up without editing anything here. The find patterns are
+        # pytest's default python_files.
         # One worker per core; worksteal rebalances when a worker lands the
         # slow files. -q because -v printed ~10k lines nobody read. The
-        # coverage floor (100%) lives in pyproject.toml so local runs enforce
-        # the same number. --durations keeps new slow tests visible.
-        run: >-
-          uv run pytest src/tests/ -n auto --dist worksteal -q --tb=short
-          --durations=25
-          --cov=src --cov-report=html --cov-report=term-missing:skip-covered
-          --cov-report=xml:coverage.xml
+        # coverage floor lives in pyproject.toml and only the merged data can
+        # meet it, so it is off here and enforced by the `test` job.
+        # --durations keeps new slow tests visible.
+        run: |
+          set -euo pipefail
+          find src/tests -name 'test_*.py' -o -name '*_test.py' | LC_ALL=C sort \
+            | awk -v n="$SHARD_TOTAL" -v i="$SHARD" '(NR - 1) % n == i - 1' > "$RUNNER_TEMP/shard-files.txt"
+          mapfile -t files < "$RUNNER_TEMP/shard-files.txt"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::shard $SHARD of $SHARD_TOTAL has no test files"
+            exit 1
+          fi
+          echo "Shard $SHARD of $SHARD_TOTAL: ${#files[@]} test files"
+          uv run pytest "${files[@]}" -n auto --dist worksteal -q --tb=short \
+            --durations=25 \
+            --cov=src --cov-report= --cov-fail-under=0
         working-directory: apps/api
         env:
           TESTING: "true"
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
+          COVERAGE_FILE: .coverage.shard-${{ matrix.shard }}
+
+      - name: Upload shard coverage data
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: api-coverage-data-${{ matrix.shard }}
+          path: apps/api/.coverage.shard-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Merges the shards' coverage and enforces the floor. Keeps the job name
+  # `test`. always() is deliberate: a skipped job counts as passing, so this one
+  # must run, and fail, when a shard failed or was cancelled.
+  test:
+    needs: test-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every shard to pass
+        env:
+          SHARDS_RESULT: ${{ needs.test-shard.result }}
+        run: |
+          echo "test-shard: $SHARDS_RESULT"
+          [ "$SHARDS_RESULT" = "success" ]
+
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.14"
+          # Resolving and downloading the API's wheels from scratch on every
+          # run is pure repetition; the lockfile is what decides the answer,
+          # so key the cache on it.
+          enable-cache: true
+          cache-dependency-glob: "apps/api/uv.lock"
+
+      - name: Install dependencies
+        run: uv sync
+        working-directory: apps/api
+
+      - name: Download shard coverage data
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: api-coverage-data-*
+          path: apps/api
+          merge-multiple: true
+
+      - name: Merge coverage and enforce the floor
+        # fail_under comes from pyproject.toml. The reports are written first,
+        # so the html artifact exists even when the floor is missed.
+        run: |
+          set -euo pipefail
+          uv run coverage combine
+          uv run coverage xml -o coverage.xml --fail-under=0
+          uv run coverage html --fail-under=0
+          uv run coverage report --show-missing --skip-covered
+        working-directory: apps/api
 
       - name: Upload API coverage to Codecov
         uses: codecov/codecov-action@v7.1.1
