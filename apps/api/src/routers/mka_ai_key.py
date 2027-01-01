@@ -129,12 +129,13 @@ async def api_put_ai_key(
         raise HTTPException(
             status_code=429, detail="Too many attempts. Try again later.", headers={"Retry-After": str(retry_after)}
         )
+    # Snapshot the account state BEFORE reading the body: anything that changes it from here on forces a retry.
+    before = await store.get_epoch(db_session, uid), await _password_stamp(db_session, uid)
     try:
         body = await request.json()
     except ValueError:
         body = None
     provider, key, model = _parse(body)
-    before = await store.get_epoch(db_session, uid), await _password_stamp(db_session, uid)
     await db_session.commit()  # hand the connection back for the provider call
     error = await providers.verify_key(
         provider, key, model or providers.DEFAULT_MODELS[provider]["standard"]
