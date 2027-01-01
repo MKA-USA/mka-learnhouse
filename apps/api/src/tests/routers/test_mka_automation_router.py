@@ -142,7 +142,7 @@ async def test_status_reports_flags_and_masked_test_address_but_no_secrets(db, o
     async with session_client(db, 1) as c:
         r = await c.get(URL, params={"org_id": org.id})
     cfg = r.json()["config"]
-    assert cfg["enabled"] is True and cfg["features"] == {"autoenroll": False, "receipts": True, "reminders": False}
+    assert cfg["enabled"] is True and cfg["features"] == {"autoenroll": False, "receipts": True, "reminders": False, "campaigns": False}
     assert cfg["test_mode"] is True and cfg["test_recipient_masked"] == "o***@example.invalid"
     assert cfg["webhook_secret_configured"] is True and cfg["cron_secret_configured"] is True
     for forbidden in ("hook-secret-value", "cron-secret-value", "owner.person", "a@example.invalid", "b@example.invalid"):
