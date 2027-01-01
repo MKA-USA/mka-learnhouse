@@ -127,7 +127,7 @@ def test_catch_up_is_one_email():
 **Produces:**
 ```python
 @dataclass(frozen=True)
-class CourseState: course_id: int; title: str; due_on: date; status: str; percent: int   # not_started | in_progress | signoff_needed | finished
+class CourseState: course_id: int; title: str; due_on: date; status: str; lessons_done: int; lessons_total: int   # not_started | in_progress | signoff_needed | finished
 @dataclass(frozen=True)
 class Person: user_id: int; email: str; role_title: str; department: str | None; signed_in: bool; courses: tuple[CourseState, ...]
     # property: owed -> courses not finished, sorted by (due_on, title)
@@ -140,13 +140,13 @@ Rules:
 - Members come from `course_audience._members` (rename to public `members`), called once. Keep only people with a trusted viewer and an `@mkausa.org` address.
 - An empty `people` filter means everyone in the course audiences. `department` is combined with AND and always wins.
 - `load_people` includes finished people, so results can count them. People with no usable course are left out.
-- The sign-off assignment comes from the newest `MkaComplianceCycleCourse` for that course. Sign-off and contact-check activities are excluded from `percent`.
+- The sign-off assignment comes from the newest `MkaComplianceCycleCourse` for that course. Sign-off and contact-check activities are excluded from the lesson counts.
 - `signed_in` is `last_login_at` set, or any `TrailStep` in any course.
 - A fixed number of queries whatever the number of people.
 
 - [ ] **Step 1: Write failing tests**, using the world in `tests/routers/mka_compliance_world.py`:
-  - `test_signoff_course_is_finished_only_when_signed`: all lessons done gives `signoff_needed`, 100; after the sign-off, `finished`.
-  - `test_plain_course_finishes_on_last_lesson`: 2 of 4 gives `in_progress`, 50; 4 of 4 gives `finished`.
+  - `test_signoff_course_is_finished_only_when_signed`: all lessons done gives `signoff_needed` with `lessons_done == lessons_total`; after the sign-off, `finished`.
+  - `test_plain_course_finishes_on_last_lesson`: 2 of 4 gives `in_progress` with counts 2 and 4; 4 of 4 gives `finished`.
   - `test_course_dropped_when_unpublished_optin_or_undated`: each case removes the course; a person whose only course is dropped is not returned.
   - `test_existing_account_is_not_signed_in`: no `last_login_at` and no steps is False; either one makes it True.
   - `test_department_cannot_be_widened`: `department="maal"` with `people={"departments": ["taleem"]}` returns nobody.
@@ -166,15 +166,15 @@ Rules:
 **Produces:**
 ```python
 @dataclass(frozen=True)
-class Card: title: str; description: str; image_url: str | None; status: str; percent: int; due_on: date; url: str
+class Card: title: str; description: str; image_url: str | None; status: str; lessons_done: int; lessons_total: int; due_on: date; url: str
 def render_campaign(*, subject: str, intro: str, role_title: str, email: str, signed_in: bool, cards: list[Card], today: date, contact: str) -> Rendered
 def render_escalation(*, campaign_name: str, rows: list[Person], counts: dict[str, int], today: date, url: str) -> Rendered
 ```
 
 - [ ] **Step 1:** Load the Brand Center's `get_brand_context`, `get_design_tokens`, `list_logos`, `get_culture_guardrails` and `get_jamaat_spellings`. Record the logo URL, colors and font stack as constants in the file.
 - [ ] **Step 2: Write failing tests**
-  - `test_cards_sorted_and_labelled`: due date then title; labels exactly `Not started`, `40% done`, `Sign-off needed`, `Overdue`; buttons `Start course` (not started), `Sign off` (sign-off needed), otherwise `Continue`.
-  - `test_first_time_block_only_when_never_signed_in`: contains `Sign in with Google` and the person's address, above the first card.
+  - `test_cards_sorted_and_labelled`: due date then title; progress exactly `Not started, 13 lessons`, `5 of 13 lessons done`, `Lessons done, sign-off needed`; due line `Due Sunday, January 31` or `Was due ...`; buttons `Start the course`, `Sign off`, otherwise `Continue the course`.
+  - `test_first_time_block_only_when_never_signed_in`: contains `Choose Google` and the person's address, above the first card.
   - `test_user_text_is_literal`: title `A | B <script>&"` and a two-line intro appear escaped in HTML and unescaped in text; the subject has no line break.
   - `test_works_without_images`: with `image_url=None` there is no `<img>` in the card, and title, date and button remain.
   - `test_no_cards_raises`: `ValueError`.
