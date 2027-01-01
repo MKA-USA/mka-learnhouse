@@ -2282,3 +2282,14 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
      await _check_token_can_impersonate(user, token_user, db_session)
 +    block_non_google_auth(user.email)  # MKA fork: a token-minted session is a non-Google path
 ```
+
+## New Course form: default visibility Private
+- **Files**: `apps/web/components/Objects/Modals/Course/Create/CreateCourse.tsx` (upstream-owned): formik `initialValues.visibility`.
+- **Reason**: upstream defaults the form to Public, so a course author who never touches the toggle puts the course on the open internet. MKA courses are usually for members only. The default lives in the form's local `initialValues`, with no prop, org setting or hook to override it.
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/web/components/Objects/Modals/Course/Create/CreateCourse.tsx`.
+
+```diff
+       learnings: '',
+-      visibility: true,
++      visibility: false, // MKA fork: new courses start private
+```
