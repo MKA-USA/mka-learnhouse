@@ -2282,3 +2282,18 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
      await _check_token_can_impersonate(user, token_user, db_session)
 +    block_non_google_auth(user.email)  # MKA fork: a token-minted session is a non-Google path
 ```
+
+## BYOK: user-facing "add your key" message on streaming AI errors
+- **Files**: `apps/api/src/services/ai/llm/errors.py` (upstream-owned): `ai_error_message`.
+- **Reason**: streaming AI features (editor AI, magic blocks, course planning, activity chat) map every exception to a generic message here, so a bring-your-own-key refusal (`ByokError`, fork `services/mka/byok/model.py`) showed no "Add your own AI key" text. No hook exists in this function; owner approved the edit 2027-01-01.
+- **Re-apply after pulling upstream**: `grep -n "MKA fork" apps/api/src/services/ai/llm/errors.py`.
+
+```diff
+ def ai_error_message(exc: BaseException, default: str) -> str:
+     """The message to show the user for a failed AI call."""
++    # MKA fork: a bring-your-own-key refusal is written for the user ("Add your own AI key ...").
++    from src.services.mka.byok.model import ByokError
++    if isinstance(exc, ByokError):
++        return str(exc.detail)
+     return AI_QUOTA_MESSAGE if is_quota_error(exc) else default
+```

@@ -48,6 +48,7 @@ from src.services.admin.admin import _require_api_token, _resolve_org_slug
 from src.security.security import security_hash_password
 from src.services.auth.mka_google_only import is_google_only_email
 from src.services.mka import attributes as svc
+from src.services.mka.byok.store import clear_key_for_user
 from src.services.mka.member_office import is_office_mailbox
 from src.services.mka.office_handover import clear_reset_codes
 from src.services.users.password_reset import send_reset_password_code
@@ -660,6 +661,8 @@ async def api_office_handover(
     user.password_changed_at = _session_epoch_now()
     db_session.add(user)
     svc.add_handover_audit(db_session, uid, admin.actor_user_id, "office account handed over: password reset, sessions revoked")
+    # the old holder's personal AI key goes in the same transaction as the password
+    await clear_key_for_user(db_session, uid, admin.actor_user_id)
     await db_session.commit()
     sessions_revoked = bool(revoke_user_sessions_before(uid))
     # every code the old holder (or anyone) asked for before now dies BEFORE the new one is issued

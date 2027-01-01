@@ -11,6 +11,8 @@ from src.security.auth import get_authenticated_user
 from src.security.org_auth import enforce_org_mfa, get_user_org
 from src.security.rbac.constants import is_admin
 from src.security.backoffice import is_user_backoffice_staff
+from src.routers.mka_ai_key import router as ai_key_router
+from src.services.mka.byok import install as install_byok
 from src.services.mka.member_claim import claim_by_amc
 from src.services.users.mka_profile import (
     MkaProfileIn,
@@ -21,6 +23,10 @@ from src.services.users.mka_profile import (
 )
 
 router = APIRouter()
+# Bring your own AI key. Both live here because this module is the fork's own file that upstream's router already
+# imports at startup: /mka/profile/ai-key, and the model builder when MKA_BYOK_ENABLED is on.
+router.include_router(ai_key_router, prefix="/ai-key")
+install_byok()
 
 
 def _uid(current_user) -> int:
