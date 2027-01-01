@@ -167,8 +167,8 @@ Rules:
 ```python
 @dataclass(frozen=True)
 class Card: title: str; description: str; image_url: str | None; status: str; lessons_done: int; lessons_total: int; due_on: date; url: str
-def render_campaign(*, subject: str, intro: str, role_title: str, email: str, signed_in: bool, cards: list[Card], today: date, contact: str) -> Rendered
-def render_escalation(*, campaign_name: str, rows: list[Person], counts: dict[str, int], today: date, url: str) -> Rendered
+def render_campaign(*, subject: str, intro: str, role_title: str, email: str, signed_in: bool, cards: list[Card], today: date, contact: str, logo_url: str | None = None) -> Rendered
+def render_escalation(*, campaign_name: str, rows: list[Person], counts: dict[str, int], today: date, url: str, logo_url: str | None = None) -> Rendered  # counts keys: never_signed_in, not_started, in_progress, finished; each person is in exactly one
 ```
 
 - [ ] **Step 1:** Load the Brand Center's `get_brand_context`, `get_design_tokens`, `list_logos`, `get_culture_guardrails` and `get_jamaat_spellings`. Record the logo URL, colors and font stack as constants in the file.
