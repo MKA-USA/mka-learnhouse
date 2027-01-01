@@ -11,6 +11,7 @@ from src.db.mka_compliance import MkaComplianceCycle, MkaComplianceCycleCourse
 from src.db.mka_course_audience import MkaCourseAudience
 from src.db.users import User
 from src.services.mka import campaign_people as cp
+from src.services.mka import compliance
 from src.tests.routers.mka_compliance_world import (
     add_activity,
     add_assignment,
@@ -30,6 +31,20 @@ DUE = date(2027, 1, 31)
 TALEEM = dict(level="national", department="taleem", role="mohtamim", role_title="Mohtamim Taleem")
 MAAL = dict(level="local", department="maal", role="nazim_dept", role_title="Nazim Maal", majlis="Albany",
             region="Northeast")
+
+
+@pytest.fixture(autouse=True)
+def today(monkeypatch):
+    monkeypatch.setattr(compliance, "today", lambda: "2026-11-15")  # inside the world's 2026-27 cycle
+
+
+async def add_cycle(db, org_id, label, starts, ends, course_id, signoff_id):
+    cycle = MkaComplianceCycle(org_id=org_id, label=label, starts_on=starts, deadline_on=ends)
+    db.add(cycle)
+    await db.commit()
+    db.add(MkaComplianceCycleCourse(org_id=org_id, cycle_id=cycle.id, course_id=course_id,
+                                    course_uuid=f"course_{course_id}", kind="general", signoff_assignment_id=signoff_id))
+    await db.commit()
 
 
 async def require(db, org_id, course_id, *, due=DUE, mode="required", audience="everyone", rule=None):
@@ -95,20 +110,59 @@ async def test_signoff_only_course_needs_signoff_until_signed(db, org, world):
     assert state(await load(db, org, [302]), 60, 302).status == "finished"
 
 
-async def test_newest_cycle_decides_the_signoff(db, org, world):
-    older = MkaComplianceCycle(org_id=org.id, label="2025-26", starts_on=date(2025, 11, 1), deadline_on=date(2025, 12, 1))
-    db.add(older)
-    await db.commit()
+async def test_current_cycle_wins_over_an_older_one_added_later(db, org, world):
     await add_assignment(db, org.id, SIGNOFF, 1006, 7002)
     # Added later (higher id) but belonging to the older cycle: it must not win.
-    db.add(MkaComplianceCycleCourse(org_id=org.id, cycle_id=older.id, course_id=SIGNOFF, course_uuid="course_general",
-                                    kind="general", signoff_assignment_id=7002))
-    await db.commit()
+    await add_cycle(db, org.id, "2025-26", date(2025, 11, 1), date(2025, 12, 1), SIGNOFF, 7002)
     await person(db, org.id, 60)
     await attest(db, 60, 7002, "2025-11-20")
     assert state(await load(db, org), 60, SIGNOFF).status == "not_started"
-    await attest(db, 60, 5001, "2026-12-02")
+    await attest(db, 60, 5001, "2026-11-02")
     assert state(await load(db, org), 60, SIGNOFF).status == "finished"
+
+
+async def test_cycle_containing_today_wins_over_a_later_started_ended_one(db, org, world):
+    await add_assignment(db, org.id, SIGNOFF, 1006, 7002)
+    await add_cycle(db, org.id, "short", date(2026, 11, 5), date(2026, 11, 10), SIGNOFF, 7002)
+    await person(db, org.id, 60)
+    await attest(db, 60, 5001, "2026-11-02")
+    assert state(await load(db, org), 60, SIGNOFF).status == "finished"
+
+
+async def test_imported_future_cycle_does_not_reopen_a_signed_course(db, org, world):
+    await add_assignment(db, org.id, SIGNOFF, 1006, 7002)
+    await add_cycle(db, org.id, "2027-28", date(2027, 11, 1), date(2027, 12, 1), SIGNOFF, 7002)
+    await person(db, org.id, 60)
+    await progress(db, org.id, 60, SIGNOFF, LESSONS, "2026-11-02")
+    await attest(db, 60, 5001, "2026-11-03")
+    c = state(await load(db, org), 60, SIGNOFF)
+    assert (c.status, c.lessons_done, c.lessons_total) == ("finished", 3, 3)
+
+
+async def test_only_a_future_cycle_asks_for_no_signoff_and_its_activities_are_not_lessons(db, org, world):
+    await add_assignment(db, org.id, PLAIN, 3005, 7003)
+    await add_cycle(db, org.id, "2027-28", date(2027, 11, 1), date(2027, 12, 1), PLAIN, 7003)
+    await person(db, org.id, 60)
+    await progress(db, org.id, 60, PLAIN, PLAIN_LESSONS, "2026-11-02")
+    c = state(await load(db, org), 60, PLAIN)
+    assert (c.status, c.lessons_done, c.lessons_total) == ("finished", 4, 4)
+
+
+async def test_old_cycle_signoff_activity_is_not_a_lesson_of_a_reused_course(db, org, world):
+    await add_assignment(db, org.id, SIGNOFF, 1006, 7002)  # still published
+    await add_cycle(db, org.id, "2025-26", date(2025, 11, 1), date(2025, 12, 1), SIGNOFF, 7002)
+    await person(db, org.id, 60)
+    await progress(db, org.id, 60, SIGNOFF, LESSONS, "2026-11-02")
+    c = state(await load(db, org), 60, SIGNOFF)
+    assert (c.status, c.lessons_done, c.lessons_total) == ("signoff_needed", 3, 3)
+
+
+async def test_contact_check_activity_is_not_a_lesson(db, org, world):
+    await require(db, org.id, 102)  # sign-off 5002 (activity 1015), contact check 5003 (activity 1016)
+    await person(db, org.id, 60)
+    await progress(db, org.id, 60, 102, [1011, 1012], "2026-11-02")
+    c = state(await load(db, org, [102]), 60, 102)
+    assert (c.status, c.lessons_done, c.lessons_total) == ("signoff_needed", 2, 2)
 
 
 async def test_plain_course_finishes_on_last_lesson(db, org, world):
@@ -208,11 +262,32 @@ async def test_people_filter_keys_combine_with_and(db, org, world):
     assert await ids({"roles": ["nazim_dept"], "levels": ["national"]}) == []
 
 
-@pytest.mark.parametrize("people", [{"department": ["maal"]}, {"departments": "maal"}])
+@pytest.mark.parametrize("people", [
+    {"department": ["maal"]},
+    {"departments": "maal"},
+    {"departments": ""},
+    {"levels": False},
+    {"roles": 0},
+    {"departments": {}},
+])
 async def test_malformed_people_filter_is_refused_not_widened(db, org, world, people):
     await person(db, org.id, 60)
     with pytest.raises(ValueError):
         await load(db, org, people=people)
+
+
+async def test_none_in_the_people_filter_means_no_restriction(db, org, world):
+    await person(db, org.id, 60)
+    assert [p.user_id for p in await load(db, org, people={"departments": None, "roles": None})] == [60]
+
+
+async def test_only_office_accounts_are_returned(db, org, world):
+    await add_user(db, org.id, 60, "personal@mkausa.org")  # proven address, no office attribute
+    await add_attributes(db, 60, "personal@mkausa.org")
+    await person(db, org.id, 61, level="local")
+    await person(db, org.id, 62, department="maal")
+    await person(db, org.id, 63, role="sadr")
+    assert [p.user_id for p in await load(db, org)] == [61, 62, 63]
 
 
 async def test_department_cannot_be_widened(db, org, world):
@@ -266,7 +341,7 @@ async def test_query_count_is_constant(db, org, world):
     assert q5 == q50 > 0
 
 
-async def test_unpublished_signoff_activity_is_not_counted_as_lesson(db, org, world):
+async def test_unpublished_lesson_is_not_counted(db, org, world):
     await add_activity(db, org.id, PLAIN, 3005, published=False)
     await person(db, org.id, 60)
     assert state(await load(db, org), 60, PLAIN).lessons_total == 4

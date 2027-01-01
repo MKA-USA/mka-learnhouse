@@ -178,7 +178,7 @@ async def members(db: AsyncSession, org_id: int) -> list[tuple]:
     return out
 
 
-def _matches(audience: str, compiled: tuple | None, viewer: dict | None) -> bool:
+def matches(audience: str, compiled: tuple | None, viewer: dict | None) -> bool:
     if audience == "everyone":
         return True
     return viewer is not None and compiled is not None and evaluate_compiled(compiled, viewer)
@@ -188,7 +188,7 @@ async def matching(db: AsyncSession, org_id: int, audience: str, custom: dict | 
     """Members of the org (user_id, name, email) the audience reaches."""
     rule = eval_rule(audience, custom)
     compiled = compile_rule(rule) if rule else None
-    return [(uid, n, e) for uid, n, e, viewer in await members(db, org_id) if _matches(audience, compiled, viewer)]
+    return [(uid, n, e) for uid, n, e, viewer in await members(db, org_id) if matches(audience, compiled, viewer)]
 
 
 async def _enrolled_ids(db: AsyncSession, course_id: int) -> set[int]:
@@ -509,7 +509,7 @@ async def sync_user(db: AsyncSession, user_id: int, org_ids: list[int]) -> None:
                 await _converge_locked(db, aud.course_id)
                 continue
             rule = eval_rule(aud.audience, _custom_of(aud))
-            hit = _matches(aud.audience, compile_rule(rule) if rule else None, viewer)
+            hit = matches(aud.audience, compile_rule(rule) if rule else None, viewer)
             if aud.audience != "everyone" and aud.usergroup_id is not None:
                 present = (
                     await db.execute(

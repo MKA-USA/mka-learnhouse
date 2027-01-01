@@ -1,6 +1,6 @@
 """MKA fork: course campaigns, who owes which course (spec 2026-12-31-mka-course-campaigns-design.md).
 
-The output decides who is emailed, so every step fails closed: only PROVEN ``@mkausa.org`` identities
+The output decides who is emailed, so every step fails closed: only PROVEN ``@mkausa.org`` office accounts
 (``course_audience.members``), only published courses that are required and dated, the same audience rules as course
 access, and the same sign-off / contact-check treatment as Compliance. Reads only, with a fixed number of queries.
 """
@@ -21,11 +21,12 @@ from src.db.mka_course_audience import MkaCourseAudience
 from src.db.trail_steps import TrailStep
 from src.db.users import User
 from src.services.mka import automation_templates as tpl
-from src.services.mka import compliance, course_audience
+from src.services.mka import compliance, compliance_scope, course_audience
 from src.services.mka import trail_counts as tc
 from src.services.mka.audience_eval import compile_rule, evaluate_compiled
 
 RECIPIENT_DOMAIN = "@mkausa.org"
+OFFICE_ATTRIBUTES = ("department", "level", "role")  # an office account has at least one
 PEOPLE_KEYS = ("departments", "levels", "roles")
 
 
@@ -86,19 +87,28 @@ async def _usable(
         return {}, {}, []
     ids = [course.id for course, _, _ in rows]
 
-    # The newest cycle that carries the course decides its sign-off and contact check.
-    links: dict[int, MkaComplianceCycleCourse] = {}
-    for link in (
+    # Sign-off: the cycle Compliance would pick among those carrying the course (none while all are in the future).
+    # Lessons: the sign-off and contact-check activities of EVERY cycle are left out.
+    carried: dict[int, list[tuple[MkaComplianceCycle, MkaComplianceCycleCourse]]] = {}
+    for cycle, link in (
         await db.execute(
-            select(MkaComplianceCycleCourse)
-            .join(MkaComplianceCycle, MkaComplianceCycle.id == MkaComplianceCycleCourse.cycle_id)  # type: ignore[arg-type]
+            select(MkaComplianceCycle, MkaComplianceCycleCourse)
+            .join(MkaComplianceCycleCourse, MkaComplianceCycleCourse.cycle_id == MkaComplianceCycle.id)  # type: ignore[arg-type]
             .where(MkaComplianceCycleCourse.org_id == org_id, MkaComplianceCycleCourse.course_id.in_(ids))  # type: ignore[attr-defined]
-            .order_by(MkaComplianceCycle.starts_on.desc(), MkaComplianceCycleCourse.id.desc())  # type: ignore[union-attr, attr-defined]
+            .order_by(MkaComplianceCycle.starts_on.desc(), MkaComplianceCycle.id.desc())  # type: ignore[union-attr, attr-defined]
         )
-    ).scalars().all():
-        links.setdefault(link.course_id, link)
+    ).all():
+        carried.setdefault(link.course_id, []).append((cycle, link))
+    day = date.fromisoformat(compliance.today())
+    signoff_of: dict[int, int | None] = {}
+    for cid, pairs in carried.items():
+        current = compliance_scope.current_cycle([c for c, _ in pairs], day)
+        signoff_of[cid] = next((x.signoff_assignment_id for c, x in pairs if current and c.id == current.id), None)
 
-    wanted = [a for x in links.values() for a in (x.signoff_assignment_id, x.contact_check_assignment_id) if a]
+    wanted = [
+        a for pairs in carried.values() for _, x in pairs
+        for a in (x.signoff_assignment_id, x.contact_check_assignment_id) if a
+    ]
     activity_of: dict[int, int] = {}
     if wanted:
         activity_of = dict(
@@ -115,8 +125,7 @@ async def _usable(
 
     usable: dict[int, _CourseFacts] = {}
     for course, audience, due_on in rows:
-        link = links.get(course.id)
-        signoff_id = link.signoff_assignment_id if link else None
+        signoff_id = signoff_of.get(course.id)
         if signoff_id not in activity_of:  # a sign-off that no longer exists cannot be asked for
             signoff_id = None
         if signoff_id or totals.get(course.id, 0) > 0:
@@ -136,7 +145,7 @@ def _people_filter(people: dict) -> tuple | None:
     """The compiled rule for the campaign's people filter (``None`` = no restriction). A key or shape it does not
     understand raises: silently ignoring one would widen the recipients."""
     unknown = sorted(set(people) - set(PEOPLE_KEYS))
-    if unknown or not all(isinstance(people.get(k) or [], list) for k in PEOPLE_KEYS):
+    if unknown or not all(people.get(k) is None or isinstance(people[k], list) for k in PEOPLE_KEYS):
         raise ValueError("people takes only the lists " + ", ".join(PEOPLE_KEYS))
     if not any(people.get(k) for k in PEOPLE_KEYS):
         return None
@@ -169,11 +178,13 @@ async def load_people(
     for uid, _name, email, viewer in await course_audience.members(db, org_id):
         if viewer is None or not email.strip().lower().endswith(RECIPIENT_DOMAIN):
             continue
+        if not any(viewer.get(k) for k in OFFICE_ATTRIBUTES):
+            continue
         if department is not None and viewer.get("department") != department:
             continue
         if wanted is not None and not evaluate_compiled(wanted, viewer):
             continue
-        cids = [cid for cid, (audience, rule) in compiled.items() if course_audience._matches(audience, rule, viewer)]
+        cids = [cid for cid, (audience, rule) in compiled.items() if course_audience.matches(audience, rule, viewer)]
         if cids:
             found.append((uid, email, viewer, cids))
     if not found:
