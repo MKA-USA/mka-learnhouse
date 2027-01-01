@@ -28,12 +28,21 @@ _TRUE = {"1", "true", "yes", "on"}
 # One address: no whitespace, no list separators, no angle brackets/quotes, so no header injection either.
 _ADDRESS_RE = re.compile(r"^[^@\s,;<>\"'\\]+@[^@\s,;<>\"'\\]+\.[^@\s,;<>\"'\\]+$")
 
-KIND_FEATURE = {"receipt": "receipts", "allset": "receipts", "reminder": "reminders", "digest": "reminders"}
-FEATURES = ("autoenroll", "receipts", "reminders")
+KIND_FEATURE = {
+    "receipt": "receipts",
+    "allset": "receipts",
+    "reminder": "reminders",
+    "digest": "reminders",
+    "campaign": "campaigns",
+    "campaign_escalation": "campaigns",
+    "campaign_test": "campaigns",
+}
+FEATURES = ("autoenroll", "receipts", "reminders", "campaigns")
 _FEATURE_ENV = {
     "autoenroll": "MKA_AUTOENROLL_ENABLED",
     "receipts": "MKA_RECEIPTS_ENABLED",
     "reminders": "MKA_REMINDERS_ENABLED",
+    "campaigns": "MKA_AUTOMATION_CAMPAIGNS_ENABLED",
 }
 
 
@@ -70,6 +79,10 @@ def receipts_enabled() -> bool:
 
 def reminders_enabled() -> bool:
     return feature_enabled("reminders")
+
+
+def campaigns_enabled() -> bool:
+    return feature_enabled("campaigns")
 
 
 def feature_for_kind(kind: str) -> Optional[str]:

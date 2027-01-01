@@ -26,7 +26,7 @@ def utcnow() -> datetime:
 
 
 EVENT_STATUSES = ("received", "processed", "ignored", "skipped_unpublished", "error")
-SEND_KINDS = ("receipt", "allset", "reminder", "digest")
+SEND_KINDS = ("receipt", "allset", "reminder", "digest", "campaign", "campaign_escalation", "campaign_test")
 SEND_STATUSES = ("queued", "sent", "failed", "suppressed")
 
 
