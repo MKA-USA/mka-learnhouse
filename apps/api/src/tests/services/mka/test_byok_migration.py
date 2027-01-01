@@ -7,10 +7,10 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from src.db.mka_byok import MkaUserAiKey, MkaUserAiKeyAudit
+from src.db.mka_byok import MkaUserAiKey, MkaUserAiKeyAudit, MkaUserAiKeyEpoch
 
 MIGRATION = Path(__file__).resolve().parents[4] / "migrations" / "versions" / "mka_20261219_byok.py"
-MODELS = [MkaUserAiKey, MkaUserAiKeyAudit]
+MODELS = [MkaUserAiKey, MkaUserAiKeyEpoch, MkaUserAiKeyAudit]
 
 
 def test_upgrade_matches_models_twice_and_downgrades():

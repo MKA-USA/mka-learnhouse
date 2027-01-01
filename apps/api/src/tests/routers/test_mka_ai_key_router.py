@@ -1,6 +1,7 @@
 """MKA fork: /mka/profile/ai-key over HTTP. Fake keys; the provider check is mocked."""
 
 import logging
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,8 +15,9 @@ from src.db.mka_byok import MkaUserAiKey, MkaUserAiKeyAudit
 from src.db.users import APITokenUser, User
 from src.routers import mka_ai_key as r
 from src.routers import mka_profile
+from src.security import auth
 from src.security.auth import get_authenticated_user
-from src.services.mka.byok import crypto, providers
+from src.services.mka.byok import crypto, providers, store
 
 KEY = "sk-fake-ROUTERSECRET-9999"
 BODY = {"provider": "anthropic", "key": KEY}
@@ -143,3 +145,47 @@ async def test_deleting_the_user_deletes_the_key(http, db, regular_user, verify)
     await http.put(URL, json=BODY)
     fk = next(iter(MkaUserAiKey.__table__.c.user_id.foreign_keys))
     assert fk.column.table is User.__table__ and fk.ondelete == "CASCADE"
+
+
+# ── save after revocation ───────────────────────────────────────────────────
+
+
+async def _assert_account_changed(http, db):
+    res = await http.put(URL, json=BODY)
+    assert (res.status_code, res.json()["detail"]) == (409, "Your account changed; try again")
+    assert (await db.execute(select(MkaUserAiKey))).scalars().all() == []
+
+
+async def test_a_key_cleared_while_it_was_being_checked_is_not_saved(http, db, regular_user, verify):
+    async def handed_over(*_):
+        await store.clear_key_for_user(db, regular_user.id, None)
+        await db.commit()
+
+    verify.side_effect = handed_over
+    await _assert_account_changed(http, db)
+
+
+async def test_a_password_change_during_the_check_is_409(http, db, regular_user, verify):
+    async def reset(*_):
+        row = await db.get(User, regular_user.id)
+        row.password_changed_at = datetime(2027, 1, 1, 12)
+        db.add(row)
+        await db.commit()
+
+    verify.side_effect = reset
+    await _assert_account_changed(http, db)
+
+
+async def test_a_session_older_than_the_password_change_is_409(http, db, regular_user, verify):
+    token = auth.create_access_token({"sub": regular_user.email})
+    row = await db.get(User, regular_user.id)
+    row.password_changed_at = datetime(2099, 1, 1)
+    db.add(row)
+    await db.commit()
+    http.headers["authorization"] = f"Bearer {token}"
+    await _assert_account_changed(http, db)
+
+
+async def test_a_logout_cutoff_is_409(http, db, verify, monkeypatch):
+    monkeypatch.setattr(auth, "_is_token_revoked_for_user", lambda *a: True)
+    await _assert_account_changed(http, db)

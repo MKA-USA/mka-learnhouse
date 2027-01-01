@@ -637,3 +637,62 @@ async def test_the_token_mark_is_set_per_request_and_reset(on, header, marked):
     headers = [(b"authorization", header.encode())] if header else []
     await AICreditsHeaderMiddleware(app)({"type": "http", "headers": headers}, None, None)
     assert seen == [marked] and token_request.is_token_request() is False
+
+
+# ── holder history, org scope, erasure ──────────────────────────────────────
+
+
+async def test_clearing_the_roster_clears_office_keys_only(db, org, admin_user, regular_user):
+    await _office(db, regular_user)
+    cycle = await _cycle(db, org, "2026-27")
+    rows = [_row("Old Holder"), _row("Admin Person", email="admin@test.com", role_title="Nazim")]
+    await compliance_import.import_expected(db, org.id, cycle, rows)
+    await _save(db, regular_user.id)
+    await _save(db, admin_user.id)
+    assert await compliance_import.clear_expected(db, org.id, cycle, actor_user_id=1) == 2
+    assert not await _has_key(db, regular_user.id) and await _has_key(db, admin_user.id)
+    last = (await db.execute(select(MkaUserAiKeyAudit).order_by(MkaUserAiKeyAudit.id.desc()))).scalars().first()
+    assert (last.action, last.actor_user_id, last.user_id) == (store.CLEARED_HOLDER_CHANGE, 1, regular_user.id)
+
+
+async def test_an_office_key_with_no_earlier_roster_row_is_cleared_on_import(db, org, regular_user):
+    await _office(db, regular_user)
+    await _save(db, regular_user.id)
+    await compliance_import.import_expected(db, org.id, await _cycle(db, org, "2026-27"), [_row("Holder")])
+    assert not await _has_key(db, regular_user.id)
+
+
+async def test_another_orgs_import_leaves_the_key(db, org, other_org, regular_user):
+    await _office(db, regular_user)
+    await _save(db, regular_user.id)
+    cycle = await _cycle(db, other_org, "2026-27")
+    await compliance_import.import_expected(db, other_org.id, cycle, [_row("Holder")])
+    await compliance_import.clear_expected(db, other_org.id, cycle)
+    assert await _has_key(db, regular_user.id) and await store.get_epoch(db, regular_user.id) == 0
+
+
+async def test_anonymise_leaves_no_key_and_no_key_digits(db, org, admin_user, regular_user):
+    from src.services.users.mka_profile import delete_profile
+
+    await _save(db, regular_user.id)
+    await _save(db, admin_user.id)
+    await delete_profile(db, regular_user.id)
+    await db.commit()
+    assert not await _has_key(db, regular_user.id) and await _has_key(db, admin_user.id)
+    rows = (await db.execute(select(MkaUserAiKeyAudit).order_by(MkaUserAiKeyAudit.id))).scalars().all()
+    mine = [(r.action, r.key_last4) for r in rows if r.user_id == regular_user.id]
+    assert mine == [(store.SAVED, ""), (store.ERASED, "")]
+    assert [r.key_last4 for r in rows if r.user_id == admin_user.id] == ["WXYZ"]
+
+
+async def test_every_clear_path_bumps_the_epoch(db, org, regular_user):
+    uid = regular_user.id
+    for n, clear in enumerate((
+        lambda: store.delete_key(db, uid),
+        lambda: store.clear_key_for_user(db, uid, None),
+        lambda: store.clear_keys_for_emails(db, org.id, ["regular@test.com"], None),
+        lambda: store.erase_user(db, uid),
+    ), start=1):
+        await clear()
+        await db.commit()
+        assert await store.get_epoch(db, uid) == n

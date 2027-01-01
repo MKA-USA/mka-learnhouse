@@ -1341,6 +1341,72 @@
         }
       }
     },
+    "/api/v1/mka/profile/ai-key": {
+      "get": {
+        "tags": [
+          "mka-profile"
+        ],
+        "summary": "Api Get Ai Key",
+        "operationId": "api_get_ai_key_api_v1_mka_profile_ai_key_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api Get Ai Key Api V1 Mka Profile Ai Key Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mka-profile"
+        ],
+        "summary": "Api Put Ai Key",
+        "description": "Check the key with one minimal provider call, then store it encrypted.",
+        "operationId": "api_put_ai_key_api_v1_mka_profile_ai_key_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api Put Ai Key Api V1 Mka Profile Ai Key Put"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "mka-profile"
+        ],
+        "summary": "Api Delete Ai Key",
+        "operationId": "api_delete_ai_key_api_v1_mka_profile_ai_key_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api Delete Ai Key Api V1 Mka Profile Ai Key Delete"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/profile/options": {
       "get": {
         "tags": [

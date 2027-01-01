@@ -7,17 +7,21 @@ returned. The body is parsed by hand so a validation error can't echo it back.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.core.events.database import get_db_session
 from src.db.mka_byok import PROVIDERS, MkaUserAiKey
-from src.db.users import APITokenUser, BackofficeAPITokenUser
+from src.db.users import APITokenUser, BackofficeAPITokenUser, User
+from src.security import auth
 from src.security.auth import get_authenticated_user
-from src.security.impersonation import is_impersonating
+from src.security.impersonation import is_impersonating, resolve_credential
 from src.services.mka import byok
+from src.services.mka.attributes import lock_user_row
 from src.services.mka.byok import crypto, providers, store
 from src.services.mka.member_office import is_office_account
 from src.services.security.rate_limiting import check_rate_limit
@@ -91,6 +95,21 @@ def _parse(body: Any) -> tuple[str, str, Optional[str]]:
     return provider, key, model
 
 
+async def _password_stamp(db: AsyncSession, user_id: int) -> Optional[datetime]:
+    return (await db.execute(select(User.password_changed_at).where(User.id == user_id))).scalars().first()
+
+
+def _session_revoked(request: Request, user_id: int, stamp: Optional[datetime]) -> bool:
+    """The two tests ``security.auth`` applies to a session token, again: password change and logout cutoff."""
+    token = resolve_credential(request.headers, request.cookies).token
+    payload = auth.decode_jwt(token) if token else None
+    iat = (payload or {}).get("iat")
+    issued_at = datetime.fromtimestamp(iat, tz=timezone.utc) if iat else None
+    if issued_at and stamp and issued_at < stamp.replace(tzinfo=stamp.tzinfo or timezone.utc):
+        return True
+    return auth._is_token_revoked_for_user(user_id, issued_at)
+
+
 @router.put("")
 async def api_put_ai_key(
     request: Request,
@@ -115,12 +134,19 @@ async def api_put_ai_key(
     except ValueError:
         body = None
     provider, key, model = _parse(body)
+    before = await store.get_epoch(db_session, uid), await _password_stamp(db_session, uid)
     await db_session.commit()  # hand the connection back for the provider call
     error = await providers.verify_key(
         provider, key, model or providers.DEFAULT_MODELS[provider]["standard"]
     )
     if error:
         raise HTTPException(status_code=422, detail=VERIFY_MESSAGES[error])
+    # The check took a while: a handover, roster change or erasure may have happened. Clear paths take the same lock.
+    await lock_user_row(db_session, uid)
+    after = await store.get_epoch(db_session, uid), await _password_stamp(db_session, uid)
+    if after != before or _session_revoked(request, uid, after[1]):
+        await db_session.rollback()
+        raise HTTPException(status_code=409, detail="Your account changed; try again")
     row = await store.save_key(db_session, uid, provider=provider, api_key=key, model=model)
     return await _status(db_session, uid, row)
 

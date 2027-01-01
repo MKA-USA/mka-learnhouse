@@ -132,7 +132,7 @@ async def api_clear_expected(
     _private(response)
     admin = await _admin(current_user, org_id, org_slug, db_session)
     cycle = await imp.require_cycle(db_session, admin.org_id, cycle_id=cycle_id, label=None)
-    return {"cycle_id": cycle.id, "deleted": await imp.clear_expected(db_session, admin.org_id, cycle)}
+    return {"cycle_id": cycle.id, "deleted": await imp.clear_expected(db_session, admin.org_id, cycle, admin.actor_user_id)}
 
 
 # ---------------------------------------------------------------------------------------------------------

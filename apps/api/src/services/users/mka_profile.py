@@ -267,6 +267,9 @@ async def delete_profile(db_session: AsyncSession, user_id: int) -> None:
     # FIRST: it reads the pending (pre-anonymise) User.email and the attributes row's email_seen, both of which
     # are gone after the statements below / delete_attributes. Covers automation rows AND the expected roster.
     await scrub_user_records(db_session, user_id)
+    from src.services.mka.byok import store as byok_store  # lazy, like the two above
+
+    await byok_store.erase_user(db_session, user_id)
     await db_session.execute(
         delete(MkaUserProfile).where(MkaUserProfile.user_id == user_id)  # type: ignore[arg-type]
     )

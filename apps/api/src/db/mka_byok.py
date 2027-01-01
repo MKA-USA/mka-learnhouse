@@ -1,6 +1,6 @@
 """MKA fork: bring-your-own AI key.
 
-Fork-only side tables. One key per user (``mka_user_ai_key``), encrypted with Fernet; the audit table holds the
+Fork-only side tables. One key per user (``mka_user_ai_key``), encrypted with Fernet, and a per-user counter of clears (``mka_user_ai_key_epoch``); the audit table holds the
 provider and the key's last 4 characters only, never the key. Names must stay identical to
 ``migrations/versions/mka_20261219_byok.py``.
 """
@@ -32,6 +32,17 @@ class MkaUserAiKey(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=datetime.utcnow, sa_column=Column(DateTime, nullable=False))
     last_verified_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime, nullable=True))
     last_error: Optional[str] = Field(default=None, sa_column=Column(String(40), nullable=True))  # short code only
+
+
+class MkaUserAiKeyEpoch(SQLModel, table=True):
+    """Bumped by every path that clears a key (or would, had there been one): a save that started earlier is refused."""
+
+    __tablename__ = "mka_user_ai_key_epoch"
+
+    user_id: int = Field(
+        sa_column=Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    )
+    epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False))
 
 
 class MkaUserAiKeyAudit(SQLModel, table=True):

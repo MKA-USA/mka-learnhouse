@@ -293,9 +293,14 @@ def _holder(name: Optional[str]) -> str:
     return " ".join((name or "").split()).casefold()
 
 
+def _office_emails(emails: Any) -> set[str]:
+    rules = get_rules()
+    return {e for e in emails if parse_identity(normalize_email(e), rules).is_officeholder is True}
+
+
 async def _changed_holders(db: AsyncSession, org_id: int, seen: dict, existing: dict) -> set[str]:
     """Emails whose office holder differs from what is stored: the same row's ``person_name``, or, for a row new to
-    this cycle, the latest earlier row for that email (a new term is usually a new cycle)."""
+    this cycle, the latest earlier row for that email (a new term is usually a new cycle) or none at all."""
     changed: set[str] = set()
     new_rows: dict[str, set[str]] = {}
     for key, clean in seen.items():
@@ -317,7 +322,8 @@ async def _changed_holders(db: AsyncSession, org_id: int, seen: dict, existing: 
             )
         ).all():
             latest[email] = _holder(name)
-        changed |= {e for e, names in new_rows.items() if e in latest and latest[e] not in names}
+        # No earlier row: who held the mailbox before is unknown, so it counts as a new holder.
+        changed |= {e for e, names in new_rows.items() if latest.get(e) not in names}
     return changed
 
 
@@ -348,12 +354,8 @@ async def import_expected(
     if not dry_run:
         # A new holder of an office mailbox must not inherit the previous holder's AI key (same transaction).
         # Office mailboxes only: a personal account stays the same person whatever the roster calls them.
-        rules = get_rules()
-        offices = {
-            email for email in await _changed_holders(db, org_id, seen, existing)
-            if parse_identity(normalize_email(email), rules).is_officeholder is True
-        }
-        await clear_keys_for_emails(db, offices, actor_user_id)
+        changed_holders = await _changed_holders(db, org_id, seen, existing)
+        await clear_keys_for_emails(db, org_id, _office_emails(changed_holders), actor_user_id)
     for key, clean in seen.items():
         row = existing.get(key)
         if row is None:
@@ -393,16 +395,19 @@ async def import_expected(
     }
 
 
-async def clear_expected(db: AsyncSession, org_id: int, cycle: MkaComplianceCycle) -> int:
-    count = len(
-        (
-            await db.execute(
-                select(MkaComplianceExpected.id).where(
-                    MkaComplianceExpected.cycle_id == cycle.id, MkaComplianceExpected.org_id == org_id
-                )
+async def clear_expected(
+    db: AsyncSession, org_id: int, cycle: MkaComplianceCycle, actor_user_id: Optional[int] = None
+) -> int:
+    emails = (
+        await db.execute(
+            select(MkaComplianceExpected.email).where(
+                MkaComplianceExpected.cycle_id == cycle.id, MkaComplianceExpected.org_id == org_id
             )
-        ).all()
-    )
+        )
+    ).scalars().all()
+    count = len(emails)
+    # The holder history goes with these rows, so the offices' AI keys go too (same transaction).
+    await clear_keys_for_emails(db, org_id, _office_emails(emails), actor_user_id)
     await db.execute(
         delete(MkaComplianceExpected).where(
             MkaComplianceExpected.cycle_id == cycle.id, MkaComplianceExpected.org_id == org_id  # type: ignore[arg-type]

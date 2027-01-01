@@ -35,6 +35,15 @@ def upgrade() -> None:
             sa.Column("last_error", sa.String(40), nullable=True),
         )
         op.create_index("uq_mka_user_ai_key_user", "mka_user_ai_key", ["user_id"], unique=True)
+    if not insp.has_table("mka_user_ai_key_epoch"):
+        op.create_table(
+            "mka_user_ai_key_epoch",
+            sa.Column(
+                "user_id", sa.Integer(), sa.ForeignKey("user.id", ondelete="CASCADE"),
+                primary_key=True, autoincrement=False,
+            ),
+            sa.Column("epoch", sa.Integer(), nullable=False),
+        )
     if not insp.has_table("mka_user_ai_key_audit"):
         op.create_table(
             "mka_user_ai_key_audit",
@@ -51,6 +60,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     insp = sa.inspect(op.get_bind())
-    for table in ("mka_user_ai_key_audit", "mka_user_ai_key"):
+    for table in ("mka_user_ai_key_audit", "mka_user_ai_key_epoch", "mka_user_ai_key"):
         if insp.has_table(table):
             op.drop_table(table)
