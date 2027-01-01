@@ -1,0 +1,63 @@
+"""MKA fork: course campaign schedule rules."""
+
+from datetime import date as D
+
+import pytest
+
+from src.db.mka_campaigns import SCHEDULES
+from src.services.mka.campaign_schedule import current_slot, is_due, schedule_days
+
+
+def test_ramp():
+    assert schedule_days("ramp", D(2027, 1, 12), D(2027, 1, 31)) == [
+        D(2027, 1, d) for d in (12, 15, 19, 21, 23, 25, 27, 28, 29, 30, 31)
+    ]
+
+
+def test_weekly():
+    assert schedule_days("weekly", D(2027, 1, 7), D(2027, 1, 31)) == [
+        D(2027, 1, d) for d in (7, 12, 19, 26, 30, 31)
+    ]
+
+
+def test_once():
+    assert schedule_days("once", D(2027, 1, 7), D(2027, 1, 31)) == [D(2027, 1, 7)]
+
+
+@pytest.mark.parametrize("schedule", SCHEDULES)
+def test_no_days_after_the_due_date(schedule):
+    assert schedule_days(schedule, D(2027, 2, 1), D(2027, 1, 31)) == []
+
+
+def test_unknown_schedule_is_rejected():
+    with pytest.raises(ValueError):
+        schedule_days("daily", D(2027, 1, 7), D(2027, 1, 31))
+    with pytest.raises(ValueError):
+        current_slot("daily", D(2027, 1, 7), [], D(2027, 1, 7))
+
+
+def test_overdue_course_does_not_set_the_pace():
+    assert current_slot("ramp", D(2027, 1, 12), [D(2027, 1, 20), D(2027, 2, 28)], D(2027, 1, 24)) == D(2027, 1, 22)
+
+
+def test_stops_after_last_due_date():
+    assert current_slot("ramp", D(2027, 1, 12), [D(2027, 1, 31)], D(2027, 2, 1)) is None
+
+
+def test_due_date_itself_still_sends():
+    assert current_slot("ramp", D(2027, 1, 12), [D(2027, 1, 31)], D(2027, 1, 31)) == D(2027, 1, 31)
+
+
+def test_no_slot_before_launch():
+    assert current_slot("ramp", D(2027, 1, 12), [D(2027, 1, 31)], D(2027, 1, 11)) is None
+
+
+def test_catch_up_is_one_email():
+    slot = current_slot("ramp", D(2027, 1, 12), [D(2027, 1, 31)], D(2027, 1, 20))
+    assert slot == D(2027, 1, 19) and is_due(slot, D(2027, 1, 12)) and not is_due(slot, D(2027, 1, 20))
+
+
+def test_is_due():
+    assert is_due(D(2027, 1, 19), None)
+    assert not is_due(D(2027, 1, 19), D(2027, 1, 19))
+    assert not is_due(None, None)
