@@ -1,7 +1,6 @@
 """MKA fork: course campaign schedule rules (pure date functions)."""
 
 from datetime import date, timedelta
-from typing import Optional
 
 from src.db.mka_campaigns import SCHEDULES
 
@@ -28,7 +27,7 @@ def schedule_days(schedule: str, launched_on: date, due_on: date) -> list[date]:
     return [day for day in days if day == launched_on or _sends_on(schedule, day, (due_on - day).days)]
 
 
-def current_slot(schedule: str, launched_on: date, due_dates: list[date], today: date) -> Optional[date]:
+def current_slot(schedule: str, launched_on: date, due_dates: list[date], today: date) -> date | None:
     """Latest send day up to ``today``, paced by the nearest due date not yet past.
 
     None before the launch day and once every due date has passed.
@@ -41,6 +40,6 @@ def current_slot(schedule: str, launched_on: date, due_dates: list[date], today:
     return max((d for d in schedule_days(schedule, launched_on, min(upcoming)) if d <= today), default=None)
 
 
-def is_due(slot: Optional[date], covered_on: Optional[date]) -> bool:
+def is_due(slot: date | None, covered_on: date | None) -> bool:
     """A slot is due until the person has been covered on or after it."""
     return slot is not None and (covered_on is None or covered_on < slot)
