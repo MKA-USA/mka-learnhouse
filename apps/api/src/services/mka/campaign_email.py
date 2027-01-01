@@ -69,17 +69,17 @@ def _table(inner: str, style: str = "", attrs: str = "") -> str:
 
 def _button(label: str, url: str) -> str:
     return (
-        f'<!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" href="{esc(url)}" '
-        f'style="height:52px;v-text-anchor:middle;width:534px;" arcsize="16%" strokecolor="{DEEP}" fillcolor="{DEEP}">'
+        f'<!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="{esc(url)}" '
+        f'style="height:52px;v-text-anchor:middle;width:534px;" arcsize="16%" strokecolor="{DEEP}" fillcolor="{DEEP}"><w:anchorlock/>'
         f'<center style="color:{CREAM};font-family:Arial,sans-serif;font-size:17px;font-weight:bold;">{esc(label)}</center>'
         f'</v:roundrect><![endif]--><!--[if !mso]><!-- --><a href="{esc(url)}" style="display: block; padding: 14px 20px; text-align: center; '
-        f'border-radius: 8px; background-color: {DEEP}; {_type(17, CREAM, 600, "24px")} text-decoration: none;">{esc(label)}</a><!--<![endif]-->'
+        f'border-radius: 8px; background-color: {DEEP}; {_type(17, CREAM, 600, "24px")} text-decoration: none; mso-hide: all;">{esc(label)}</a><!--<![endif]-->'
     )
 
 
 def _progress(c: Card | CourseState) -> str:
     if c.status == "signoff_needed":
-        return "Lessons done, sign-off needed"
+        return "Lessons done, sign-off needed" if c.lessons_total else "Sign-off needed"
     if c.status == "in_progress":
         return f"{c.lessons_done} of {c.lessons_total} lessons done"
     return "Not started" + (f", {c.lessons_total} lessons" if c.lessons_total > 1 else "")
@@ -164,12 +164,13 @@ def _page(*, subject: str, preheader: str, headline: str, lead_html: str, body_h
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">'
         f'<title>{esc(subject)}</title><!--[if !mso]><!-- --><link href="{esc(FONTS_URL)}" rel="stylesheet"><!--<![endif]-->'
+        '<!--[if mso]><style>h1,h2{font-family:Georgia,serif!important}p,td,a,span{font-family:Arial,sans-serif!important}</style><![endif]-->'
         '<style>:root{color-scheme:light only}@media (max-width:480px){.pad{padding-left:20px!important;padding-right:20px!important}'
         '.edge{padding-left:12px!important;padding-right:12px!important}.headline{font-size:32px!important}.tile{display:inline-block!important;width:50%!important;box-sizing:border-box!important;padding-bottom:8px!important}.title{font-size:21px!important}}</style></head>'
         f'<body style="margin: 0; padding: 0; background-color: {CREAM}; -webkit-text-size-adjust: 100%;">'
         f'<div style="display: none; max-height: 0; overflow: hidden; mso-hide: all;">{esc(preheader)}</div>'
         + _table(
-            '<tr><td align="center" class="edge" style="padding: 0 16px 48px 16px;"><!--[if mso]><table role="presentation" width="600"><tr><td><![endif]-->'
+            '<tr><td align="center" class="edge" style="padding: 0 16px 48px 16px;"><!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->'
             + _table(
                 f'<tr><td class="pad" style="padding: 52px 32px 52px 32px; {_type(16, DEEP, 600)}">{mark}</td></tr>'
                 f'<tr><td class="pad" style="padding: 0 32px 36px 32px;">'
@@ -227,7 +228,7 @@ def render_campaign(*, subject: str, intro: str, role_title: str, email: str, si
     help_html = (f'<h2 style="margin: 0 0 6px 0; {_type(20, CREAM, 600, "1.3", DISPLAY)}">{esc(help_title)}</h2><p style="margin: 0; {_type(16, CREAM)}">'
                  + esc(help_text).replace(esc(contact), f'<a href="mailto:{esc(contact)}" style="color: {CREAM}; text-decoration: underline;">{esc(contact)}</a>') + "</p>")
     why = f"You're getting this because {'these courses are' if len(blocks) > 1 else 'this course is'} required for your office. The reminders stop when you finish."
-    html = _page(subject=subject, preheader=" ".join(f"{b.due}. {b.progress}." for b in blocks[:1]), headline=headline, lead_html=lead,
+    html = _page(subject=subject, preheader=" ".join(f"{_one_line(b.card.title)}: {b.progress[:1].lower()}{b.progress[1:]}." for b in blocks), headline=headline, lead_html=lead,
                  body_html=first_html + "".join(b.html(Ctx()) for b in blocks), help_html=help_html,
                  footer_html=f'<p style="margin: 0; {_type(13, MUTED)}">{esc(why)}</p>', logo_url=logo_url)
     text = "\n\n".join(p for p in (headline, greeting, intro.strip(), first_text, *(b.text() for b in blocks), f"{help_title}\n{help_text}", why, ORG_NAME) if p)
@@ -250,10 +251,16 @@ def render_escalation(*, campaign_name: str, rows: list[Person], counts: dict[st
     name = _one_line(campaign_name)
     total = sum(counts.get(key, 0) for key, _, _ in COUNT_LABELS)
     people = sorted((p for p in rows if p.owed), key=lambda p: (p.signed_in, p.role_title or p.email, p.email))
+    finished = counts.get("finished", 0)
+    if len(people) != total - finished:
+        raise ValueError("counts do not match the people listed")
     if people:
-        headline = f"{len(people)} of {total} {'person has' if total == 1 else 'people have'} courses to finish"
+        headline = f"{len(people)} of {total} {'person' if total == 1 else 'people'} still {'has' if len(people) == 1 else 'have'} courses to finish"
         lead = f"Here is where the “{name}” campaign stands today. Everyone who still has a course to finish is listed below."
         subject = f"{name}: {len(people)} of {total} still to finish"
+    elif not total:  # no usable course, or the filter reaches nobody: never report that as done
+        headline, subject = "Nobody is in this campaign right now", f"{name}: nobody in the campaign"
+        lead = f"The “{name}” campaign has no one to remind. Check its courses and people."
     else:
         headline, lead, subject = "Everyone has finished", f"Nobody in the “{name}” campaign has a course left to finish.", f"{name}: everyone has finished"
 
@@ -286,7 +293,10 @@ def render_escalation(*, campaign_name: str, rows: list[Person], counts: dict[st
         body += _table(items, f"margin: 0 0 24px 0; background-color: {CARD}; border: 1px solid {LINE}; border-radius: 16px;")
     body += f'<div style="padding: 0 0 8px 0;">{_button("Open the campaign", url)}</div>'
 
-    greeting, why = "Assalamo Alaikum,", "You're getting this because you were chosen to follow this campaign. It contains names, so please don't forward it."
+    greeting = "Assalamo Alaikum,"
+    why = "You're getting this because you were chosen to follow this campaign."
+    if people:
+        why += " It contains names, so please don't forward it."
     html = _page(
         subject=subject, preheader=lead, headline=headline,
         lead_html=f'<p style="margin: 0; {_type(17)}">{greeting}</p><p style="margin: 10px 0 0 0; {_type(17)}">{esc(lead)}</p>',

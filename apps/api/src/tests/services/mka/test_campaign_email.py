@@ -69,6 +69,8 @@ def test_first_time_block_only_when_never_signed_in():
     new, known = mail([card()], signed_in=False), mail([card()])
     for body in (new.html, new.text):
         assert body.index("Choose Google") < body.index("Protect member information.") and "taleem@mkausa.org" in body
+    assert "won't show this course." in new.text
+    assert "won't show these courses." in mail([card(), card(**SIGNOFF)], signed_in=False).text
     assert "Choose Google" not in known.html + known.text and "taleem@mkausa.org" not in known.html + known.text
 
 
@@ -140,6 +142,47 @@ def test_escalation_lists_role_titles():
     assert "p3@mkausa.org. Never signed in" in out.text
     assert "Mohtamim Umumi" not in out.text + out.html  # finished
     assert out.text.index("p2@") < out.text.index("p1@")  # never signed in comes first
+
+
+def test_signoff_only_course_does_not_claim_lessons():
+    only = dict(status="signoff_needed", lessons_total=0)
+    out, lead = mail([card(**only)], signed_in=False), leaders([person(1, "Sadr", False, CourseState(1, "Cyber", DUE, "signoff_needed", 0, 0))], dict(never_signed_in=1))
+    for body in (out.html, out.text, lead.html, lead.text):
+        assert "essons done" not in body and "ign-off needed" in body
+
+
+HOSTILE = '"><script>x</script>'
+HOSTILE_HTML = "&quot;&gt;&lt;script&gt;x&lt;/script&gt;"
+
+
+@pytest.mark.parametrize("kw, where", [
+    (dict(subject=HOSTILE), 1), (dict(contact=HOSTILE), 2), (dict(logo_url=HOSTILE), 1), (dict(intro=HOSTILE), 1),
+    (dict(cards=[card(url=HOSTILE)]), 2), (dict(cards=[card(image_url=HOSTILE)]), 1), (dict(cards=[card(title=HOSTILE)]), 3),
+])
+def test_every_field_is_escaped(kw, where):
+    """``where``: how many places show the value (link and Outlook button, title and hidden preview line, ...)."""
+    html = mail(**{"cards": [card()], **kw}).html
+    assert "<script" not in html and html.count(HOSTILE_HTML) == where
+
+
+def test_escalation_escapes_everything_and_keeps_one_line_subject():
+    rows = [Person(1, HOSTILE, HOSTILE, None, True, (state(title=HOSTILE),))]
+    out = ce.render_escalation(campaign_name=f"A\r\nBcc: {HOSTILE}", rows=rows, counts=dict(not_started=1), today=TODAY, url=HOSTILE)
+    assert "<script" not in out.html and out.html.count(HOSTILE_HTML) == 7  # title, preview, lead, name, course, two links
+    assert "\n" not in out.subject and "\r" not in out.subject
+
+
+def test_escalation_with_nobody_is_not_reported_as_finished():
+    out = leaders([], {})
+    assert "finished" not in out.subject and "Everyone has finished" not in out.html + out.text
+    assert "Nobody is in this campaign right now" in out.html
+    assert "don't forward" not in out.text
+
+
+@pytest.mark.parametrize("rows, counts", [([], dict(never_signed_in=2)), (ROWS, dict(finished=4)), (ROWS[:1], COUNTS)])
+def test_escalation_refuses_counts_that_disagree(rows, counts):
+    with pytest.raises(ValueError):
+        leaders(rows, counts)
 
 
 def test_golden_escalation():
