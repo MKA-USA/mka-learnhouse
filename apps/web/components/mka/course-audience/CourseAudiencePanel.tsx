@@ -9,6 +9,7 @@ import { useLHSession } from '@components/Contexts/LHSessionContext'
 import { useOrg } from '@components/Contexts/OrgContext'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -19,6 +20,7 @@ import {
   previewCourseAudience,
   removeCourseAudience,
   saveCourseAudience,
+  saveCourseDue,
   type CourseAudienceKind,
   type CourseAudienceMode,
   type CustomRule,
@@ -30,6 +32,9 @@ import {
   confirmText,
   draftFromState,
   draftsEqual,
+  dueText,
+  dueView,
+  localDay,
   manualGroupsText,
   needsEnrollConfirm,
   normalizeOptions,
@@ -118,6 +123,7 @@ function Panel() {
     onError: (e) => toast.error(errMsg(e)),
   })
 
+  const due = dueView(stateQ.data)
   const hasAudience = !!saved
   // While an audience is set, the upstream Public / Users-only cards (next sibling) must not be usable: clicking
   // Public would bypass the audience. Done from here so no further upstream edit is needed.
@@ -199,6 +205,8 @@ function Panel() {
             </RadioGroup>
           </fieldset>
 
+          {due && <DueDate key={courseUuid} courseUuid={courseUuid} token={token} dueOn={due.dueOn} canSet={due.canSet} disabled={busy} />}
+
           <div aria-live="polite" className="rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-700">
             {error ? 'Choose a filter to see who matches.' : preview ? (
               <>
@@ -247,6 +255,48 @@ function Panel() {
         </DialogContent>
       </Dialog>
     </section>
+  )
+}
+
+// Saved on its own, so changing a date never re-enrolls anyone.
+function DueDate({ courseUuid, token, dueOn, canSet, disabled }: { courseUuid: string; token?: string; dueOn: string | null; canSet: boolean; disabled: boolean }) {
+  const qc = useQueryClient()
+  // null = untouched; a typed value survives a failed save.
+  const [typed, setTyped] = useState<string | null>(null)
+  const value = typed ?? dueOn ?? ''
+  const dueM = useMutation({
+    mutationFn: (next: string | null) => saveCourseDue(courseUuid, next, token),
+    onSuccess: (r) => {
+      toast.success(r.due_on ? 'Due date saved.' : 'Due date cleared.')
+      qc.setQueryData(['mka-course-audience', courseUuid], (s: object | undefined) => s && { ...s, due_on: r.due_on })
+      qc.invalidateQueries({ queryKey: ['mka-course-audience', courseUuid] }) // drops any older in-flight read
+      setTyped(null)
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  })
+  const text = <p className="text-xs text-gray-500">{dueText(dueOn, localDay())}</p>
+  if (!canSet) return text
+  const busy = disabled || dueM.isPending
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (value && value !== dueOn) dueM.mutate(value)
+      }}
+    >
+      <Label htmlFor="mka-aud-due" className="text-sm font-medium text-gray-800">Due date</Label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input id="mka-aud-due" type="date" className="w-auto" value={value} onChange={(e) => setTyped(e.target.value)} disabled={busy} />
+        <Button type="submit" variant="outline" disabled={busy || !value || value === dueOn}>
+          {dueM.isPending ? 'Saving...' : 'Save due date'}
+        </Button>
+        {dueOn && (
+          <Button type="button" variant="outline" onClick={() => dueM.mutate(null)} disabled={busy}>Clear due date</Button>
+        )}
+      </div>
+      {text}
+    </form>
   )
 }
 

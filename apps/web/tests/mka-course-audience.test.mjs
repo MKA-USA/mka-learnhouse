@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   DEFAULT_DRAFT, buildPayload, confirmText, draftFromState, draftsEqual, needsEnrollConfirm,
   normalizeOptions, previewText, canSave, manualGroupsText, resultText, sampleText, toggleValue, validateDraft,
+  dueText, dueView, localDay,
 } from "../components/mka/course-audience/logic.ts";
-import { detailText } from "../services/mka/courseAudience.ts";
+import { detailText, saveCourseDue } from "../services/mka/courseAudience.ts";
 import { mkaCourseAudienceEnabled } from "../services/mka/courseAudienceFlag.ts";
 
 const rule = (o = {}) => ({ departments: [], levels: [], roles: [], ...o });
@@ -129,5 +130,52 @@ describe("canSave / errors / new fields", () => {
     expect(manualGroupsText(1)).toBe("1 manually linked group also restricts access");
     expect(manualGroupsText(3)).toBe("3 manually linked groups also restrict access");
     expect(resultText({ enrolled: 0, enroll_queued: 7, memberships_added: 0, memberships_removed: 0, matched_count: 7 })).toContain("7 enrollments queued");
+  });
+});
+
+describe("dueText", () => {
+  test("upcoming, today, past, none", () => {
+    expect(dueText("2027-01-31", "2027-01-21")).toBe("Due January 31, 2027 (10 days left)");
+    expect(dueText("2027-01-31", "2027-01-30")).toBe("Due January 31, 2027 (1 day left)");
+    expect(dueText("2027-01-31", "2027-01-31")).toBe("Due today");
+    expect(dueText("2027-01-31", "2027-02-02")).toBe("Was due January 31, 2027");
+    expect(dueText(null, "2027-01-21")).toBe("No due date");
+  });
+  test("whole days across month, year and DST boundaries", () => {
+    expect(dueText("2027-03-15", "2027-03-13")).toBe("Due March 15, 2027 (2 days left)");
+    expect(dueText("2027-01-01", "2026-12-31")).toBe("Due January 1, 2027 (1 day left)");
+  });
+  test("localDay is the viewer's calendar date, zero padded", () => {
+    expect(localDay(new Date(2027, 0, 5, 23, 59))).toBe("2027-01-05");
+    expect(localDay(new Date(2027, 11, 31, 0, 0))).toBe("2027-12-31");
+  });
+});
+
+describe("dueView", () => {
+  const state = (o = {}) => ({ audience: "everyone", mode: "required", rule: {}, usergroup_id: 1, matched_count: 1, ...o });
+  test("only for a saved required audience", () => {
+    expect(dueView(undefined)).toBeNull();
+    expect(dueView({ audience: null })).toBeNull();
+    expect(dueView(state({ mode: "optin", due_on: "2027-01-31", can_set_due: true }))).toBeNull();
+    expect(dueView(state({ due_on: "2027-01-31", can_set_due: true }))).toEqual({ dueOn: "2027-01-31", canSet: true });
+  });
+  test("missing fields mean no date and read-only", () => {
+    expect(dueView(state())).toEqual({ dueOn: null, canSet: false });
+  });
+});
+
+describe("saveCourseDue", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+  test("PUTs the date or null to the due endpoint", async () => {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push([String(url), init.method, init.body]);
+      return Response.json(JSON.parse(init.body));
+    };
+    expect(await saveCourseDue("course_1", "2027-01-31", "t")).toEqual({ due_on: "2027-01-31" });
+    expect(await saveCourseDue("course_1", null, "t")).toEqual({ due_on: null });
+    expect(calls[0][0]).toEndWith("mka/courses/course_1/audience/due");
+    expect(calls.map((c) => [c[1], c[2]])).toEqual([["PUT", '{"due_on":"2027-01-31"}'], ["PUT", '{"due_on":null}']]);
   });
 });

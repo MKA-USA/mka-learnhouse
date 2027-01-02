@@ -11,7 +11,7 @@ export type CourseAudienceBody = { audience: CourseAudienceKind; mode: CourseAud
 
 export type CourseAudienceState =
   | { audience: null }
-  | { audience: CourseAudienceKind; mode: CourseAudienceMode; rule: Partial<CustomRule> | null; usergroup_id: number | null; matched_count: number; manual_group_count?: number }
+  | { audience: CourseAudienceKind; mode: CourseAudienceMode; rule: Partial<CustomRule> | null; usergroup_id: number | null; matched_count: number; manual_group_count?: number; due_on?: string | null; can_set_due?: boolean }
 
 export type AudiencePreview = {
   matched_count: number
@@ -72,6 +72,10 @@ export const saveCourseAudience = (courseUuid: string, body: CourseAudienceBody,
 
 export const removeCourseAudience = (courseUuid: string, token?: string) =>
   request<unknown>('DELETE', `${enc(courseUuid)}/audience`, null, token)
+
+/** Org admins only; null clears the date. */
+export const saveCourseDue = (courseUuid: string, dueOn: string | null, token?: string) =>
+  request<{ due_on: string | null }>('PUT', `${enc(courseUuid)}/audience/due`, { due_on: dueOn }, token)
 
 export const fetchCourseAudienceOptions = (orgId: number, token?: string) =>
   request<RawOptions>('GET', `audience/options?org_id=${enc(String(orgId))}`, null, token)
