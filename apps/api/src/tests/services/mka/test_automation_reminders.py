@@ -318,6 +318,13 @@ async def test_sends_run_off_the_event_loop(db, org, world, transport, on, test_
 # --- digest -------------------------------------------------------------------------------------------------
 
 
+def test_links_have_no_org_path(monkeypatch):
+    """This site serves one organization at its root: /orgs/<slug>/... is a 404 there."""
+    monkeypatch.setattr(rem.email_utils, "_configured_frontend_base_url", lambda: "https://ilm.example.org")
+    assert rem._links_url() == "https://ilm.example.org/courses"
+    assert rem._members_url() == "https://ilm.example.org/dash/compliance/members"
+
+
 async def test_digest_only_on_mondays(db, org, world, transport, on, test_mode):
     sun = await go(db, utc(2026, 11, 15), org, dry_run=False, kind="digest")
     assert sun["digest"] == {"ran": False, "reason": "not_a_monday"}

@@ -102,14 +102,14 @@ def cycle_today(now: datetime) -> date:
     return aware.astimezone(cfg.cycle_tz()).date()
 
 
-def _links_url(org_slug: str) -> Optional[str]:
+def _links_url() -> Optional[str]:
     base = email_utils._configured_frontend_base_url()
-    return f"{base}/orgs/{org_slug}/courses" if base else None
+    return f"{base}/courses" if base else None
 
 
-def _members_url(org_slug: str) -> Optional[str]:
+def _members_url() -> Optional[str]:
     base = email_utils._configured_frontend_base_url()
-    return f"{base}/orgs/{org_slug}/dash/compliance/members" if base else None
+    return f"{base}/dash/compliance/members" if base else None
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -440,7 +440,7 @@ async def _send_digests(
               "time_budget_hit": False}
     # Plain values, read BEFORE the auto-confirm below: its failure path rolls the session back, which expires every
     # loaded ORM object, and an async session cannot lazy-load them again (MissingGreenlet).
-    org_id, org_slug, cycle_id, cycle_label = org.id, org.slug, cycle.id, cycle.label
+    org_id, cycle_id, cycle_label = org.id, cycle.id, cycle.label
     targets = digest_targets(ds.roster, excluded)
     fails = await failing_addresses(db, org_id, test_mode=current_mode_is_test(), now=now)  # type: ignore[arg-type]
     failing = frozenset(e for e, n in fails.items() if n >= cfg.reminder_max_address_failures())
@@ -459,7 +459,7 @@ async def _send_digests(
     claim_members = await member_queue.pending_claim_members(db, org_id)  # type: ignore[arg-type]  # one query per run
     overdue_members = await member_queue.overdue_contest_members(db, org_id)  # type: ignore[arg-type]
     flagged_members = await member_queue.flagged_members(db, org_id)  # type: ignore[arg-type]
-    members_url = _members_url(org_slug)
+    members_url = _members_url()
     for index, target in enumerate(targets):
         if target.claims_only:
             view, nudge = {}, []
@@ -552,7 +552,7 @@ async def run_org(
             if wanted:
                 out[k] = {"ran": False, "reason": "feature_off", "disabled_reason": "feature_off"}
         return out
-    url = _links_url(org.slug)
+    url = _links_url()
     if not url:
         for k, wanted in (("reminder", want_reminder), ("digest", want_digest)):
             if wanted:
@@ -705,7 +705,7 @@ async def remind_course(
         raise ManualRemindBlocked(429, "This course was already reminded in the last 24 hours", max(wait, 1))
     if not dry_run and not cfg.reminders_enabled():
         raise ManualRemindBlocked(409, "Reminders are not switched on")
-    url = _links_url(org.slug)
+    url = _links_url()
     if not url:
         raise ManualRemindBlocked(409, "Reminders are not configured")
 
