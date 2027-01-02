@@ -100,7 +100,7 @@ An older image does not know the campaigns migration, and its API **refuses to s
    ```
    `mka_20261219_byok` is the revision before campaigns. If the image you are going back to is older than that, use the result of `uv run alembic heads` in that image.
 3. Redeploy the old image straight away. Restarting the new one applies the migration again.
-4. Check `GET /api/v1/mka/health/schema`. Disable the campaigns cron workflow (`gh workflow disable`) until campaigns are released again: the old image has no endpoint for it.
+4. Check `GET /api/v1/mka/health/schema`. Disable the campaigns cron workflow (`gh workflow disable "MKA Campaigns Cron" -R MKA-USA/mka-learnhouse`) until campaigns are released again: the old image has no endpoint for it.
 
 The campaign tables stay, and deploying the new image again uses them as they are. **Never run `alembic downgrade`**: it drops campaigns, due dates and who has been emailed.
 
