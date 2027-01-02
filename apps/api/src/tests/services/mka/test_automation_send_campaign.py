@@ -109,6 +109,25 @@ async def test_full_page_without_body_tag_still_shows_the_banner(db, org, transp
     assert NOTE in banner and body.replace(banner, "") == page
 
 
+@pytest.mark.parametrize("head,opening", [
+    ("<head><title>Fix the <body> tag</title></head>", "<body>"),
+    ("<head><style>/* <body> */</style></head>", "<body>"),
+    ('<head><script type="text/x">"<body>"</script></head>', "<body>"),
+    ("<head><TITLE>a <!-- b</TITLE></head>", "<body><!-- c -->"),  # a "<!--" in a title opens no comment
+    ("<head><!-- <title> --></head>", "<body><title>t</title>"),  # a "<title>" in a comment opens no title
+    ("<head><title>a </head> b</title></head>", ""),
+    ("<head><style>/* </head> */</style></head>", ""),
+])
+async def test_tags_written_as_text_do_not_take_the_banner(db, org, transport, test_to, head, opening):
+    before = f"<!DOCTYPE html><html>{head}"
+    if opening:
+        before, after = before + "<body>", opening.removeprefix("<body>") + "<p>Hi</p></body></html>"
+    else:
+        after = "<p>Hi</p></html>"
+    await deliver(db, org, html_body=before + after)
+    assert transport.calls[0]["body"] == before + send._test_banner(REAL) + after
+
+
 @pytest.mark.parametrize("fragment", ["<p>Hi</p>", "<p>about the &lt;html&gt; and <body> tags</p>"])
 async def test_fragments_keep_the_banner_in_front(db, org, transport, test_to, fragment):
     await deliver(db, org, html_body=fragment)

@@ -6,8 +6,9 @@ Nothing else in the codebase may call ``send_email`` for automation mail; seams 
 1. **Kill switch.** A real send needs the master switch AND the per-kind feature flag. Otherwise ``disabled``:
    no log row, no transport.
 2. **Test-mode redirect.** When ``MKA_AUTOMATION_TEST_RECIPIENT`` is set the recipient is replaced, the subject is
-   prefixed ``[TEST -> <intended>]`` and ``test_mode`` is recorded. No caller header survives test mode (no
-   Reply-To/Cc/Bcc/List-*), so no other address can be contacted. A set-but-malformed test recipient REFUSES the
+   prefixed ``[TEST -> <intended>]`` and ``test_mode`` is recorded. The HTML gets a visible banner naming the
+   intended address (inside ``<body>`` of a full page) and a text part starts with the same notice. No caller header
+   survives test mode (no Reply-To/Cc/Bcc/List-*), so no other address can be contacted. A set-but-malformed test recipient REFUSES the
    send (it must never degrade into "no test mode"). Test sends live in their own dedupe namespace (``test:``
    prefix) so a review run can never mark a real send as "already handled".
 3. **Dry run** (the default). Returns what WOULD be sent. It touches neither the send log nor the transport and
@@ -331,7 +332,10 @@ def _safe_headers(headers: Optional[dict], test_mode: bool, contact: str) -> dic
 
 
 _FULL_PAGE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html)\b", re.IGNORECASE | re.DOTALL)
-_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Markup where a tag is only text. ONE pattern, so whichever opens first wins: a "<!--" inside a title opens no comment.
+_NOT_MARKUP = re.compile(
+    r"""<!--.*?-->|<(title|style|script)(?![\w-])(?:"[^"]*"|'[^']*'|[^>"'])*>.*?</\1\s*>""", re.IGNORECASE | re.DOTALL
+)
 # Where the banner goes in a full page, best first. Quoted attribute values may contain ">".
 _BANNER_AFTER = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -360,8 +364,8 @@ def _with_test_banner(html_body: str, intended: str) -> str:
     banner = _test_banner(intended)
     if not _FULL_PAGE.match(html_body):
         return banner + html_body
-    # Blank out comments (same length, so positions still fit): mail templates hide tags in conditional comments.
-    visible = _COMMENT.sub(lambda m: " " * len(m.group()), html_body)
+    # Blank them out at the same length, so positions found here still fit the original.
+    visible = _NOT_MARKUP.sub(lambda m: " " * len(m.group()), html_body)
     for pattern in _BANNER_AFTER:
         if found := pattern.search(visible):
             return html_body[: found.end()] + banner + html_body[found.end() :]
