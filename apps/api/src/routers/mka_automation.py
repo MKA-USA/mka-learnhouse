@@ -112,3 +112,8 @@ router.include_router(_member_retention_router)
 from src.routers.mka_goal_snapshots import router as _goal_snapshots_router  # noqa: E402
 
 router.include_router(_goal_snapshots_router)
+
+# --- course campaigns ---
+from src.routers.mka_campaigns import cron_router as _campaigns_cron_router  # noqa: E402
+
+router.include_router(_campaigns_cron_router)

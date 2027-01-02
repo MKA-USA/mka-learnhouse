@@ -47,6 +47,7 @@ from src.services.mka.automation_gdpr import is_role_mailbox
 from src.services.mka.automation_send import (
     SCHEDULED_KEY_PREFIX,
     SendBudget,
+    campaign_emails_on,
     current_iso_week,
     current_mode_is_test,
     failing_addresses,
@@ -272,7 +273,9 @@ async def select_pending(
                     any_last[e] = last
     else:
         any_last = await reminder_rows_by_person(db, org_id, key_like="%", test_mode=test_mode)
-    cooled = {e for e, last in any_last.items() if last is not None and last > cool_cut} - excluded_people
+    cooled = {e for e, last in any_last.items() if last is not None and last > cool_cut}
+    # A real course campaign email today also blocks a reminder today (campaign spec); a test-mode one reached nobody.
+    cooled = (cooled | await campaign_emails_on(db, org_id, today, test_mode=False)) - excluded_people
     fails = await failing_addresses(db, org_id, test_mode=test_mode, now=now)
     limit = cfg.reminder_max_address_failures()
     quarantined = {e for e in people if e not in excluded_people and e not in cooled and fails.get(e, 0) >= limit}

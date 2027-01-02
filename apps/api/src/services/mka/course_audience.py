@@ -150,18 +150,21 @@ def _name(first: str | None, last: str | None) -> str:
     return f"{first or ''} {last or ''}".strip()
 
 
-async def members(db: AsyncSession, org_id: int) -> list[tuple]:
-    """(user_id, name, email, trusted viewer | None) for EVERY member of the org. Reads only."""
-    rows = (
-        await db.execute(
-            select(User, MkaUserAttributes)
-            .join(UserOrganization, UserOrganization.user_id == User.id)  # type: ignore[arg-type]
-            .outerjoin(MkaUserAttributes, MkaUserAttributes.user_id == User.id)  # type: ignore[arg-type]
-            .where(UserOrganization.org_id == org_id)
-            .order_by(User.id)  # type: ignore[arg-type]
-        )
-    ).all()
+async def members(db: AsyncSession, org_id: int, user_id: int | None = None) -> list[tuple]:
+    """(user_id, name, email, trusted viewer | None) for EVERY member of the org, or only ``user_id`` read afresh from
+    the database. Reads only."""
+    query = (
+        select(User, MkaUserAttributes)
+        .join(UserOrganization, UserOrganization.user_id == User.id)  # type: ignore[arg-type]
+        .outerjoin(MkaUserAttributes, MkaUserAttributes.user_id == User.id)  # type: ignore[arg-type]
+        .where(UserOrganization.org_id == org_id)
+        .order_by(User.id)  # type: ignore[arg-type]
+    )
     org_users = select(UserOrganization.user_id).where(UserOrganization.org_id == org_id)
+    if user_id is not None:
+        query = query.where(User.id == user_id).execution_options(populate_existing=True)
+        org_users = org_users.where(UserOrganization.user_id == user_id)
+    rows = (await db.execute(query)).all()
     counts = dict(
         (
             await db.execute(

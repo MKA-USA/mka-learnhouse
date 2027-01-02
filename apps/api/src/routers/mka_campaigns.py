@@ -5,6 +5,9 @@ Every route takes ``?org_id=`` and decides with ``campaign_access.resolve_access
 * ``GET /access`` answers any signed-in person, so the menu can use it.
 * ``GET /course-image/{course_uuid}.jpg`` needs no sign-in: mail clients fetch it.
 
+``cron_router`` is the scheduler's daily run; ``routers/mka_automation.py`` mounts it at /mka/automation/campaigns/run,
+where ``X-MKA-Cron-Secret`` is the only gate.
+
 Drafting, approving and reading work while the campaigns switch is off; only sending depends on it.
 """
 
@@ -19,11 +22,13 @@ from src.core.events.database import get_db_session
 from src.db.users import APITokenUser, BackofficeAPITokenUser
 from src.security.auth import get_authenticated_user
 from src.services.mka import automation_config as cfg
-from src.services.mka import campaign_access, campaigns as svc, campaigns_image
+from src.services.mka import campaign_access, campaign_run, campaigns as svc, campaigns_image
 from src.services.mka import campaign_people as cp
+from src.services.mka.automation_auth import require_cron_secret
 from src.services.mka.campaign_access import Access
 
 router = APIRouter()
+cron_router = APIRouter()
 
 NO_STORE = "private, no-store"
 MAX_DB_INT = 2_147_483_647
@@ -296,6 +301,15 @@ async def api_resume(
     return await _after(db_session, access, campaign_uuid)
 
 
+@router.post("/{campaign_uuid}/send-now")
+async def api_send_now(
+    campaign_uuid: str = CampaignUuid, access: Access = Depends(_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """One short batch of today's emails; call again while ``remaining`` and ``sent`` are both above 0."""
+    return await campaign_run.send_now(db_session, await svc.get_campaign(db_session, access, campaign_uuid))
+
+
 @router.post("/{campaign_uuid}/cancel")
 async def api_cancel(
     body: VersionIn, campaign_uuid: str = CampaignUuid, access: Access = Depends(_admin),
@@ -329,3 +343,15 @@ async def api_results_csv(
             "Content-Disposition": f'attachment; filename="campaign-{campaign.id}.csv"',
         },
     )
+
+
+@cron_router.post("/campaigns/run", dependencies=[Depends(require_cron_secret)])
+async def api_run_campaigns(
+    response: Response,
+    dry_run: bool = Query(True, description="Preview only (default). A real send needs dry_run=false."),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Today's campaign emails for every org; counts only. Bounded and resumable: call again while ``remaining`` is
+    above 0 or ``stop_reason`` is a limit (with ``remaining`` 0 only leaders' escalations are left)."""
+    response.headers["Cache-Control"] = NO_STORE
+    return await campaign_run.run_all(db_session, dry_run=dry_run)

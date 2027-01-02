@@ -179,6 +179,11 @@ def manual_dedupe_key(course_id: int, iso_week: str, email: str) -> str:
 SCHEDULED_KEY_PREFIX = "reminder:"
 
 
+def campaign_dedupe_key(day: date, email: str) -> str:
+    """One campaign email per person per day, whatever campaigns it covers."""
+    return f"campaign:{day.isoformat()}:{email.strip().lower()}"
+
+
 def week_window_utc(iso_week: str) -> tuple[datetime, datetime]:
     m = _ISO_WEEK.match(iso_week or "")
     if not m:
@@ -238,12 +243,14 @@ async def _previous_failures(db: AsyncSession, org_id: int, kind: str, key: str)
     return _fail_count(error)
 
 
-async def failing_addresses(db: AsyncSession, org_id: int, *, test_mode: bool, now: datetime) -> dict:
-    """``{intended_email: failed attempts in the last 7 days}`` for reminder sends (scheduled and manual) in the
-    current mode. Used to quarantine addresses that keep being rejected and to order the others first (review N1)."""
+async def failing_addresses(
+    db: AsyncSession, org_id: int, *, test_mode: bool, now: datetime, kinds: tuple[str, ...] = ("reminder",)
+) -> dict:
+    """``{intended_email: failed attempts in the last 7 days}`` for sends of ``kinds`` (default: reminders, scheduled
+    and manual) in the current mode. Used to quarantine addresses that keep being rejected and to order the others first (review N1)."""
     since = (now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now) - FAILURE_WINDOW
     stmt = select(MkaAutomationSendLog.intended_email, MkaAutomationSendLog.error).where(
-        MkaAutomationSendLog.org_id == org_id, MkaAutomationSendLog.kind == "reminder",
+        MkaAutomationSendLog.org_id == org_id, MkaAutomationSendLog.kind.in_(kinds),  # type: ignore[attr-defined]
         MkaAutomationSendLog.status == "failed", MkaAutomationSendLog.test_mode == test_mode,
         MkaAutomationSendLog.created_at >= since,
     )
@@ -282,6 +289,19 @@ async def reminder_rows_by_person(
     if since is not None:
         stmt = stmt.where(MkaAutomationSendLog.created_at >= since)
     return {email: last for email, last in (await db.execute(stmt)).all()}
+
+
+async def campaign_emails_on(db: AsyncSession, org_id: int, day: date, *, test_mode: bool) -> set[str]:
+    """Addresses whose campaign email of ``day`` was sent, or is claimed and may have been, in the given mode."""
+    key = (TEST_KEY_PREFIX if test_mode else "") + campaign_dedupe_key(day, "%")
+    stmt = select(MkaAutomationSendLog.intended_email).where(
+        MkaAutomationSendLog.org_id == org_id,
+        MkaAutomationSendLog.kind == "campaign",
+        MkaAutomationSendLog.test_mode == test_mode,
+        MkaAutomationSendLog.dedupe_key.like(key),  # type: ignore[attr-defined]
+        MkaAutomationSendLog.status.in_(("queued", "sent", "suppressed")),  # type: ignore[attr-defined]
+    )
+    return set((await db.execute(stmt)).scalars().all())
 
 
 async def has_real_send(db: AsyncSession, org_id: int, kind: str, dedupe_key: str) -> bool:

@@ -3,7 +3,7 @@
 import csv
 import io
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +23,7 @@ from src.db.users import AnonymousUser, APITokenUser, PublicUser, User
 from src.security.api_token_utils import require_authenticated_user_or_api_token
 from src.security.auth import get_authenticated_user, get_current_user
 from src.services.email import pipeline as email_pipeline
+from src.services.mka import campaign_run
 from src.services.mka import campaigns as svc
 from src.services.mka import campaigns_image, compliance, course_audience
 from src.services.mka.campaign_people import CourseState, Person
@@ -959,3 +960,93 @@ async def test_launch_and_resume_refuse_nobody(db, world):
     await db.commit()
     r = await act(db, ADMIN, paused, "resume", expected_count=0)
     assert (r.status_code, r.json()["detail"]) == (422, "Nobody matches this campaign.")
+
+
+# --- the run: cron call and Send now ---------------------------------------------------------------------------
+
+RUN = "/api/v1/mka/automation/campaigns/run"
+NOON = datetime(2027, 1, 5, 17, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def running(monkeypatch, outbox):
+    monkeypatch.setattr(campaign_run, "current_instant", lambda: NOON)
+    monkeypatch.setenv("MKA_AUTOMATION_SEND_DELAY_SECONDS", "0")
+    monkeypatch.setenv("MKA_AUTOMATION_CRON_SECRET", "cron-for-tests")
+    return outbox
+
+
+async def cron(db, secret=None, **params):
+    headers = {"X-MKA-Cron-Secret": secret} if secret else {}
+    async with client(db, AnonymousUser()) as c:
+        return await c.post(RUN, params=params, headers=headers)
+
+
+async def test_run_needs_cron_secret(db, world, running, monkeypatch):
+    await launch(db, await create(db))
+    assert (await cron(db, dry_run="false")).status_code == 401
+    assert (await cron(db, "wrong", dry_run="false")).status_code == 401
+    monkeypatch.delenv("MKA_AUTOMATION_CRON_SECRET")
+    assert (await cron(db, "cron-for-tests", dry_run="false")).status_code == 503
+    assert running == []
+
+
+async def test_cron_run_previews_by_default_and_sends_when_told(db, world, running):
+    await launch(db, await create(db))
+    r = await cron(db, "cron-for-tests")
+    assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
+    assert (r.json()["dry_run"], r.json()["would_send"], r.json()["sent"]) == (True, ALL_COUNT, 0) and running == []
+    r = (await cron(db, "cron-for-tests", dry_run="false")).json()
+    assert (r["sent"], r["remaining"]) == (ALL_COUNT, 0) and len(running) == ALL_COUNT
+    assert "@" not in str(r)
+
+
+async def test_send_now_sends_in_short_batches(db, world, running, monkeypatch):
+    camp = await launch(db, await create(db))
+    monkeypatch.setattr(campaign_run, "SEND_NOW_MAX_SENDS", 2)
+    got = []
+    for _ in range(4):
+        r = await call(db, ADMIN, "POST", f"/{camp['campaign_uuid']}/send-now", {})
+        assert r.status_code == 200, r.text
+        got.append((r.json()["sent"], r.json()["remaining"]))
+    assert got == [(2, 3), (2, 1), (1, 0), (0, 0)]
+    assert len({m["to"] for m in running}) == len(running) == ALL_COUNT
+    rows = (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}/results")).json()
+    assert rows["history_totals"] == {"sent": ALL_COUNT}
+
+
+async def test_send_now_gives_each_call_a_short_budget(db, world, running, monkeypatch):
+    camp = await launch(db, await create(db))
+    monkeypatch.setenv("MKA_AUTOMATION_RUN_TIME_BUDGET_SECONDS", "3000")
+    seen = []
+
+    async def run_org(_db, _org_id, **kw):
+        seen.append(kw)
+        return {"sent": 0}
+
+    monkeypatch.setattr(campaign_run, "run_org", run_org)
+    await call(db, ADMIN, "POST", f"/{camp['campaign_uuid']}/send-now", {})
+    (kw,) = seen
+    assert kw["budget"].time_budget_seconds <= 20 and kw["budget"].max_sends <= 40
+    assert kw["only_campaign_id"] and kw["dry_run"] is False
+
+
+async def test_send_now_rules(db, world, running, monkeypatch):
+    camp = await create(db, HEAD)
+    path = f"/{camp['campaign_uuid']}/send-now"
+    for who in (HEAD, SADR, MOTAMID, MAINT, LEARNER, token()):
+        assert (await call(db, who, "POST", path, {})).status_code == 403
+    for bad in ("/nope/send-now", "/campaign_%00/send-now"):
+        assert (await call(db, ADMIN, "POST", bad, {})).status_code == 404
+    r = await call(db, ADMIN, "POST", path, {})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "bad_status" and r.json()["detail"]["message"]
+    await launch(db, camp)
+    for name in ("MKA_AUTOMATION_CAMPAIGNS_ENABLED", "MKA_AUTOMATION_ENABLED"):
+        with monkeypatch.context() as m:
+            m.delenv(name)
+            r = await call(db, ADMIN, "POST", path, {})
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "sending_off"
+    with monkeypatch.context() as m:
+        m.setattr(svc, "site_url", lambda: None)
+        assert (await call(db, ADMIN, "POST", path, {})).json()["detail"]["code"] == "no_site"
+    assert running == []

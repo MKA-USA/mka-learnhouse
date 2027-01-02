@@ -64,9 +64,10 @@ class _CourseFacts:
 
 
 async def _usable(
-    db: AsyncSession, org_id: int, course_ids: list[int]
+    db: AsyncSession, org_id: int, course_ids: list[int], day: date | None = None, *, fresh: bool = False
 ) -> tuple[dict[int, _CourseFacts], dict[int, int], list[int]]:
-    """(usable courses, published lessons per course, activity ids that are not lessons)."""
+    """(usable courses, published lessons per course, activity ids that are not lessons). ``day`` (default: today)
+    picks the compliance cycle; ``fresh`` overwrites rows this session already holds."""
     if not course_ids:
         return {}, {}, []
     rows = (
@@ -82,6 +83,7 @@ async def _usable(
                 MkaCourseAudience.mode == "required",
                 MkaCourseDue.org_id == org_id,
             )
+            .execution_options(populate_existing=fresh)
         )
     ).all()
     if not rows:
@@ -100,7 +102,7 @@ async def _usable(
         )
     ).all():
         carried.setdefault(link.course_id, []).append((cycle, link))
-    day = date.fromisoformat(compliance.today())
+    day = day or date.fromisoformat(compliance.today())
     signoff_of: dict[int, int | None] = {}
     for cid, pairs in carried.items():
         current = compliance_scope.current_cycle([c for c, _ in pairs], day)
@@ -135,10 +137,10 @@ async def _usable(
 
 
 async def usable_courses(
-    db: AsyncSession, org_id: int, course_ids: list[int]
+    db: AsyncSession, org_id: int, course_ids: list[int], day: date | None = None
 ) -> dict[int, tuple[Course, MkaCourseAudience, date]]:
     """The courses of ``course_ids`` a campaign can chase: published, required, dated, with a lesson or a sign-off."""
-    usable, _, _ = await _usable(db, org_id, course_ids)
+    usable, _, _ = await _usable(db, org_id, course_ids, day)
     return {cid: (f.course, f.audience, f.due_on) for cid, f in usable.items()}
 
 
@@ -176,12 +178,14 @@ def _status(signoff: bool, signed: bool, done: int, total: int) -> str:
 
 
 async def load_people(
-    db: AsyncSession, org_id: int, course_ids: list[int], people: dict, department: str | None = None
+    db: AsyncSession, org_id: int, course_ids: list[int], people: dict, department: str | None = None, *,
+    day: date | None = None, user_id: int | None = None,
 ) -> list[Person]:
     """Every person the filter and at least one usable course's audience reach, finished courses included.
-    ``department`` (a department head's own) is ANDed with ``people`` and cannot be widened by it."""
+    ``department`` (a department head's own) is ANDed with ``people`` and cannot be widened by it. ``user_id`` applies
+    the same rules to one person, read afresh; ``day`` is the day to judge by (default: today)."""
     wanted = _people_filter(people)
-    usable, totals, excluded = await _usable(db, org_id, course_ids)
+    usable, totals, excluded = await _usable(db, org_id, course_ids, day, fresh=user_id is not None)
     if not usable:
         return []
     compiled: dict[int, tuple[str, tuple | None]] = {}
@@ -190,7 +194,7 @@ async def load_people(
         compiled[cid] = (f.audience.audience, compile_rule(rule) if rule else None)
 
     found: list[tuple[int, str, dict, list[int]]] = []
-    for uid, _name, email, viewer in await course_audience.members(db, org_id):
+    for uid, _name, email, viewer in await course_audience.members(db, org_id, user_id):
         if viewer is None or not email.strip().lower().endswith(RECIPIENT_DOMAIN):
             continue
         if not any(viewer.get(k) for k in OFFICE_ATTRIBUTES):

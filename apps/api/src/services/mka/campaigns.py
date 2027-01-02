@@ -87,7 +87,7 @@ NO_SITE = "No site address is configured, so the email cannot be built."
 def require_site() -> str:
     site = site_url()
     if not site:
-        raise _conflict("no_site", NO_SITE)
+        raise conflict("no_site", NO_SITE)
     return site
 
 
@@ -102,6 +102,10 @@ async def card_images(db: AsyncSession, org_id: int, usable: dict, site: Optiona
             f"{site}/api/v1/mka/campaigns/course-image/{course.course_uuid}.jpg" if found else None
         )
     return images
+
+
+def logo_url(site: str) -> str:
+    return f"{site}/emails/mka/mka-usa-logo-dark.png"
 
 
 def cards_for(person: cp.Person, usable: dict, images: dict[int, Optional[str]], site: str) -> list[Card]:
@@ -124,7 +128,7 @@ def render_for(
     return render_campaign(
         subject=subject, intro=intro, role_title=person.role_title, email=person.email, signed_in=person.signed_in,
         cards=cards_for(person, usable, images, site), today=day, contact=CONTACT,
-        logo_url=f"{site}/emails/mka/mka-usa-logo-dark.png",
+        logo_url=logo_url(site),
     )
 
 
@@ -236,23 +240,23 @@ async def update_if_unchanged(db: AsyncSession, campaign, version: int, **values
     )
     if result.rowcount != 1:
         await db.rollback()
-        raise _conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
+        raise conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
     await db.commit()
 
 
-def _conflict(code: str, message: str, **extra) -> HTTPException:
+def conflict(code: str, message: str, **extra) -> HTTPException:
     return HTTPException(status_code=409, detail={"code": code, "message": message, **extra})
 
 
-def _require_status(campaign: MkaCampaign, allowed: Iterable[str]) -> None:
+def require_status(campaign: MkaCampaign, allowed: Iterable[str]) -> None:
     if campaign.status not in allowed:
-        raise _conflict("bad_status", f"Not possible while the campaign is {campaign.status}.")
+        raise conflict("bad_status", f"Not possible while the campaign is {campaign.status}.")
 
 
 async def edit(db: AsyncSession, access: Access, campaign: MkaCampaign, data: dict, version: int) -> None:
     """An admin's edit keeps the status (an active campaign uses it from the next send). A head's edit of anything
     already submitted goes back to draft and needs approval again."""
-    _require_status(campaign, ("draft", "pending_approval", "active", "paused"))
+    require_status(campaign, ("draft", "pending_approval", "active", "paused"))
     values = await content(db, access, data)
     if not access.is_admin and campaign.status != "draft":
         values.update(status="draft", approved_by=None, approved_audience=None)
@@ -264,24 +268,24 @@ async def _audience_count(db: AsyncSession, campaign: MkaCampaign, expected: int
     if not count:
         raise HTTPException(status_code=422, detail="Nobody matches this campaign.")
     if count != expected:
-        raise _conflict("count_changed", "The list of people changed. Check the new count.", audience_count=count)
+        raise conflict("count_changed", "The list of people changed. Check the new count.", audience_count=count)
     return count
 
 
 async def submit(db: AsyncSession, campaign: MkaCampaign, version: int) -> None:
-    _require_status(campaign, ("draft",))
+    require_status(campaign, ("draft",))
     await update_if_unchanged(db, campaign, version, status="pending_approval", review_note=None)
 
 
 async def send_back(db: AsyncSession, campaign: MkaCampaign, version: int, note: str) -> None:
-    _require_status(campaign, ("pending_approval",))
+    require_status(campaign, ("pending_approval",))
     await update_if_unchanged(db, campaign, version, status="draft", review_note=note or None)
 
 
 async def launch(db: AsyncSession, access: Access, campaign: MkaCampaign, version: int, expected: int) -> None:
-    _require_status(campaign, ("draft", "pending_approval"))
+    require_status(campaign, ("draft", "pending_approval"))
     if version != campaign.version:
-        raise _conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
+        raise conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
     day = today()
     usable = await cp.usable_courses(db, campaign.org_id, campaign.course_ids)
     if not any(due >= day for _course, _audience, due in usable.values()):
@@ -300,22 +304,22 @@ async def launch(db: AsyncSession, access: Access, campaign: MkaCampaign, versio
 
 
 async def pause(db: AsyncSession, campaign: MkaCampaign, version: int) -> None:
-    _require_status(campaign, ("active",))
+    require_status(campaign, ("active",))
     await update_if_unchanged(db, campaign, version, status="paused")
 
 
 async def resume(db: AsyncSession, access: Access, campaign: MkaCampaign, version: int, expected: int) -> None:
     """The admin confirms the audience as it is now; that becomes the approved number."""
-    _require_status(campaign, ("paused",))
+    require_status(campaign, ("paused",))
     if version != campaign.version:
-        raise _conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
+        raise conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
     count = await _audience_count(db, campaign, expected)
     approver = access.user_id
     await update_if_unchanged(db, campaign, version, status="active", approved_by=approver, approved_audience=count)
 
 
 async def cancel(db: AsyncSession, campaign: MkaCampaign, version: int) -> None:
-    _require_status(campaign, ("draft", "pending_approval", "active", "paused"))
+    require_status(campaign, ("draft", "pending_approval", "active", "paused"))
     await update_if_unchanged(db, campaign, version, status="cancelled")
 
 
@@ -465,7 +469,7 @@ async def send_test(db: AsyncSession, access: Access, campaign: MkaCampaign) -> 
         text_body=rendered.text, headers=HEADERS, dry_run=False,
     )
     if result.status == "disabled":
-        raise _conflict("sending_off", "Campaign email is switched off on this server.")
+        raise conflict("sending_off", "Campaign email is switched off on this server.")
     if result.status != "sent":
         raise HTTPException(status_code=502, detail="The test email could not be sent")
     return {"status": result.status, "to": result.to, "test_mode": result.test_mode}
