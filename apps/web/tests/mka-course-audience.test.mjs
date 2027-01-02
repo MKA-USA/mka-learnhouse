@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   DEFAULT_DRAFT, buildPayload, confirmText, draftFromState, draftsEqual, needsEnrollConfirm,
   normalizeOptions, previewText, canSave, manualGroupsText, resultText, sampleText, toggleValue, validateDraft,
-  dueText, dueView, localDay,
+  dueText, dueView, localDay, losesDueDate, DUE_LOSS_TEXT,
 } from "../components/mka/course-audience/logic.ts";
 import { detailText, saveCourseDue } from "../services/mka/courseAudience.ts";
 import { mkaCourseAudienceEnabled } from "../services/mka/courseAudienceFlag.ts";
@@ -177,5 +177,18 @@ describe("saveCourseDue", () => {
     expect(await saveCourseDue("course_1", null, "t")).toEqual({ due_on: null });
     expect(calls[0][0]).toEndWith("mka/courses/course_1/audience/due");
     expect(calls.map((c) => [c[1], c[2]])).toEqual([["PUT", '{"due_on":"2027-01-31"}'], ["PUT", '{"due_on":null}']]);
+  });
+});
+
+describe("losesDueDate", () => {
+  test("warns only when a saved due date would be deleted", () => {
+    expect(losesDueDate("2027-03-01", "optin")).toBe(true);
+    expect(losesDueDate("2027-03-01", null)).toBe(true); // the audience is removed
+    expect(losesDueDate("2027-03-01", "required")).toBe(false);
+    expect(losesDueDate(null, "optin")).toBe(false);
+    expect(losesDueDate(undefined, null)).toBe(false);
+  });
+  test("the warning says what is lost", () => {
+    expect(DUE_LOSS_TEXT).toBe("This course's due date will be deleted, and campaigns will stop emailing people about it.");
   });
 });

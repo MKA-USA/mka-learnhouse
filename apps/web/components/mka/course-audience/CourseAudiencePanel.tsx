@@ -26,6 +26,7 @@ import {
 } from '@services/mka/courseAudience'
 import {
   DEFAULT_DRAFT,
+  DUE_LOSS_TEXT,
   buildPayload,
   canSave,
   confirmText,
@@ -34,6 +35,7 @@ import {
   dueText,
   dueView,
   localDay,
+  losesDueDate,
   manualGroupsText,
   needsEnrollConfirm,
   normalizeOptions,
@@ -76,7 +78,8 @@ function Panel() {
   const draft = edited ?? saved ?? DEFAULT_DRAFT
   const setDraft: React.Dispatch<React.SetStateAction<Draft>> = (u) =>
     setEdited((cur) => (typeof u === 'function' ? u(cur ?? saved ?? DEFAULT_DRAFT) : u))
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  // What the open dialog confirms: enrolling people, or a save / removal that deletes the due date.
+  const [confirm, setConfirm] = useState<'enroll' | 'save' | 'remove' | null>(null)
 
   const error = validateDraft(draft)
   const payload = useMemo(() => buildPayload(draft), [draft])
@@ -100,14 +103,14 @@ function Panel() {
     mutationFn: () => saveCourseAudience(courseUuid!, payload, token),
     onSuccess: (r) => {
       toast.success(resultText(r))
-      setConfirmOpen(false)
+      setConfirm(null)
       setEdited(null)
       qc.invalidateQueries({ queryKey: stateKey })
       qc.invalidateQueries({ queryKey: ['course', courseUuid] })
       qc.invalidateQueries({ queryKey: ['mka-course-audience-preview', courseUuid] })
     },
     onError: (e) => {
-      setConfirmOpen(false)
+      setConfirm(null)
       toast.error(errMsg(e))
     },
   })
@@ -115,11 +118,15 @@ function Panel() {
     mutationFn: () => removeCourseAudience(courseUuid!, token),
     onSuccess: () => {
       toast.success('Audience removed. Existing enrollments were kept.')
+      setConfirm(null)
       setEdited(null)
       qc.invalidateQueries({ queryKey: stateKey })
       qc.invalidateQueries({ queryKey: ['course', courseUuid] })
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => {
+      setConfirm(null)
+      toast.error(errMsg(e))
+    },
   })
 
   const due = dueView(stateQ.data)
@@ -145,8 +152,13 @@ function Panel() {
   const saveAllowed = canSave(draft, !!preview, dirty || !saved)
   const onSave = () => {
     if (!saveAllowed) return
-    if (needsEnrollConfirm(draft, preview)) setConfirmOpen(true)
+    if (losesDueDate(due?.dueOn, draft.mode)) setConfirm('save')
+    else if (needsEnrollConfirm(draft, preview)) setConfirm('enroll')
     else saveM.mutate()
+  }
+  const onRemove = () => {
+    if (losesDueDate(due?.dueOn, null)) setConfirm('remove')
+    else removeM.mutate()
   }
 
   return (
@@ -231,7 +243,7 @@ function Panel() {
               {saveM.isPending ? 'Saving...' : saved ? 'Save audience' : 'Set audience'}
             </Button>
             {saved && (
-              <Button variant="outline" onClick={() => removeM.mutate()} disabled={busy}>
+              <Button variant="outline" onClick={onRemove} disabled={busy}>
                 {removeM.isPending ? 'Removing...' : 'Remove audience'}
               </Button>
             )}
@@ -239,17 +251,23 @@ function Panel() {
         </div>
       )}
 
-      <Dialog open={confirmOpen} onOpenChange={(o) => !saveM.isPending && setConfirmOpen(o)}>
+      <Dialog open={confirm !== null} onOpenChange={(o) => !o && !busy && setConfirm(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{preview ? confirmText(preview) : 'Enroll people now?'}</DialogTitle>
+            <DialogTitle>{confirm !== 'enroll' ? 'Delete the due date?' : preview ? confirmText(preview) : 'Enroll people now?'}</DialogTitle>
             <DialogDescription>
-              Required courses enroll everyone who matches right away. People who stop matching later are never un-enrolled.
+              {confirm !== 'enroll' ? DUE_LOSS_TEXT : 'Required courses enroll everyone who matches right away. People who stop matching later are never un-enrolled.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={saveM.isPending}>Cancel</Button>
-            <Button onClick={() => saveM.mutate()} disabled={saveM.isPending}>{saveM.isPending ? 'Enrolling...' : 'Enroll and save'}</Button>
+            <Button variant="outline" onClick={() => setConfirm(null)} disabled={busy}>Cancel</Button>
+            <Button onClick={() => (confirm === 'remove' ? removeM.mutate() : saveM.mutate())} disabled={busy}>
+              {confirm === 'enroll'
+                ? saveM.isPending ? 'Enrolling...' : 'Enroll and save'
+                : confirm === 'remove'
+                  ? removeM.isPending ? 'Removing...' : 'Delete date and remove'
+                  : saveM.isPending ? 'Saving...' : 'Delete date and save'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -286,7 +304,7 @@ function DueDate({ courseUuid, token, dueOn, canSet, disabled }: { courseUuid: s
     >
       <Label htmlFor="mka-aud-due" className="text-sm font-medium text-gray-800">Due date</Label>
       <div className="flex flex-wrap items-center gap-2">
-        <Input id="mka-aud-due" type="date" className="w-auto" value={value} onChange={(e) => setTyped(e.target.value)} disabled={busy} />
+        <Input id="mka-aud-due" type="date" className="w-auto" min={localDay()} value={value} onChange={(e) => setTyped(e.target.value)} disabled={busy} />
         <Button type="submit" variant="outline" disabled={busy || !value || value === dueOn}>
           {dueM.isPending && dueM.variables ? 'Saving...' : 'Save due date'}
         </Button>

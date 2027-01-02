@@ -109,6 +109,13 @@ export function dueView(state: CourseAudienceState | null | undefined): { dueOn:
   return { dueOn: state.due_on ?? null, canSet: state.can_set_due ?? false }
 }
 
+export const DUE_LOSS_TEXT = "This course's due date will be deleted, and campaigns will stop emailing people about it."
+
+/** Whether saving deletes a saved due date; ``nextMode`` null removes the audience. */
+export function losesDueDate(dueOn: string | null | undefined, nextMode: CourseAudienceMode | null): boolean {
+  return !!dueOn && nextMode !== 'required'
+}
+
 /** The viewer's local calendar date as YYYY-MM-DD. */
 export function localDay(d: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0')
