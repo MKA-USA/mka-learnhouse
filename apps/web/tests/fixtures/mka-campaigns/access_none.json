@@ -1,0 +1,9 @@
+{
+  "body": {
+    "can_view": false,
+    "department": null,
+    "is_admin": false,
+    "view_all": false
+  },
+  "status": 200
+}

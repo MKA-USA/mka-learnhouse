@@ -1,0 +1,159 @@
+{
+  "body": {
+    "counts": {
+      "finished": 0,
+      "in_progress": 0,
+      "never_signed_in": 5,
+      "not_started": 0
+    },
+    "history": [
+      {
+        "created_at": "2027-01-05T15:00:00",
+        "email": "t1@mkausa.org",
+        "error": "SMTPError",
+        "kind": "campaign",
+        "sent_at": null,
+        "status": "failed",
+        "test_mode": false
+      }
+    ],
+    "history_totals": {
+      "failed": 1
+    },
+    "history_truncated": false,
+    "outstanding": [
+      {
+        "courses": [
+          {
+            "course_id": 301,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 4,
+            "status": "not_started",
+            "title": "Cybersecurity"
+          },
+          {
+            "course_id": 101,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 3,
+            "status": "not_started",
+            "title": "General 2026-27"
+          }
+        ],
+        "department": "taleem",
+        "email": "t1@mkausa.org",
+        "group": "never_signed_in",
+        "role_title": "Nazim Taleem, Albany",
+        "signed_in": false,
+        "user_id": 60
+      },
+      {
+        "courses": [
+          {
+            "course_id": 301,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 4,
+            "status": "not_started",
+            "title": "Cybersecurity"
+          },
+          {
+            "course_id": 101,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 3,
+            "status": "not_started",
+            "title": "General 2026-27"
+          }
+        ],
+        "department": "taleem",
+        "email": "t2@mkausa.org",
+        "group": "never_signed_in",
+        "role_title": "Nazim Taleem, Albany",
+        "signed_in": false,
+        "user_id": 61
+      },
+      {
+        "courses": [
+          {
+            "course_id": 301,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 4,
+            "status": "not_started",
+            "title": "Cybersecurity"
+          },
+          {
+            "course_id": 101,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 3,
+            "status": "not_started",
+            "title": "General 2026-27"
+          }
+        ],
+        "department": "maal",
+        "email": "m1@mkausa.org",
+        "group": "never_signed_in",
+        "role_title": "Nazim Maal, Boston",
+        "signed_in": false,
+        "user_id": 62
+      },
+      {
+        "courses": [
+          {
+            "course_id": 301,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 4,
+            "status": "not_started",
+            "title": "Cybersecurity"
+          },
+          {
+            "course_id": 101,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 3,
+            "status": "not_started",
+            "title": "General 2026-27"
+          }
+        ],
+        "department": "taleem",
+        "email": "head@mkausa.org",
+        "group": "never_signed_in",
+        "role_title": "Mohtamim taleem",
+        "signed_in": false,
+        "user_id": 70
+      },
+      {
+        "courses": [
+          {
+            "course_id": 301,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 4,
+            "status": "not_started",
+            "title": "Cybersecurity"
+          },
+          {
+            "course_id": 101,
+            "due_on": "2027-01-31",
+            "lessons_done": 0,
+            "lessons_total": 3,
+            "status": "not_started",
+            "title": "General 2026-27"
+          }
+        ],
+        "department": "taleem",
+        "email": "maint.head@mkausa.org",
+        "group": "never_signed_in",
+        "role_title": "Mohtamim taleem",
+        "signed_in": false,
+        "user_id": 73
+      }
+    ],
+    "total": 5
+  },
+  "status": 200
+}

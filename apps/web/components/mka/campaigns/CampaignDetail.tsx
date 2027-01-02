@@ -168,7 +168,7 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
         confirm="Send now" busyLabel="Sending... keep this page open" busy={sendM.isPending} onConfirm={() => sendM.mutate()}
         error={sendM.error ? `${sentBefore ? `${plural(sentBefore, 'email', 'emails')} went out, then it stopped. ` : ''}${errorText(sendM.error)}` : null} />
       <ConfirmDialog open={dialog === 'cancel'} onClose={close} title="Cancel this campaign?" description="Emails stop for good and it can't be restarted. Results stay available."
-        confirm="Yes, cancel it" busyLabel="Cancelling..." busy={stepM.isPending} onConfirm={() => stepM.mutate('cancel')} error={stepM.error ? errorText(stepM.error) : null} />
+        confirm="Yes, cancel it" dismiss="Keep campaign" busyLabel="Cancelling..." busy={stepM.isPending} onConfirm={() => stepM.mutate('cancel')} error={stepM.error ? errorText(stepM.error) : null} />
       <ConfirmDialog open={dialog === 'return'} onClose={close} title="Send this back?" description="It returns to draft so the department can change it and submit again."
         confirm="Send back" busyLabel="Sending back..." busy={stepM.isPending} onConfirm={() => stepM.mutate('return')} error={stepM.error ? errorText(stepM.error) : null}>
         <div className="space-y-1.5">

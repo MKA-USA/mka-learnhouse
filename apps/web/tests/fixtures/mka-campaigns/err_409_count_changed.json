@@ -1,0 +1,10 @@
+{
+  "body": {
+    "detail": {
+      "audience_count": 5,
+      "code": "count_changed",
+      "message": "The list of people changed. Check the new count."
+    }
+  },
+  "status": 409
+}

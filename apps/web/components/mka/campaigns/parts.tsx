@@ -1,5 +1,5 @@
 'use client'
-import React from 'react'
+import React, { useRef } from 'react'
 import { Ban, CircleCheck, Clock3, Megaphone, PauseCircle, PencilLine, SendHorizontal, ServerCrash, ShieldAlert } from 'lucide-react'
 import { Breadcrumbs } from '@components/Objects/Breadcrumbs/Breadcrumbs'
 import { StateCard } from '@components/mka/compliance/states'
@@ -103,12 +103,13 @@ export function Notice({ tone, role, children }: { tone: 'amber' | 'red' | 'slat
 }
 
 /** One question, an optional body, and a confirm button. It can't be closed while the action runs. */
-export function ConfirmDialog({ open, onClose, title, description, confirm, busyLabel, busy, disabled, error, onConfirm, children }: {
+export function ConfirmDialog({ open, onClose, title, description, confirm, dismiss = 'Cancel', busyLabel, busy, disabled, error, onConfirm, children }: {
   open: boolean
   onClose: () => void
   title: string
   description: string
   confirm: string
+  dismiss?: string
   busyLabel: string
   busy: boolean
   disabled?: boolean
@@ -116,9 +117,15 @@ export function ConfirmDialog({ open, onClose, title, description, confirm, busy
   onConfirm: () => void
   children?: React.ReactNode
 }) {
+  // These dialogs have no Radix trigger, so focus has to be handed back to the button that opened them.
+  const opener = useRef<HTMLElement | null>(null)
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent className={`${PORTAL_PRIVACY_CLASSES} max-h-[90vh] overflow-y-auto bg-white sm:max-w-md`}>
+      <DialogContent
+        onOpenAutoFocus={() => { opener.current = document.activeElement as HTMLElement | null }}
+        onCloseAutoFocus={(e) => { e.preventDefault(); opener.current?.focus() }}
+        className={`${PORTAL_PRIVACY_CLASSES} max-h-[90vh] overflow-y-auto bg-white sm:max-w-md`}
+      >
         <DialogHeader className="p-6 pb-2 pe-14">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -127,7 +134,7 @@ export function ConfirmDialog({ open, onClose, title, description, confirm, busy
           {children}
           {error ? <Notice tone="red" role="alert">{error}</Notice> : null}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>{dismiss}</Button>
             <Button type="button" onClick={onConfirm} disabled={busy || disabled}>{busy ? busyLabel : confirm}</Button>
           </div>
         </div>

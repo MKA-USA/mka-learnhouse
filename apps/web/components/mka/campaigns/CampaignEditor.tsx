@@ -241,7 +241,7 @@ function PreviewPane({ form, campaignUuid, auth, blocked }: { form: CampaignForm
   const q = useQuery({
     queryKey: ['mka-campaigns', 'preview', auth.orgId, campaignUuid, settled],
     queryFn: () => previewCampaign(JSON.parse(settled), campaignUuid, auth),
-    enabled: ready,
+    enabled: ready && JSON.parse(settled).course_ids.length > 0, // not while the first choice is still settling
     placeholderData: (previous) => previous,
     retry: false,
   })

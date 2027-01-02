@@ -1,0 +1,10 @@
+{
+  "body": {
+    "audience_count": 5,
+    "message": null,
+    "sample_html": "<html>",
+    "sample_subject": "Courses to finish",
+    "to_email_count": 5
+  },
+  "status": 200
+}

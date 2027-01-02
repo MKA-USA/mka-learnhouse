@@ -1,0 +1,9 @@
+{
+  "body": {
+    "detail": {
+      "code": "stale_version",
+      "message": "Someone else changed this campaign. Reload it and try again."
+    }
+  },
+  "status": 409
+}
