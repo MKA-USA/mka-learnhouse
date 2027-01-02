@@ -3,8 +3,9 @@
 #
 # Env: RUN_URL, MKA_AUTOMATION_CRON_SECRET, DRY_RUN (only "false" sends), ALLOW_404 ("true": not released there yet).
 # Each call is bounded on the server and continues where the last one stopped. Prints counts only.
-# Red: no usable answer, sending refused by a broken setting, nothing could be sent, 20% or more failed, 10 or more people
-# left out or unconfirmed, a campaign that could not be processed, or people still waiting at the end.
+# Red: no usable answer, sending refused by a broken setting, nothing sent while 10 or more people were due or missed, 20%
+# or more of a run that did send failed, 10 or more people left out or unconfirmed, a campaign that could not be
+# processed, or people still waiting at the end. Anything smaller is a warning.
 set -u
 MAX_CALLS=30
 [ "${DRY_RUN:-}" = "false" ] || DRY_RUN=true
@@ -17,8 +18,9 @@ echo "::add-mask::$MKA_AUTOMATION_CRON_SECRET"
 answer=$(mktemp)
 trap 'rm -f "$answer"' EXIT
 
-count() { jq -r ".$1" "$answer"; }
-tot_sent=0; tot_failed=0; tot_errors=0; more=false
+# An API from before a count was added does not return it: that reads as 0.
+count() { jq -r ".$1 // 0" "$answer"; }
+tot_sent=0; tot_failed=0; tot_errors=0; tot_broken=0; test_mode=false; more=false
 for i in $(seq 1 "$MAX_CALLS"); do
   rc=0
   # The secret goes through curl's config on stdin, so it is never in a process list or the log.
@@ -35,7 +37,7 @@ for i in $(seq 1 "$MAX_CALLS"); do
   fi
   case "$status" in 2??) ;; *) echo "::error::Call $i returned HTTP $status"; exit 1 ;; esac
   # The counts feed shell arithmetic: anything but non-negative integers is a broken answer.
-  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors, .left_out, .unconfirmed, .failed_today]
+  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors, (.left_out // 0), (.unconfirmed // 0), (.failed_today // 0), (.broken_courses // 0)]
       | all(type == "number" and . == floor and . >= 0)' "$answer" >/dev/null 2>&1; then
     echo "::error::Call $i returned HTTP $status but not the expected JSON"
     exit 1
@@ -47,11 +49,21 @@ for i in $(seq 1 "$MAX_CALLS"); do
   [ "$paused" -eq 0 ] || echo "::warning::$paused campaign(s) paused because many more people match than were approved. An admin has to check the number and resume."
   # A campaign that fails is tried on every call: keep the worst call, not the sum.
   [ "$errors" -le "$tot_errors" ] || tot_errors=$errors
+  broken=$(count broken_courses)
+  [ "$broken" -le "$tot_broken" ] || tot_broken=$broken
+  if [ "$test_mode" = "false" ] && jq -e '.test_mode == true' "$answer" >/dev/null; then
+    test_mode=true
+    echo "::warning::Test mode is on: campaign email goes only to the test address, not to office holders."
+  fi
   case "$reason" in
     feature_off) echo "::notice::Campaign email is switched off on the server. Nothing was sent."; exit 0 ;;
     invalid_test_recipient|no_site) echo "::error::The server refuses to send ($reason): fix its settings."; exit 1 ;;
   esac
-  [ "$DRY_RUN" = "false" ] || break
+  if [ "$DRY_RUN" != "false" ]; then
+    would_send=$(count would_send)
+    [ "$would_send" -eq 0 ] || echo "::warning::Preview only: nothing was sent. $would_send people are due an email."
+    break
+  fi
   tot_sent=$((tot_sent + sent + escalations)); tot_failed=$((tot_failed + failed))
   more=false
   if [ "$remaining" -gt 0 ]; then more=true; fi
@@ -62,6 +74,13 @@ done
 
 # A few dead mailboxes are normal and must not turn every day red; many at once means the provider had trouble.
 missed=$((left_out + unconfirmed))
+# Due or missed in a run that sent nothing at all: a dead mailbox or one failed retry is a quiet day, ten are not.
+stuck=0
+if [ "$DRY_RUN" = "false" ] && [ "$tot_sent" -eq 0 ]; then
+  stuck=$((tot_failed > failed_today ? tot_failed : failed_today))
+  stuck=$((stuck + missed + remaining))
+fi
+[ "$tot_broken" -eq 0 ] || echo "::warning::$tot_broken active campaign(s) have a course they no longer email about: it is not required, not published or has no due date."
 if [ "$missed" -gt 0 ]; then
   echo "::warning::$left_out skipped because their address keeps failing, $unconfirmed never confirmed. See Emails sent on the campaign."
 fi
@@ -71,14 +90,18 @@ if [ "$failed_today" -gt "$tot_failed" ]; then
 fi
 if [ "$tot_failed" -gt 0 ]; then
   attempted=$((tot_sent + tot_failed))
-  if [ "$tot_sent" -eq 0 ] || [ $((tot_failed * 5)) -ge "$attempted" ]; then
+  if [ "$stuck" -ge 10 ] || { [ "$tot_sent" -gt 0 ] && [ $((tot_failed * 5)) -ge "$attempted" ]; }; then
     echo "::error::$tot_failed of $attempted emails failed. Check the email provider and the campaign's send history."
     exit 1
   fi
   echo "::warning::$tot_failed of $attempted emails failed. They are tried again tomorrow."
 fi
-if [ "$missed" -ge 10 ] || { [ "$missed" -ge 3 ] && [ "$tot_sent" -eq 0 ]; }; then
+if [ "$missed" -ge 10 ]; then
   echo "::error::$missed people were missed. Check the email provider."
+  exit 1
+fi
+if [ "$stuck" -ge 10 ]; then
+  echo "::error::Nothing was sent and $stuck people are still due. Check the email provider."
   exit 1
 fi
 if [ "$more" = "true" ]; then
