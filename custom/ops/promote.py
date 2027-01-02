@@ -66,7 +66,10 @@ PER_ENV_KEYS = (  # never copied; reported as MANUAL when missing on prod
     "POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB", "LEARNHOUSE_INITIAL_ADMIN_PASSWORD",
     "LEARNHOUSE_SQL_CONNECTION_STRING", "LEARNHOUSE_REDIS_CONNECTION_STRING", "LEARNHOUSE_REDIS_URL",
     "LEARNHOUSE_DEVELOPMENT_MODE",
-)  # e.g. add "MKA_AUTOMATION_TEST_RECIPIENT" if prod needs its own value
+)
+# Prod's own choice, set or not: never copied, and reported as KEPT. Copying dev's would stop a live campaign or send all
+# of prod's email to the test address.
+KEPT_KEYS = ("MKA_AUTOMATION_CAMPAIGNS_ENABLED", "MKA_AUTOMATION_TEST_RECIPIENT")
 # Any key matching this is treated as a secret and NOT copied unless allowlisted below.
 SECRET_RE = re.compile(r"(SECRET|PASS|CREDENTIAL|AUTH|SALT|KEY_ID|CERT|PRIVATE|SIGNING|_KEY$|TOKEN|DSN)", re.I)
 # Flags whose change in --apply needs --yes (promotion flips behaviour on prod).
@@ -157,8 +160,11 @@ def plan_env(dev_envs, prod_envs, secret_keys=PER_ENV_SECRET_KEYS, per_env_keys=
     """
     prod = {e["key"]: (e.get("value") or "") for e in prod_envs}
     actions, gen, skipped, unchanged, manual = [], [], [], 0, []
+    kept = {k: prod.get(k, "") for k in KEPT_KEYS}
     for e in dev_envs:
         key, dv = e["key"], e.get("value") or ""
+        if key in KEPT_KEYS:
+            continue
         if key in secret_keys:
             if key not in prod:
                 gen.append(key)
@@ -183,7 +189,7 @@ def plan_env(dev_envs, prod_envs, secret_keys=PER_ENV_SECRET_KEYS, per_env_keys=
     dev_keys = {e["key"] for e in dev_envs}
     prod_only = sorted(k for k in prod if k not in dev_keys)
     return {"actions": actions, "gen": gen, "prod_only": prod_only, "skipped": skipped, "unchanged": unchanged,
-            "manual": manual}
+            "manual": manual, "kept": kept}
 
 
 _SVC_RE = re.compile(r"^  ([A-Za-z0-9_.-]+):\s*$")
@@ -561,6 +567,9 @@ def step_env(ctx):
     for k in plan["gen"]:
         have = keychain_get(k + "_PROD")
         say(f"  CREATE {k}  (per-env secret; {'reuse keychain ' + k + '_PROD' if have else 'generate + store in keychain ' + k + '_PROD'}; value set)")
+    campaigns, recipient = (plan["kept"][k] for k in KEPT_KEYS)
+    say(f"  KEPT {KEPT_KEYS[0]}: prod stays {campaigns or '(unset, so off)'}")
+    say(f"  KEPT {KEPT_KEYS[1]}: " + ("prod stays in test mode" if recipient else "not set on prod, so its emails go to REAL people"))
     for k in plan["manual"]:
         say(f"  MANUAL {k}: secret missing on prod, not copied; set it in Coolify yourself")
     for k in plan["prod_only"]:

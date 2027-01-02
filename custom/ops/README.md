@@ -41,6 +41,7 @@ If env/compose changed but there is no code to promote, the prod service is rest
 
 1. **env**: copies every dev key to prod via the Coolify API. Values containing `ilm-dev.mkausa.org`
    are rewritten to `ilm.mkausa.org`. Prod-only keys are reported, never deleted.
+   `KEPT_KEYS` (the campaigns switch and the test recipient) are never copied either: the plan prints what prod keeps.
    Per-env keys are never copied; edit `PER_ENV_KEYS` (keep prod's value), `PER_ENV_SECRET_KEYS`
    (generated on prod with `secrets.token_hex(32)`, stored in keychain as `<KEY>_PROD`) or
    `PER_ENV_PREFIXES` (Coolify-generated `SERVICE_*`) at the top of `promote.py`.

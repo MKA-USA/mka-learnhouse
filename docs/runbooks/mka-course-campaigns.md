@@ -57,7 +57,7 @@ Each step needs the owner's go-ahead.
 1. Merge to `dev`, let it deploy, and check `GET /api/v1/mka/health/schema`. Migrations run at start; if one fails, the API refuses to start.
 2. On dev, rehearse the [rollback](#rollback): stamp, redeploy the previous image, check that the API starts, then deploy the new image again.
 3. On dev, keep the test recipient set, turn the campaigns switch on, launch a small campaign, and run the workflow for `development` with "Preview only" unticked. Open the email in Outlook, Gmail and on an iPhone. Check the pictures, the logo and every link.
-4. On dev, set `MKA_AUTOMATION_CAMPAIGNS_ENABLED` back to `false`, then promote, following [Every promotion after launch](#every-promotion-after-launch). Before launch, production must end up with the switch `false` and the test recipient set. Check the schema again.
+4. On production, set a test recipient and leave `MKA_AUTOMATION_CAMPAIGNS_ENABLED` unset or `false`. Then promote: the promotion does not copy either setting. Check the schema again.
 5. After the production release, remove the `ALLOW_404: "true"` line from the workflow. It would hide a missing endpoint.
 6. Run the workflow once by hand for `production` with "Preview only" ticked, and look for a `call 1:` line in the log. A green run without it called nothing: a missing secret is also green.
 7. Confirm `MKA_RECEIPTS_ENABLED` and `MKA_REMINDERS_ENABLED` are off in production, or that the owner wants them real.
@@ -76,17 +76,11 @@ If the Mac already emailed people today, launch tomorrow: Ilm does not know abou
 
 ## Every promotion after launch
 
-`custom/ops/promote.py` copies `MKA_AUTOMATION_CAMPAIGNS_ENABLED` and `MKA_AUTOMATION_TEST_RECIPIENT` from dev to production. Dev normally has campaigns off or a test recipient set, so an ordinary promotion can stop production campaigns, or send all production email to the test address.
+`custom/ops/promote.py` never copies `MKA_AUTOMATION_CAMPAIGNS_ENABLED` or `MKA_AUTOMATION_TEST_RECIPIENT`. It prints what production keeps, on two lines that start with `KEPT`.
 
-Before:
-
-- Run the dry run and read the lines for both settings. Note what production has now.
+- Other switches are still copied. If production has no test recipient, a receipts or reminders switch that turns on emails real people. Read those lines before you use `--yes`.
 - Avoid promoting around 13:00 UTC, when the daily run calls.
-
-After:
-
-- In Coolify, put production back: the campaigns switch `true` and no test recipient (before launch: `false` and set). Restart the API.
-- Run the workflow for `production` with "Preview only" ticked. The log must not say "campaign email is off" or "Test mode is on".
+- Afterwards, run the workflow for `production` with "Preview only" ticked. The log must not say "campaign email is off" or "Test mode is on".
 
 ## Rollback
 
