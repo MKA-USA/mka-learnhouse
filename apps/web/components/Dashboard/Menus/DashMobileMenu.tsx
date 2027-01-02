@@ -34,6 +34,7 @@ import {
   SealCheck,
   ShieldCheck, // MKA fork
   Target, // MKA fork
+  Megaphone, // MKA fork
 } from '@phosphor-icons/react'
 import { DiscordIcon } from '@components/Objects/Icons/DiscordIcon'
 import Link from 'next/link'
@@ -58,6 +59,7 @@ import { useCommandPalette } from '@components/Dashboard/CommandPalette/CommandP
 import { isWhiteLabelPlan } from '@components/Hooks/useLearnHouseBranding'
 import useCanModerate from '@components/Hooks/useCanModerate'
 import { useMkaComplianceScope } from '@services/mka/compliance' // MKA fork
+import { useCampaignAccess } from '@services/mka/campaigns' // MKA fork
 import { Dialog, DialogContent, DialogTitle } from '@components/ui/dialog'
 import { useDashNavPrefetch } from '@components/Dashboard/Shared/useDashNavPrefetch'
 
@@ -75,6 +77,7 @@ function DashMobileMenu() {
   const plan = usePlan()
   const { canModerate } = useCanModerate()
   const mkaScope = useMkaComplianceScope() // MKA fork
+  const canViewCampaigns = !!useCampaignAccess().data?.can_view // MKA fork
   const { toggle: openSearch } = useCommandPalette()
   const [moreOpen, setMoreOpen] = useState(false)
   const adminUnread = useUnreadCount('admin')
@@ -138,6 +141,7 @@ function DashMobileMenu() {
     canModerate && { href: '/dash/moderation', Icon: ShieldCheck, label: t('moderation.nav') }, // MKA fork
     mkaScope !== 'none' && { href: '/dash/compliance', Icon: ShieldCheck, label: 'Compliance' }, // MKA fork
     mkaScope !== 'none' && { href: '/dash/goals', Icon: Target, label: 'Department goals' }, // MKA fork
+    canViewCampaigns && { href: '/dash/campaigns', Icon: Megaphone, label: 'Campaigns' }, // MKA fork
     isOrgAnalyticsAvailable() && { href: '/dash/analytics', Icon: ChartBar, label: t('common.analytics') },
     { href: '/dash/org/settings/overview', Icon: Buildings, label: t('common.organization'), match: '/dash/org' },
     { href: '/dash/developers', Icon: Code, label: t('dashboard.developers.breadcrumb', { defaultValue: 'Developers' }), match: '/dash/developers' },

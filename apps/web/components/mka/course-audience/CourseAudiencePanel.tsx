@@ -8,7 +8,6 @@ import { useCourse } from '@components/Contexts/CourseContext'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import { useOrg } from '@components/Contexts/OrgContext'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -44,8 +43,8 @@ import {
   toggleValue,
   validateDraft,
   type Draft,
-  type Option,
 } from './logic'
+import { Multi } from './Multi'
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong')
 
@@ -289,10 +288,10 @@ function DueDate({ courseUuid, token, dueOn, canSet, disabled }: { courseUuid: s
       <div className="flex flex-wrap items-center gap-2">
         <Input id="mka-aud-due" type="date" className="w-auto" value={value} onChange={(e) => setTyped(e.target.value)} disabled={busy} />
         <Button type="submit" variant="outline" disabled={busy || !value || value === dueOn}>
-          {dueM.isPending ? 'Saving...' : 'Save due date'}
+          {dueM.isPending && dueM.variables ? 'Saving...' : 'Save due date'}
         </Button>
         {dueOn && (
-          <Button type="button" variant="outline" onClick={() => dueM.mutate(null)} disabled={busy}>Clear due date</Button>
+          <Button type="button" variant="outline" onClick={() => dueM.mutate(null)} disabled={busy}>{dueM.isPending && !dueM.variables ? 'Clearing...' : 'Clear due date'}</Button>
         )}
       </div>
       {text}
@@ -312,24 +311,4 @@ const MODE_CHOICES: { value: CourseAudienceMode; label: string; hint: string }[]
 
 function setRule(setDraft: React.Dispatch<React.SetStateAction<Draft>>, key: keyof CustomRule, value: string) {
   setDraft((d) => ({ ...d, rule: { ...d.rule, [key]: toggleValue(d.rule[key], value) } }))
-}
-
-function Multi(props: { legend: string; options: Option[]; value: string[]; disabled: boolean; loading: boolean; onToggle: (_key: string) => void }) {
-  return (
-    <fieldset className="min-w-0">
-      <legend className="text-sm font-medium text-gray-800 mb-2">{props.legend}</legend>
-      <div className="max-h-48 overflow-y-auto space-y-1.5 pe-1">
-        {props.loading && <p className="text-xs text-gray-400">Loading...</p>}
-        {props.options.map((o) => {
-          const id = `mka-aud-${props.legend}-${o.key}`
-          return (
-            <div key={o.key} className="flex items-center gap-2">
-              <Checkbox id={id} checked={props.value.includes(o.key)} onCheckedChange={() => props.onToggle(o.key)} disabled={props.disabled} />
-              <Label htmlFor={id} className="font-normal text-sm">{o.label}</Label>
-            </div>
-          )
-        })}
-      </div>
-    </fieldset>
-  )
 }

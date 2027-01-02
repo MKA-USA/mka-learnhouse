@@ -49,6 +49,7 @@ import {
   Newspaper,
   ShieldCheck, // MKA fork
   Target, // MKA fork
+  Megaphone, // MKA fork
 } from '@phosphor-icons/react'
 import type { Icon as PhosphorIcon } from '@phosphor-icons/react'
 import { AIMark } from '@components/Objects/AI/AIBrand'
@@ -106,6 +107,7 @@ import { planMeetsRequirement } from '@services/plans/plans'
 import useAdminStatus, { seesPlatformHubFromSession } from '@components/Hooks/useAdminStatus'
 import useCanModerate from '@components/Hooks/useCanModerate'
 import { useMkaComplianceScope } from '@services/mka/compliance' // MKA fork
+import { useCampaignAccess } from '@services/mka/campaigns' // MKA fork
 import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
 import OnboardingSidebarBox from '@components/Dashboard/Onboarding/OnboardingSidebarBox'
 import { useDashNavPrefetch } from '@components/Dashboard/Shared/useDashNavPrefetch'
@@ -255,6 +257,7 @@ function DashLeftMenu() {
   const { canManageOrg, rights } = useAdminStatus()
   const { canModerate } = useCanModerate() // MKA fork
   const mkaScope = useMkaComplianceScope() // MKA fork
+  const canViewCampaigns = !!useCampaignAccess().data?.can_view // MKA fork
   // Org-wide areas (members, payments, newsletter, website, settings,
   // developers) are for admins and maintainers; the API refuses everyone else,
   // so an instructor only sees the teaching side of the dashboard.
@@ -747,6 +750,16 @@ function DashLeftMenu() {
                 collapsed={isCollapsed}
                 tooltipSide={tooltipSide}
                 active={isActivePath('/dash/goals')}
+              />
+            )}
+            {canViewCampaigns && ( // MKA fork
+              <NavRow
+                href="/dash/campaigns"
+                icon={Megaphone}
+                label="Campaigns" // MKA fork
+                collapsed={isCollapsed}
+                tooltipSide={tooltipSide}
+                active={isActivePath('/dash/campaigns')}
               />
             )}
             {canSeeUsers && (
