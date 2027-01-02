@@ -40,7 +40,7 @@ const SHAPES = {
   detail_draft: CAMPAIGN, detail_pending: CAMPAIGN, detail_ended: CAMPAIGN, list: { campaigns: [CAMPAIGN] },
   send_now: {
     dry_run: 'boolean', would_send: 'number', sent: 'number', failed: 'number', remaining: 'number', escalations: 'number', paused: 'number',
-    finished: 'number', errors: 'number', already_handled: 'number', failed_today: 'number', left_out: 'number', unconfirmed: 'number', broken_courses: 'number', test_mode: 'boolean', stop_reason: 'string?',
+    finished: 'number', errors: 'number', already_handled: 'number', failed_today: 'number', left_out: 'number', unconfirmed: 'number', broken_courses: 'number', test_mode: 'boolean', sending_off: 'string?', stop_reason: 'string?',
   },
   results: {
     total: 'number', counts: COUNTS, history_totals: { of: 'number' }, history_truncated: 'boolean',

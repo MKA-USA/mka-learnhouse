@@ -584,7 +584,7 @@ async def test_dry_run_writes_nothing(db, org, world, transport, monkeypatch):
     assert r == {"dry_run": True, "would_send": 7, "sent": 0, "failed": 0, "already_handled": 0, "remaining": 0,
                  "paused": 1, "finished": 1, "escalations": 3, "errors": 0, "left_out": 0, "unconfirmed": 0,
                  "failed_today": 0, "broken_courses": 0,
-                 "stop_reason": None, "test_mode": False}
+                 "stop_reason": None, "test_mode": False, "sending_off": "feature_off"}
     assert transport.calls == [] and await snapshot(db) == before
 
 
@@ -926,6 +926,23 @@ async def test_broken_courses_counts_the_affected_campaigns(db, org, world, tran
     await db.commit()
     assert (await go(db, org, at(1, 12), dry_run=True))["broken_courses"] == 2
     assert (await run.run_all(db, dry_run=True, now=at(1, 12)))["broken_courses"] == 2
+
+
+@pytest.mark.parametrize("gone", ["no_due", "no_audience"])
+async def test_losing_the_later_due_date_holds_the_campaign_instead_of_finishing_it(db, org, world, transport, gone):
+    await people(db, org.id, 60)
+    (await db.get(MkaCourseDue, CYBER)).due_on = D(2027, 1, 14)
+    await db.delete(await db.get(MkaCourseDue, FOUNDATION))
+    if gone == "no_audience":
+        await db.delete(await db.get(MkaCourseAudience, FOUNDATION))
+    await db.commit()
+    cid = await campaign(db, org.id, (CYBER, FOUNDATION), escalation_emails=LEADERS)
+    r = await go(db, org, at(1, 15))
+    assert (r["finished"], r["broken_courses"], r["sent"], r["escalations"]) == (0, 1, 0, 0)
+    assert await status(db, cid) == "active" and transport.calls == []
+    db.add(MkaCourseDue(course_id=FOUNDATION, org_id=org.id, due_on=D(2027, 1, 14)))
+    await db.commit()
+    assert (await go(db, org, at(1, 15)))["finished"] == 1 and await status(db, cid) == "finished"
 
 
 async def test_send_now_reports_only_its_own_broken_course(db, org, world, transport):

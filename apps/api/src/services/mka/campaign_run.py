@@ -66,8 +66,8 @@ def _report(dry_run: bool) -> dict:
     are counted once each: ``left_out`` (the address failed too often), ``unconfirmed`` (claimed: a crash, or another
     call is sending it), ``failed_today`` (waits for tomorrow) and ``already_handled`` (people emailed today).
     ``broken_courses``: active campaigns with a course they can no longer email about. ``test_mode``: every email goes
-    to the test address (which is never reported)."""
-    return {"dry_run": dry_run, "test_mode": current_mode_is_test(), **dict.fromkeys(COUNTS, 0), "stop_reason": None}
+    to the test address (which is never reported). ``sending_off``: why a real run would send nothing, or None."""
+    return {"dry_run": dry_run, "test_mode": current_mode_is_test(), "sending_off": svc.sending_off(), **dict.fromkeys(COUNTS, 0), "stop_reason": None}
 
 
 @dataclass(frozen=True)
@@ -148,6 +148,9 @@ class _Run:
             try:
                 last = await self._last_due(campaign)
                 if last is not None and last < self.today:
+                    if await self._undated(campaign):  # finishing can't be undone: hold it until an admin decides
+                        self.report["broken_courses"] += self._reported(campaign)
+                        continue
                     over.append((campaign, last))
                     continue
                 usable = await cp.usable_courses(self.db, self.org_id, campaign.course_ids, self.today)
@@ -189,6 +192,16 @@ class _Run:
                 select(func.max(due.due_on)).where(due.org_id == self.org_id, due.course_id.in_(campaign.course_ids))  # type: ignore[attr-defined]
             )
         ).scalar_one()
+
+    async def _undated(self, campaign: _Campaign) -> bool:
+        """A selected course lost its due date: it was made optional, or its audience or date was removed."""
+        due = MkaCourseDue
+        dated = (
+            await self.db.execute(
+                select(func.count()).select_from(due).where(due.org_id == self.org_id, due.course_id.in_(campaign.course_ids))  # type: ignore[attr-defined]
+            )
+        ).scalar_one()
+        return dated < len(set(campaign.course_ids))
 
     async def _people(self, campaign: _Campaign, user_id: Optional[int] = None) -> list[cp.Person]:
         return await cp.load_people(

@@ -79,7 +79,12 @@ function Panel() {
   const setDraft: React.Dispatch<React.SetStateAction<Draft>> = (u) =>
     setEdited((cur) => (typeof u === 'function' ? u(cur ?? saved ?? DEFAULT_DRAFT) : u))
   // What the open dialog confirms: enrolling people, or a save / removal that deletes the due date.
-  const [confirm, setConfirm] = useState<'enroll' | 'save' | 'remove' | null>(null)
+  const [confirm, setConfirm] = useState<'enroll' | 'save' | 'remove'>('enroll')
+  const [confirmOpen, setConfirmOpen] = useState(false) // apart from the kind, so the text stays while the dialog closes
+  const ask = (kind: typeof confirm) => {
+    setConfirm(kind)
+    setConfirmOpen(true)
+  }
 
   const error = validateDraft(draft)
   const payload = useMemo(() => buildPayload(draft), [draft])
@@ -103,14 +108,14 @@ function Panel() {
     mutationFn: () => saveCourseAudience(courseUuid!, payload, token),
     onSuccess: (r) => {
       toast.success(resultText(r))
-      setConfirm(null)
+      setConfirmOpen(false)
       setEdited(null)
       qc.invalidateQueries({ queryKey: stateKey })
       qc.invalidateQueries({ queryKey: ['course', courseUuid] })
       qc.invalidateQueries({ queryKey: ['mka-course-audience-preview', courseUuid] })
     },
     onError: (e) => {
-      setConfirm(null)
+      setConfirmOpen(false)
       toast.error(errMsg(e))
     },
   })
@@ -118,13 +123,13 @@ function Panel() {
     mutationFn: () => removeCourseAudience(courseUuid!, token),
     onSuccess: () => {
       toast.success('Audience removed. Existing enrollments were kept.')
-      setConfirm(null)
+      setConfirmOpen(false)
       setEdited(null)
       qc.invalidateQueries({ queryKey: stateKey })
       qc.invalidateQueries({ queryKey: ['course', courseUuid] })
     },
     onError: (e) => {
-      setConfirm(null)
+      setConfirmOpen(false)
       toast.error(errMsg(e))
     },
   })
@@ -152,12 +157,12 @@ function Panel() {
   const saveAllowed = canSave(draft, !!preview, dirty || !saved)
   const onSave = () => {
     if (!saveAllowed) return
-    if (losesDueDate(due?.dueOn, draft.mode)) setConfirm('save')
-    else if (needsEnrollConfirm(draft, preview)) setConfirm('enroll')
+    if (losesDueDate(due?.dueOn, draft.mode)) ask('save')
+    else if (needsEnrollConfirm(draft, preview)) ask('enroll')
     else saveM.mutate()
   }
   const onRemove = () => {
-    if (losesDueDate(due?.dueOn, null)) setConfirm('remove')
+    if (losesDueDate(due?.dueOn, null)) ask('remove')
     else removeM.mutate()
   }
 
@@ -251,7 +256,7 @@ function Panel() {
         </div>
       )}
 
-      <Dialog open={confirm !== null} onOpenChange={(o) => !o && !busy && setConfirm(null)}>
+      <Dialog open={confirmOpen} onOpenChange={(o) => !o && !busy && setConfirmOpen(false)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{confirm !== 'enroll' ? 'Delete the due date?' : preview ? confirmText(preview) : 'Enroll people now?'}</DialogTitle>
@@ -260,7 +265,7 @@ function Panel() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirm(null)} disabled={busy}>Cancel</Button>
+            <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={busy}>Cancel</Button>
             <Button onClick={() => (confirm === 'remove' ? removeM.mutate() : saveM.mutate())} disabled={busy}>
               {confirm === 'enroll'
                 ? saveM.isPending ? 'Enrolling...' : 'Enroll and save'

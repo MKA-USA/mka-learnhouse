@@ -118,6 +118,7 @@ export type SendNowResult = {
   unconfirmed: number
   /** Campaigns with a course they can no longer email about. */
   broken_courses: number
+  sending_off: string | null
   /** Every email goes to the test address. */
   test_mode: boolean
   stop_reason: string | null

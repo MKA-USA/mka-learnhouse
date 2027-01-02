@@ -42,7 +42,7 @@ Repository variables: `MKA_CAMPAIGNS_DRY_RUN` (dev) and `MKA_CAMPAIGNS_DRY_RUN_P
 - A campaign pauses itself when at least 5 more people, and more than 10% more, match than were approved. Check the new number in Ilm and resume.
 - The day after the last due date, leaders get a final update and the campaign finishes.
 - A new or changed due date cannot be in the past.
-- A course that stops being required or published, or loses its due date, drops out of the emails. The daily run warns "a course they no longer email about"; open the campaign to see which one.
+- A course that stops being required or published, or loses its due date, drops out of the emails. The daily run warns "a course they no longer email about"; open the campaign to see which one. If the campaign's other dates have all passed, it is held (no emails, not finished) until the date is put back or the course is taken out.
 
 The run turns red when nothing was sent while 10 or more people were due or missed, when 10 or more people were missed, when 20% or more of a run that did send failed, and when the server gives no usable answer or cannot process a campaign. Smaller problems are warnings on a green run, so read the warnings too.
 
@@ -86,7 +86,7 @@ Before:
 After:
 
 - In Coolify, put production back: the campaigns switch `true` and no test recipient (before launch: `false` and set). Restart the API.
-- Run the workflow for `production` with "Preview only" ticked. The log must not say "switched off" or "Test mode is on".
+- Run the workflow for `production` with "Preview only" ticked. The log must not say "campaign email is off" or "Test mode is on".
 
 ## Rollback
 

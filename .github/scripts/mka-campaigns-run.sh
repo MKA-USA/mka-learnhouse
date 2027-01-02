@@ -55,6 +55,10 @@ for i in $(seq 1 "$MAX_CALLS"); do
     test_mode=true
     echo "::warning::Test mode is on: campaign email goes only to the test address, not to office holders."
   fi
+  off=$(jq -r '.sending_off // ""' "$answer" | tr -cd 'a-z0-9_')
+  if [ "$DRY_RUN" != "false" ] && [ -n "$off" ]; then
+    echo "::warning::A real run would send nothing: campaign email is off on this server ($off)."
+  fi
   case "$reason" in
     feature_off) echo "::notice::Campaign email is switched off on the server. Nothing was sent."; exit 0 ;;
     invalid_test_recipient|no_site) echo "::error::The server refuses to send ($reason): fix its settings."; exit 1 ;;
@@ -80,7 +84,7 @@ if [ "$DRY_RUN" = "false" ] && [ "$tot_sent" -eq 0 ]; then
   stuck=$((tot_failed > failed_today ? tot_failed : failed_today))
   stuck=$((stuck + missed + remaining))
 fi
-[ "$tot_broken" -eq 0 ] || echo "::warning::$tot_broken active campaign(s) have a course they no longer email about: it is not required, not published or has no due date."
+[ "$tot_broken" -eq 0 ] || echo "::warning::$tot_broken active campaign(s) have a course they no longer email about: it is not required, not published, or has no lessons or no due date. Fix the course or take it out of the campaign: until then the campaign may send nothing."
 if [ "$missed" -gt 0 ]; then
   echo "::warning::$left_out skipped because their address keeps failing, $unconfirmed never confirmed. See Emails sent on the campaign."
 fi
