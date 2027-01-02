@@ -47,9 +47,12 @@ from src.services.mka.automation_gdpr import is_role_mailbox
 from src.services.mka.automation_send import (
     SCHEDULED_KEY_PREFIX,
     SendBudget,
+    campaign_dedupe_key,
+    campaign_emails_on,
     current_iso_week,
     current_mode_is_test,
     failing_addresses,
+    has_real_send,
     iso_week_label,
     manual_dedupe_key,
     reminder_dedupe_key,
@@ -272,7 +275,10 @@ async def select_pending(
                     any_last[e] = last
     else:
         any_last = await reminder_rows_by_person(db, org_id, key_like="%", test_mode=test_mode)
-    cooled = {e for e, last in any_last.items() if last is not None and last > cool_cut} - excluded_people
+    cooled = {e for e, last in any_last.items() if last is not None and last > cool_cut}
+    # A real course campaign email today also blocks a reminder today (campaign spec); a test-mode one reached nobody.
+    campaign_mail = await campaign_emails_on(db, org_id, today, test_mode=False)
+    cooled = (cooled | {e for e, status in campaign_mail.items() if status != "failed"}) - excluded_people
     fails = await failing_addresses(db, org_id, test_mode=test_mode, now=now)
     limit = cfg.reminder_max_address_failures()
     quarantined = {e for e in people if e not in excluded_people and e not in cooled and fails.get(e, 0) >= limit}
@@ -308,6 +314,11 @@ async def _send_reminders(
     counts["skipped_cooldown"] += sel.cooled
     counts["quarantined"] += sel.quarantined
     for index, email in enumerate(pending):
+        # Again, right before the send: a campaign run may have mailed them since they were chosen.
+        if await has_real_send(db, org_id, "campaign", campaign_dedupe_key(today, email)):
+            counts["skipped_recent"] += 1
+            counts["skipped_cooldown"] += 1
+            continue
         p = people[email]
         dedupe_key = (
             reminder_dedupe_key(email, sel.key_week) if manual_course_id is None

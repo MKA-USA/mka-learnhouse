@@ -2297,3 +2297,67 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 +        return str(exc.detail)
      return AI_QUOTA_MESSAGE if is_quota_error(exc) else default
 ```
+
+## Course campaigns router mount (`feature/mka-course-campaigns`)
+- **Files**: `apps/api/src/router.py` (upstream-owned): one import, one mount line.
+- **Reason**: mounts the fork-only `/mka/campaigns` router (`routers/mka_campaigns.py`). No extension point exists for adding a router. No router-level auth dependency on purpose: `GET /mka/campaigns/course-image/{uuid}.jpg` is fetched by mail clients without sign-in; every other handler depends on `get_authenticated_user`. Owner approved 2026-12-31 (spec `2026-12-31-mka-course-campaigns-design.md`).
+- **Re-apply after pulling upstream**: `grep -n "mka_campaigns" apps/api/src/router.py` must show both lines.
+
+```diff
++from src.routers import mka_campaigns as mka_campaigns_router_module  # MKA fork
+@@ before the usergroups mounts
++v1_router.include_router(mka_campaigns_router_module.router, prefix="/mka/campaigns", tags=["mka-campaigns"])  # MKA fork: course campaigns; every handler signs in except the course image mail clients fetch
+```
+
+## Campaigns menu entry (`feature/mka-course-campaigns`)
+- **Files**: `apps/web/components/Dashboard/Menus/DashLeftMenu.tsx`, `DashMobileMenu.tsx` (upstream-owned): icon import, access hook, one entry each.
+- **Reason**: opens the fork-only `/dash/campaigns` pages; shown when `GET /mka/campaigns/access` says `can_view`. The menus have no extension point. Owner approved 2026-12-31.
+- **Re-apply after pulling upstream**: `grep -n "canViewCampaigns\|Megaphone" apps/web/components/Dashboard/Menus/Dash*Menu.tsx` must show 4 lines in the left menu and 3 in the mobile menu.
+
+```diff
+--- a/apps/web/components/Dashboard/Menus/DashLeftMenu.tsx
++++ b/apps/web/components/Dashboard/Menus/DashLeftMenu.tsx
+@@ -51,2 +51,3 @@ import {
+   Target, // MKA fork
++  Megaphone, // MKA fork
+ } from '@phosphor-icons/react'
+@@ -108,2 +109,3 @@ import useCanModerate from '@components/Hooks/useCanModerate'
+ import { useMkaComplianceScope } from '@services/mka/compliance' // MKA fork
++import { useCampaignAccess } from '@services/mka/campaigns' // MKA fork
+ import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
+@@ -257,2 +259,3 @@ function DashLeftMenu() {
+   const mkaScope = useMkaComplianceScope() // MKA fork
++  const canViewCampaigns = !!useCampaignAccess().data?.can_view // MKA fork
+   // Org-wide areas (members, payments, newsletter, website, settings,
+@@ -751,2 +754,12 @@ function DashLeftMenu() {
+             )}
++            {canViewCampaigns && ( // MKA fork
++              <NavRow
++                href="/dash/campaigns"
++                icon={Megaphone}
++                label="Campaigns" // MKA fork
++                collapsed={isCollapsed}
++                tooltipSide={tooltipSide}
++                active={isActivePath('/dash/campaigns')}
++              />
++            )}
+             {canSeeUsers && (
+--- a/apps/web/components/Dashboard/Menus/DashMobileMenu.tsx
++++ b/apps/web/components/Dashboard/Menus/DashMobileMenu.tsx
+@@ -36,2 +36,3 @@ import {
+   Target, // MKA fork
++  Megaphone, // MKA fork
+ } from '@phosphor-icons/react'
+@@ -60,2 +61,3 @@ import useCanModerate from '@components/Hooks/useCanModerate'
+ import { useMkaComplianceScope } from '@services/mka/compliance' // MKA fork
++import { useCampaignAccess } from '@services/mka/campaigns' // MKA fork
+ import { Dialog, DialogContent, DialogTitle } from '@components/ui/dialog'
+@@ -77,2 +79,3 @@ function DashMobileMenu() {
+   const mkaScope = useMkaComplianceScope() // MKA fork
++  const canViewCampaigns = !!useCampaignAccess().data?.can_view // MKA fork
+   const { toggle: openSearch } = useCommandPalette()
+@@ -140,2 +143,3 @@ function DashMobileMenu() {
+     mkaScope !== 'none' && { href: '/dash/goals', Icon: Target, label: 'Department goals' }, // MKA fork
++    canViewCampaigns && { href: '/dash/campaigns', Icon: Megaphone, label: 'Campaigns' }, // MKA fork
+     isOrgAnalyticsAvailable() && { href: '/dash/analytics', Icon: ChartBar, label: t('common.analytics') },
+```

@@ -1,0 +1,23 @@
+{
+  "body": {
+    "courses": [
+      {
+        "course_id": 301,
+        "course_uuid": "course_plain",
+        "due_on": "2027-01-31",
+        "image_url": null,
+        "name": "Cybersecurity",
+        "signoff_unpublished": false
+      },
+      {
+        "course_id": 101,
+        "course_uuid": "course_general",
+        "due_on": "2027-01-31",
+        "image_url": null,
+        "name": "General 2026-27",
+        "signoff_unpublished": false
+      }
+    ]
+  },
+  "status": 200
+}

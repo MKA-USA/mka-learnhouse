@@ -28,7 +28,7 @@ import os
 import weakref
 from types import SimpleNamespace
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -40,6 +40,8 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.courses.courses import Course
+from src.db.mka_automation import utcnow
+from src.db.mka_campaigns import MkaCourseDue
 from src.db.mka_course_audience import MkaCourseAudience
 from src.db.mka_identity import MkaManagedGroup
 from src.db.mka_user_attributes import MkaUserAttributes
@@ -136,7 +138,7 @@ def eval_rule(audience: str, custom: dict | None) -> dict | None:
 # matching
 # ---------------------------------------------------------------------------------------------------------------
 
-def _trusted_viewer(row: MkaUserAttributes | None, user: Any, n_orgs: int) -> dict | None:
+def trusted_viewer(row: MkaUserAttributes | None, user: Any, n_orgs: int) -> dict | None:
     """The attributes to evaluate for a user, or None when the identity cannot be trusted (unproven / stale / no row)."""
     if row is None or not attrs.is_address_proven(row, user) or attrs.is_stale(row, user):
         return None
@@ -148,18 +150,21 @@ def _name(first: str | None, last: str | None) -> str:
     return f"{first or ''} {last or ''}".strip()
 
 
-async def _members(db: AsyncSession, org_id: int) -> list[tuple]:
-    """(user_id, name, email, trusted viewer | None) for EVERY member of the org. Reads only."""
-    rows = (
-        await db.execute(
-            select(User, MkaUserAttributes)
-            .join(UserOrganization, UserOrganization.user_id == User.id)  # type: ignore[arg-type]
-            .outerjoin(MkaUserAttributes, MkaUserAttributes.user_id == User.id)  # type: ignore[arg-type]
-            .where(UserOrganization.org_id == org_id)
-            .order_by(User.id)  # type: ignore[arg-type]
-        )
-    ).all()
+async def members(db: AsyncSession, org_id: int, user_id: int | None = None) -> list[tuple]:
+    """(user_id, name, email, trusted viewer | None) for EVERY member of the org, or only ``user_id`` read afresh from
+    the database. Reads only."""
+    query = (
+        select(User, MkaUserAttributes)
+        .join(UserOrganization, UserOrganization.user_id == User.id)  # type: ignore[arg-type]
+        .outerjoin(MkaUserAttributes, MkaUserAttributes.user_id == User.id)  # type: ignore[arg-type]
+        .where(UserOrganization.org_id == org_id)
+        .order_by(User.id)  # type: ignore[arg-type]
+    )
     org_users = select(UserOrganization.user_id).where(UserOrganization.org_id == org_id)
+    if user_id is not None:
+        query = query.where(User.id == user_id).execution_options(populate_existing=True)
+        org_users = org_users.where(UserOrganization.user_id == user_id)
+    rows = (await db.execute(query)).all()
     counts = dict(
         (
             await db.execute(
@@ -174,11 +179,11 @@ async def _members(db: AsyncSession, org_id: int) -> list[tuple]:
         if user.id in seen:
             continue
         seen.add(user.id)
-        out.append((user.id, _name(user.first_name, user.last_name), user.email, _trusted_viewer(row, user, counts.get(user.id, 1))))
+        out.append((user.id, _name(user.first_name, user.last_name), user.email, trusted_viewer(row, user, counts.get(user.id, 1))))
     return out
 
 
-def _matches(audience: str, compiled: tuple | None, viewer: dict | None) -> bool:
+def matches(audience: str, compiled: tuple | None, viewer: dict | None) -> bool:
     if audience == "everyone":
         return True
     return viewer is not None and compiled is not None and evaluate_compiled(compiled, viewer)
@@ -188,7 +193,7 @@ async def matching(db: AsyncSession, org_id: int, audience: str, custom: dict | 
     """Members of the org (user_id, name, email) the audience reaches."""
     rule = eval_rule(audience, custom)
     compiled = compile_rule(rule) if rule else None
-    return [(uid, n, e) for uid, n, e, viewer in await _members(db, org_id) if _matches(audience, compiled, viewer)]
+    return [(uid, n, e) for uid, n, e, viewer in await members(db, org_id) if matches(audience, compiled, viewer)]
 
 
 async def _enrolled_ids(db: AsyncSession, course_id: int) -> set[int]:
@@ -434,22 +439,48 @@ async def apply(db: AsyncSession, course: Course, audience: str, mode: str, cust
             row = MkaCourseAudience(course_id=course_id, org_id=course.org_id, audience=audience, mode=mode)  # type: ignore[arg-type]
         row.audience, row.mode, row.rule = audience, mode, custom
         row.updated_by, row.updated_at = actor_uid, datetime.now()
+        if mode != "required":  # only a required course has a due date; committed with the audience row
+            await db.execute(delete(MkaCourseDue).where(MkaCourseDue.course_id == course_id))
         return await _converge(db, course, row)
 
 
 async def remove(db: AsyncSession, course: Course) -> dict:
     """Delete the audience row + the managed group (members lose access via it); enrolments stay."""
-    row = await db.get(MkaCourseAudience, course.id)
-    if row is None:
-        return {"removed": False, "memberships_removed": 0}
-    gone = await _drop_group(db, course)
-    await db.delete(row)
-    if course.public:
-        course.public = False
-    course.update_date = _now()
-    db.add(course)
-    await db.commit()
-    return {"removed": True, "memberships_removed": gone}
+    course_id = course.id
+    async with _course_lock(db, course_id):  # type: ignore[arg-type]
+        row = await db.get(MkaCourseAudience, course_id, populate_existing=True)
+        if row is None:
+            return {"removed": False, "memberships_removed": 0}
+        gone = await _drop_group(db, course)
+        await db.delete(row)
+        await db.execute(delete(MkaCourseDue).where(MkaCourseDue.course_id == course_id))
+        if course.public:
+            course.public = False
+        course.update_date = _now()
+        db.add(course)
+        await db.commit()
+        return {"removed": True, "memberships_removed": gone}
+
+
+async def set_due(db: AsyncSession, course: Course, due_on: date | None, actor_uid: int) -> bool:
+    """Set or clear the due date; ``False`` (nothing written) unless the audience is required. Under the course lock,
+    so a switch to opt-in cannot leave an orphan date and two first saves cannot collide."""
+    course_id, org_id = course.id, course.org_id
+    async with _course_lock(db, course_id):  # type: ignore[arg-type]
+        audience = await db.get(MkaCourseAudience, course_id, populate_existing=True)
+        if audience is None or audience.mode != "required":
+            await db.commit()  # nothing to write; releases the database lock
+            return False
+        due = await db.get(MkaCourseDue, course_id, populate_existing=True)
+        if due_on is None:
+            if due is not None:
+                await db.delete(due)
+        else:
+            due = due or MkaCourseDue(course_id=course_id, org_id=org_id, due_on=due_on)  # type: ignore[arg-type]
+            due.due_on, due.updated_by, due.updated_at = due_on, actor_uid, utcnow()
+            db.add(due)
+        await db.commit()
+        return True
 
 
 async def reconcile_course(db: AsyncSession, course_id: int) -> Optional[dict]:
@@ -494,7 +525,7 @@ async def sync_user(db: AsyncSession, user_id: int, org_ids: list[int]) -> None:
         return
     row = await attrs.get_row(db, user_id)
     n_orgs = len(set((await db.execute(select(UserOrganization.org_id).where(UserOrganization.user_id == user_id))).scalars().all()))
-    viewer = _trusted_viewer(row, user, n_orgs)
+    viewer = trusted_viewer(row, user, n_orgs)
     for org_id in org_ids:
         rows = [  # plain snapshot: a drift repair commits and would expire ORM rows
             SimpleNamespace(course_id=r.course_id, audience=r.audience, mode=r.mode, rule=r.rule, usergroup_id=r.usergroup_id)
@@ -509,7 +540,7 @@ async def sync_user(db: AsyncSession, user_id: int, org_ids: list[int]) -> None:
                 await _converge_locked(db, aud.course_id)
                 continue
             rule = eval_rule(aud.audience, _custom_of(aud))
-            hit = _matches(aud.audience, compile_rule(rule) if rule else None, viewer)
+            hit = matches(aud.audience, compile_rule(rule) if rule else None, viewer)
             if aud.audience != "everyone" and aud.usergroup_id is not None:
                 present = (
                     await db.execute(

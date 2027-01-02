@@ -6,8 +6,9 @@ Nothing else in the codebase may call ``send_email`` for automation mail; seams 
 1. **Kill switch.** A real send needs the master switch AND the per-kind feature flag. Otherwise ``disabled``:
    no log row, no transport.
 2. **Test-mode redirect.** When ``MKA_AUTOMATION_TEST_RECIPIENT`` is set the recipient is replaced, the subject is
-   prefixed ``[TEST -> <intended>]`` and ``test_mode`` is recorded. No caller header survives test mode (no
-   Reply-To/Cc/Bcc/List-*), so no other address can be contacted. A set-but-malformed test recipient REFUSES the
+   prefixed ``[TEST -> <intended>]`` and ``test_mode`` is recorded. The HTML gets a visible banner naming the
+   intended address (inside ``<body>`` of a full page) and a text part starts with the same notice. No caller header
+   survives test mode (no Reply-To/Cc/Bcc/List-*), so no other address can be contacted. A set-but-malformed test recipient REFUSES the
    send (it must never degrade into "no test mode"). Test sends live in their own dedupe namespace (``test:``
    prefix) so a review run can never mark a real send as "already handled".
 3. **Dry run** (the default). Returns what WOULD be sent. It touches neither the send log nor the transport and
@@ -178,6 +179,11 @@ def manual_dedupe_key(course_id: int, iso_week: str, email: str) -> str:
 SCHEDULED_KEY_PREFIX = "reminder:"
 
 
+def campaign_dedupe_key(day: date, email: str) -> str:
+    """One campaign email per person per day, whatever campaigns it covers."""
+    return f"campaign:{day.isoformat()}:{email.strip().lower()}"
+
+
 def week_window_utc(iso_week: str) -> tuple[datetime, datetime]:
     m = _ISO_WEEK.match(iso_week or "")
     if not m:
@@ -237,12 +243,14 @@ async def _previous_failures(db: AsyncSession, org_id: int, kind: str, key: str)
     return _fail_count(error)
 
 
-async def failing_addresses(db: AsyncSession, org_id: int, *, test_mode: bool, now: datetime) -> dict:
-    """``{intended_email: failed attempts in the last 7 days}`` for reminder sends (scheduled and manual) in the
-    current mode. Used to quarantine addresses that keep being rejected and to order the others first (review N1)."""
+async def failing_addresses(
+    db: AsyncSession, org_id: int, *, test_mode: bool, now: datetime, kinds: tuple[str, ...] = ("reminder",)
+) -> dict:
+    """``{intended_email: failed attempts in the last 7 days}`` for sends of ``kinds`` (default: reminders, scheduled
+    and manual) in the current mode. Used to quarantine addresses that keep being rejected and to order the others first (review N1)."""
     since = (now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now) - FAILURE_WINDOW
     stmt = select(MkaAutomationSendLog.intended_email, MkaAutomationSendLog.error).where(
-        MkaAutomationSendLog.org_id == org_id, MkaAutomationSendLog.kind == "reminder",
+        MkaAutomationSendLog.org_id == org_id, MkaAutomationSendLog.kind.in_(kinds),  # type: ignore[attr-defined]
         MkaAutomationSendLog.status == "failed", MkaAutomationSendLog.test_mode == test_mode,
         MkaAutomationSendLog.created_at >= since,
     )
@@ -281,6 +289,18 @@ async def reminder_rows_by_person(
     if since is not None:
         stmt = stmt.where(MkaAutomationSendLog.created_at >= since)
     return {email: last for email, last in (await db.execute(stmt)).all()}
+
+
+async def campaign_emails_on(db: AsyncSession, org_id: int, day: date, *, test_mode: bool) -> dict[str, str]:
+    """``{address: send log status}`` of the campaign emails of ``day`` in the given mode, failed ones included."""
+    key = (TEST_KEY_PREFIX if test_mode else "") + campaign_dedupe_key(day, "%")
+    stmt = select(MkaAutomationSendLog.intended_email, MkaAutomationSendLog.status).where(
+        MkaAutomationSendLog.org_id == org_id,
+        MkaAutomationSendLog.kind == "campaign",
+        MkaAutomationSendLog.test_mode == test_mode,
+        MkaAutomationSendLog.dedupe_key.like(key),  # type: ignore[attr-defined]
+    )
+    return dict((await db.execute(stmt)).all())
 
 
 async def has_real_send(db: AsyncSession, org_id: int, kind: str, dedupe_key: str) -> bool:
@@ -330,11 +350,45 @@ def _safe_headers(headers: Optional[dict], test_mode: bool, contact: str) -> dic
     return out
 
 
+_FULL_PAGE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html)\b", re.IGNORECASE | re.DOTALL)
+# Markup where a tag is only text. ONE pattern, so whichever opens first wins: a "<!--" inside a title opens no comment.
+_NOT_MARKUP = re.compile(
+    r"""<!--.*?-->|<(title|style|script)(?![\w-])(?:"[^"]*"|'[^']*'|[^>"'])*>.*?</\1\s*>""", re.IGNORECASE | re.DOTALL
+)
+# Where the banner goes in a full page, best first. Quoted attribute values may contain ">".
+_BANNER_AFTER = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"""<body(?![\w-])(?:"[^"]*"|'[^']*'|[^>"'])*>""",
+        r"</head\s*>",
+        r"""<html(?![\w-])(?:"[^"]*"|'[^']*'|[^>"'])*>""",
+        r"<!doctype[^>]*>",
+    )
+)
+
+
+def _test_note(intended: str) -> str:
+    return f"TEST MODE: this message would have gone to {intended}."
+
+
 def _test_banner(intended: str) -> str:
     return (
         '<div style="border:1px solid #c0392b;padding:8px;margin-bottom:12px;font:13px sans-serif">'
-        f"TEST MODE: this message would have gone to {html.escape(intended)}.</div>"
+        f"{_test_note(html.escape(intended))}</div>"
     )
+
+
+def _with_test_banner(html_body: str, intended: str) -> str:
+    """Put the banner in front of a fragment, or inside ``<body>`` of a full page (nothing may precede its doctype)."""
+    banner = _test_banner(intended)
+    if not _FULL_PAGE.match(html_body):
+        return banner + html_body
+    # Blank them out at the same length, so positions found here still fit the original.
+    visible = _NOT_MARKUP.sub(lambda m: " " * len(m.group()), html_body)
+    for pattern in _BANNER_AFTER:
+        if found := pattern.search(visible):
+            return html_body[: found.end()] + banner + html_body[found.end() :]
+    return banner + html_body  # unreachable: a full page has a doctype or an html tag
 
 
 STALE_CLAIM_MARK = "reclaimed_stale_queued"
@@ -354,12 +408,15 @@ def stale_queued_condition(cutoff: datetime):
     )
 
 
-async def _claim(db: AsyncSession, row: MkaAutomationSendLog) -> Optional[MkaAutomationSendLog]:
+async def _claim(
+    db: AsyncSession, row: MkaAutomationSendLog, no_retry_since: Optional[datetime] = None
+) -> Optional[MkaAutomationSendLog]:
     """Insert the claim, or atomically re-claim a ``failed`` row or a STALE ``queued`` one (review M2). ``None`` =
     someone else owns the key. A stale claim (older than the lease) is the footprint of a crash between claim and send;
     it is taken over once, atomically (``UPDATE ... WHERE status='queued' AND created_at < cutoff``, so of two racing
     runs exactly one wins) and marked so a second crash is not retried forever. A FRESH ``queued`` row is somebody
-    else's send in flight: ``already_handled``."""
+    else's send in flight: ``already_handled``. ``no_retry_since`` refuses both take-overs when the earlier attempt was
+    made at or after that moment."""
     try:
         async with db.begin_nested():
             db.add(row)
@@ -370,6 +427,8 @@ async def _claim(db: AsyncSession, row: MkaAutomationSendLog) -> Optional[MkaAut
             MkaAutomationSendLog.kind == row.kind,
             MkaAutomationSendLog.dedupe_key == row.dedupe_key,
         )
+        if no_retry_since is not None:  # in the UPDATE itself, so a failure just recorded by another run counts
+            identity += (MkaAutomationSendLog.created_at < no_retry_since,)
         fresh_values = dict(
             to_email=row.to_email, intended_email=row.intended_email, subject=row.subject, test_mode=row.test_mode,
             user_id=row.user_id, cycle_id=row.cycle_id, course_id=row.course_id, created_at=row.created_at, sent_at=None,
@@ -387,7 +446,7 @@ async def _claim(db: AsyncSession, row: MkaAutomationSendLog) -> Optional[MkaAut
             )
         if reclaim.rowcount != 1:  # fresh queued / sent / suppressed: already handled (the savepoint rolled the insert back)
             return None
-        existing = (await db.execute(select(MkaAutomationSendLog).where(*identity))).scalars().one()
+        existing = (await db.execute(select(MkaAutomationSendLog).where(*identity[:3]))).scalars().one()
         await db.commit()
         return existing
     await db.commit()
@@ -413,6 +472,7 @@ async def send_automation_email(
     to_email: str,
     subject: str,
     html_body: str,
+    text_body: Optional[str] = None,
     user_id: Optional[int] = None,
     cycle_id: Optional[int] = None,
     course_id: Optional[int] = None,
@@ -421,10 +481,17 @@ async def send_automation_email(
     dry_run: bool = True,
     budget: Optional[SendBudget] = None,
     now: Optional[datetime] = None,
+    no_retry_since: Optional[datetime] = None,
 ) -> SendResult:
     """Send (or preview) ONE automation email. See the module docstring for the guarantees.
 
+    ``html_body`` is a fragment or a complete page; ``text_body`` is the optional plain-text part. In test mode both
+    carry the test-mode notice.
+
     ``now`` is the current instant (naive = UTC); tests inject it, production leaves it ``None``.
+
+    ``no_retry_since`` (naive UTC; campaign mail only) keeps an attempt made since then, failed or unfinished, from being
+    repeated: the provider may have delivered it. ``None`` keeps the normal retry.
 
     ``dry_run`` defaults to True: a real send needs an explicit ``dry_run=False``."""
     if kind not in SEND_KINDS:
@@ -447,7 +514,10 @@ async def send_automation_email(
     test_mode = redirect is not None
     effective_to = redirect if test_mode else intended
     effective_subject = _clean_subject(f"[TEST → {intended}] {clean_subject}") if test_mode else clean_subject
-    body = (_test_banner(intended) + html_body) if test_mode else html_body
+    body = _with_test_banner(html_body, intended) if test_mode else html_body
+    text_part: dict = {}  # left out entirely without a text body, so those callers' transport call is unchanged
+    if text_body:
+        text_part["text"] = f"{_test_note(intended)}\n\n{text_body}" if test_mode else text_body
     effective_key = f"{TEST_KEY_PREFIX}{key}" if test_mode else key
     out_headers = _safe_headers(headers, test_mode, cfg.contact_email())
 
@@ -479,7 +549,7 @@ async def send_automation_email(
         test_mode=test_mode, cycle_id=cycle_id, course_id=course_id, created_at=created,
     )
     previous_failures = await _previous_failures(db, org_id, kind, effective_key) if not suppressed else 0
-    claimed = await _claim(db, row)
+    claimed = await _claim(db, row, no_retry_since)
     if claimed is None:
         return result("already_handled")
     log_id = claimed.id
@@ -492,7 +562,8 @@ async def send_automation_email(
     try:
         await asyncio.to_thread(
             lambda: email_pipeline.deliver_message(
-                to=effective_to, subject=effective_subject, body=body, headers=out_headers or None, sender_name=sender_name
+                to=effective_to, subject=effective_subject, body=body, headers=out_headers or None, sender_name=sender_name,
+                **text_part,
             )
         )
     except Exception as exc:  # transport failure: record it, never leak the message (may contain addresses)

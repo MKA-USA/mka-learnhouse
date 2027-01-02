@@ -103,6 +103,35 @@ export function resultText(r: { enrolled: number; memberships_added: number; mem
   return `Audience saved: ${parts.join(', ')}.`
 }
 
+/** Due-date block for the SAVED state; null = hidden (only required audiences have a date). */
+export function dueView(state: CourseAudienceState | null | undefined): { dueOn: string | null; canSet: boolean } | null {
+  if (!state || state.audience === null || state.mode !== 'required') return null
+  return { dueOn: state.due_on ?? null, canSet: state.can_set_due ?? false }
+}
+
+export const DUE_LOSS_TEXT = "This course's due date will be deleted, and campaigns will stop emailing people about it."
+
+/** Whether saving deletes a saved due date; ``nextMode`` null removes the audience. */
+export function losesDueDate(dueOn: string | null | undefined, nextMode: CourseAudienceMode | null): boolean {
+  return !!dueOn && nextMode !== 'required'
+}
+
+/** The viewer's local calendar date as YYYY-MM-DD. */
+export function localDay(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** Both arguments are YYYY-MM-DD, compared as whole days in UTC so no timezone can shift them. */
+export function dueText(dueOn: string | null, today: string): string {
+  if (!dueOn) return 'No due date'
+  const due = Date.parse(`${dueOn}T00:00:00Z`)
+  const days = Math.round((due - Date.parse(`${today}T00:00:00Z`)) / 86_400_000)
+  if (days === 0) return 'Due today'
+  const date = new Date(due).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' })
+  return days < 0 ? `Was due ${date}` : `Due ${date} (${plural(days, 'day', 'days')} left)`
+}
+
 const titleCase = (k: string) => k.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
 function normList(xs: unknown[] | undefined, labelKeys: string[]): Option[] {

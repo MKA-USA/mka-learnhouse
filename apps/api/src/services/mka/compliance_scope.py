@@ -274,6 +274,18 @@ async def resolve_scope(
 # cycle / course resolution (always org-scoped)
 # ---------------------------------------------------------------------------------------------------------
 
+def current_cycle(cycles: list[MkaComplianceCycle], day: date) -> Optional[MkaComplianceCycle]:
+    """Of ``cycles`` (newest first): the one whose [starts_on, deadline_on] window contains ``day``, else the most
+    recent that has already started, else ``None`` (all are still in the future)."""
+    for c in cycles:
+        if c.starts_on <= day <= c.deadline_on:
+            return c
+    for c in cycles:
+        if c.starts_on <= day:
+            return c
+    return None
+
+
 async def get_cycle(
     db: AsyncSession, org_id: int, cycle_id: Optional[int], today: Optional[str] = None
 ) -> Optional[MkaComplianceCycle]:
@@ -292,15 +304,8 @@ async def get_cycle(
     cycles = await all_cycles(db, org_id)  # newest first
     if not cycles:
         return None
-    if today:
-        day = date.fromisoformat(today)
-        for c in cycles:
-            if c.starts_on <= day <= c.deadline_on:
-                return c
-        for c in cycles:
-            if c.starts_on <= day:
-                return c
-    return cycles[0]
+    found = current_cycle(cycles, date.fromisoformat(today)) if today else None
+    return found or cycles[0]
 
 
 async def cycle_courses(db: AsyncSession, org_id: int, cycle_id: int) -> list[tuple[MkaComplianceCycleCourse, Course]]:

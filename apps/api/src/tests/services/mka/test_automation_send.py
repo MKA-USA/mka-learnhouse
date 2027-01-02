@@ -4,7 +4,7 @@ The transport is ALWAYS mocked: no test here can send real email. Addresses are 
 
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlmodel import select
@@ -157,8 +157,8 @@ async def test_claim_is_durable_before_the_transport_is_called(db, org, engine, 
     other = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     orig = send._claim
 
-    async def claim_then_peek(session, row):
-        out = await orig(session, row)
+    async def claim_then_peek(session, row, *rest):
+        out = await orig(session, row, *rest)
         async with other() as s2:
             seen["rows"] = [r.status for r in (await s2.execute(select(MkaAutomationSendLog))).scalars().all()]
         return out
@@ -526,3 +526,25 @@ async def test_logs_never_contain_addresses_or_subjects(db, org, transport, on, 
     ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("src.services.mka"))
     assert "automation send" in ours  # we do log...
     assert "example.invalid" not in ours and "Secret subject" not in ours  # ...but never addresses or subjects
+
+
+async def test_no_retry_since_blocks_a_second_attempt_only_when_asked(db, org, on, transport):
+    day = datetime(2026, 11, 4, 5)  # local midnight as naive UTC
+    args = kw(org, now=day + timedelta(hours=10))
+    transport.fail_with = RuntimeError("timed out")
+    assert (await send_automation_email(db, **args)).status == "failed"
+    transport.fail_with = None
+    later = {**args, "now": day + timedelta(hours=12)}
+    assert (await send_automation_email(db, **later, no_retry_since=day)).status == "already_handled"
+    assert (await send_automation_email(db, **later, no_retry_since=day + timedelta(days=1))).status == "sent"
+
+
+async def test_no_retry_since_also_covers_a_stale_claim(db, org, on, transport):
+    day = datetime(2026, 11, 4, 5)
+    args = kw(org, now=day + timedelta(hours=12))
+    db.add(MkaAutomationSendLog(
+        org_id=org.id, kind=args["kind"], dedupe_key=args["dedupe_key"], to_email=args["to_email"],
+        intended_email=args["to_email"], subject="x", status="queued", created_at=day + timedelta(hours=1)))
+    await db.commit()
+    assert (await send_automation_email(db, **args, no_retry_since=day)).status == "already_handled"
+    assert (await send_automation_email(db, **args)).status == "sent"  # receipts keep their one retry

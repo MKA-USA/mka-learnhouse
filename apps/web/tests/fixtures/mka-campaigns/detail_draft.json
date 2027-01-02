@@ -1,0 +1,53 @@
+{
+  "body": {
+    "approved_audience": null,
+    "audience_count": 5,
+    "campaign_uuid": "campaign_0",
+    "course_ids": [
+      301,
+      101
+    ],
+    "courses": [
+      {
+        "course_id": 301,
+        "course_uuid": "course_plain",
+        "due_on": "2027-01-31",
+        "name": "Cybersecurity"
+      },
+      {
+        "course_id": 101,
+        "course_uuid": "course_general",
+        "due_on": "2027-01-31",
+        "name": "General 2026-27"
+      }
+    ],
+    "created_at": "2027-01-05T15:00:00",
+    "department": null,
+    "escalation_dates": [
+      "2027-01-15"
+    ],
+    "escalation_emails": [
+      "leader@mkausa.org"
+    ],
+    "finished_count": 0,
+    "intro": "Please finish.",
+    "launched_on": null,
+    "name": "Cyber January",
+    "next_send": null,
+    "people": {
+      "departments": [],
+      "levels": [],
+      "roles": []
+    },
+    "review_note": null,
+    "schedule": "ramp",
+    "sending": "on",
+    "status": "draft",
+    "subject": "Courses to finish",
+    "to_email_count": 5,
+    "unusable_course_ids": [],
+    "updated_at": "2027-01-05T15:00:00",
+    "version": 1
+  },
+  "status": 200
+}

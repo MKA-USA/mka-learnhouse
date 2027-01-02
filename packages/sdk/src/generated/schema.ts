@@ -1255,6 +1255,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mka/automation/campaigns/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Run Campaigns
+         * @description Today's campaign emails for every org; counts only. Bounded and resumable: call again while ``remaining`` is
+         *     above 0 or ``stop_reason`` is a limit (with ``remaining`` 0 only leaders' escalations are left).
+         */
+        post: operations["api_run_campaigns_api_v1_mka_automation_campaigns_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mka/identity/sync": {
         parameters: {
             query?: never;
@@ -1320,6 +1341,26 @@ export interface paths {
         post?: never;
         /** Api Delete */
         delete: operations["api_delete_api_v1_mka_courses__course_uuid__audience_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/courses/{course_uuid}/audience/due": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Api Put Due
+         * @description Set or clear the course's due date (org admins only; the course audience must be required).
+         */
+        put: operations["api_put_due_api_v1_mka_courses__course_uuid__audience_due_put"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1794,6 +1835,286 @@ export interface paths {
         };
         /** Schema Health */
         get: operations["schema_health_api_v1_mka_health_schema_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Access */
+        get: operations["api_access_api_v1_mka_campaigns_access_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Courses */
+        get: operations["api_courses_api_v1_mka_campaigns_courses_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/course-image/{course_uuid}.jpg": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Course Image */
+        get: operations["api_course_image_api_v1_mka_campaigns_course_image__course_uuid__jpg_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Preview
+         * @description No writes.
+         */
+        post: operations["api_preview_api_v1_mka_campaigns_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api List */
+        get: operations["api_list_api_v1_mka_campaigns__get"];
+        put?: never;
+        /** Api Create */
+        post: operations["api_create_api_v1_mka_campaigns__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Get */
+        get: operations["api_get_api_v1_mka_campaigns__campaign_uuid__get"];
+        /** Api Put */
+        put: operations["api_put_api_v1_mka_campaigns__campaign_uuid__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Test */
+        post: operations["api_test_api_v1_mka_campaigns__campaign_uuid__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Submit */
+        post: operations["api_submit_api_v1_mka_campaigns__campaign_uuid__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Launch */
+        post: operations["api_launch_api_v1_mka_campaigns__campaign_uuid__launch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Return */
+        post: operations["api_return_api_v1_mka_campaigns__campaign_uuid__return_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Pause */
+        post: operations["api_pause_api_v1_mka_campaigns__campaign_uuid__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Resume */
+        post: operations["api_resume_api_v1_mka_campaigns__campaign_uuid__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/send-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Api Send Now
+         * @description One short batch of today's emails; call again while ``remaining`` and ``sent`` are both above 0.
+         */
+        post: operations["api_send_now_api_v1_mka_campaigns__campaign_uuid__send_now_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Cancel */
+        post: operations["api_cancel_api_v1_mka_campaigns__campaign_uuid__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Results */
+        get: operations["api_results_api_v1_mka_campaigns__campaign_uuid__results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mka/campaigns/{campaign_uuid}/results.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Results Csv */
+        get: operations["api_results_csv_api_v1_mka_campaigns__campaign_uuid__results_csv_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -19325,6 +19646,62 @@ export interface components {
              */
             markdown: string;
         };
+        /** CampaignIn */
+        CampaignIn: {
+            /** Name */
+            name: string;
+            /** Subject */
+            subject: string;
+            /**
+             * Intro
+             * @default
+             */
+            intro?: string;
+            /** Course Ids */
+            course_ids: number[];
+            people?: components["schemas"]["PeopleIn"];
+            /**
+             * Schedule
+             * @default ramp
+             * @enum {string}
+             */
+            schedule?: "ramp" | "weekly" | "once";
+            /** Escalation Emails */
+            escalation_emails?: string[];
+            /** Escalation Dates */
+            escalation_dates?: string[];
+            /** Department */
+            department?: string | null;
+        };
+        /** CampaignPut */
+        CampaignPut: {
+            /** Name */
+            name: string;
+            /** Subject */
+            subject: string;
+            /**
+             * Intro
+             * @default
+             */
+            intro?: string;
+            /** Course Ids */
+            course_ids: number[];
+            people?: components["schemas"]["PeopleIn"];
+            /**
+             * Schedule
+             * @default ramp
+             * @enum {string}
+             */
+            schedule?: "ramp" | "weekly" | "once";
+            /** Escalation Emails */
+            escalation_emails?: string[];
+            /** Escalation Dates */
+            escalation_dates?: string[];
+            /** Department */
+            department?: string | null;
+            /** Version */
+            version: number;
+        };
         /** CancelInvitationParams */
         CancelInvitationParams: {
             /**
@@ -20117,6 +20494,18 @@ export interface components {
             moderation_settings?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * ConfirmIn
+         * @description Both numbers as the admin saw them: everyone in the campaign, and how many of them will be emailed.
+         */
+        ConfirmIn: {
+            /** Version */
+            version: number;
+            /** Expected Count */
+            expected_count: number;
+            /** Expected To Email */
+            expected_to_email: number;
         };
         /** ContributionSummary */
         ContributionSummary: {
@@ -21796,6 +22185,11 @@ export interface components {
             settings: components["schemas"]["CourseDripSettings"];
             /** Chapters */
             chapters?: components["schemas"]["ChapterDripRuleUpdate"][];
+        };
+        /** DueIn */
+        DueIn: {
+            /** Due On */
+            due_on: string | null;
         };
         /** DynamicAssignment */
         DynamicAssignment: {
@@ -26348,6 +26742,15 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /** PeopleIn */
+        PeopleIn: {
+            /** Departments */
+            departments?: string[];
+            /** Levels */
+            levels?: string[];
+            /** Roles */
+            roles?: string[];
+        };
         /** Permission */
         Permission: {
             /** Action Create */
@@ -26649,6 +27052,41 @@ export interface components {
             } | null;
             /** Email Digest */
             email_digest?: ("off" | "daily" | "weekly") | null;
+        };
+        /** PreviewIn */
+        PreviewIn: {
+            /**
+             * Name
+             * @default
+             */
+            name?: string;
+            /**
+             * Subject
+             * @default
+             */
+            subject?: string;
+            /**
+             * Intro
+             * @default
+             */
+            intro?: string;
+            /** Course Ids */
+            course_ids: number[];
+            people?: components["schemas"]["PeopleIn"];
+            /**
+             * Schedule
+             * @default ramp
+             * @enum {string}
+             */
+            schedule?: "ramp" | "weekly" | "once";
+            /** Escalation Emails */
+            escalation_emails?: string[];
+            /** Escalation Dates */
+            escalation_dates?: string[];
+            /** Department */
+            department?: string | null;
+            /** Campaign Uuid */
+            campaign_uuid?: string | null;
         };
         /**
          * PreviewPersona
@@ -27320,6 +27758,16 @@ export interface components {
             theme?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** ReturnIn */
+        ReturnIn: {
+            /** Version */
+            version: number;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
         };
         /** ReviewBody */
         ReviewBody: {
@@ -30408,6 +30856,11 @@ export interface components {
             /** Email */
             email?: string | null;
         };
+        /** VersionIn */
+        VersionIn: {
+            /** Version */
+            version: number;
+        };
         /** VersionsParams */
         VersionsParams: {
             /**
@@ -33350,6 +33803,42 @@ export interface operations {
             };
         };
     };
+    api_run_campaigns_api_v1_mka_automation_campaigns_run_post: {
+        parameters: {
+            query?: {
+                /** @description Preview only (default). A real send needs dry_run=false. */
+                dry_run?: boolean;
+            };
+            header?: {
+                "X-MKA-Cron-Secret"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     api_sync_api_v1_mka_identity_sync_post: {
         parameters: {
             query?: {
@@ -33532,6 +34021,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_put_due_api_v1_mka_courses__course_uuid__audience_due_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DueIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -34677,6 +35203,656 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    api_access_api_v1_mka_campaigns_access_get: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_courses_api_v1_mka_campaigns_courses_get: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_course_image_api_v1_mka_campaigns_course_image__course_uuid__jpg_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_preview_api_v1_mka_campaigns_preview_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_list_api_v1_mka_campaigns__get: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_create_api_v1_mka_campaigns__post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_get_api_v1_mka_campaigns__campaign_uuid__get: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_put_api_v1_mka_campaigns__campaign_uuid__put: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignPut"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_test_api_v1_mka_campaigns__campaign_uuid__test_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_submit_api_v1_mka_campaigns__campaign_uuid__submit_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_launch_api_v1_mka_campaigns__campaign_uuid__launch_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_return_api_v1_mka_campaigns__campaign_uuid__return_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReturnIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_pause_api_v1_mka_campaigns__campaign_uuid__pause_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_resume_api_v1_mka_campaigns__campaign_uuid__resume_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_send_now_api_v1_mka_campaigns__campaign_uuid__send_now_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_cancel_api_v1_mka_campaigns__campaign_uuid__cancel_post: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_results_api_v1_mka_campaigns__campaign_uuid__results_get: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_results_csv_api_v1_mka_campaigns__campaign_uuid__results_csv_get: {
+        parameters: {
+            query: {
+                org_id: number;
+            };
+            header?: never;
+            path: {
+                campaign_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

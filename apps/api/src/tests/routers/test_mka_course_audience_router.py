@@ -1,6 +1,6 @@
 """MKA fork: /mka/courses/*/audience routes: authz matrix, org boundary, flag, response shapes."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -11,6 +11,7 @@ from src.db.courses.courses import Course
 from src.db.users import APITokenUser, PublicUser
 from src.security.api_token_utils import require_authenticated_user_or_api_token
 from src.security.auth import get_authenticated_user, get_current_user
+from src.services.mka.automation_reminders import current_instant, cycle_today
 from src.tests.routers.mka_compliance_world import add_attributes, add_user
 
 NOW = str(datetime.now())
@@ -148,3 +149,31 @@ async def test_options(db, world):
         assert [x["key"] for x in body["levels"]] == ["national", "regional", "local"]
         assert any(x["key"] == "qaid" for x in body["roles"])
         assert (await c.get(f"{BASE}/audience/options", params={"org_id": 2})).status_code == 403
+
+
+async def test_due_date_cannot_be_moved_into_the_past(db, world, monkeypatch):
+    from src.db.mka_campaigns import MkaCourseDue
+    from src.services.mka import campaign_access
+
+    async def admin(*_args):
+        return True
+
+    monkeypatch.setattr(campaign_access, "is_org_admin", admin)
+    today = cycle_today(current_instant())
+    url = f"{BASE}/course_1/audience"
+    async with client(db, user(ADMIN)) as c:
+        assert (await c.put(url, json=BODY)).status_code == 200
+
+        async def due(day):
+            return await c.put(f"{url}/due", json={"due_on": day.isoformat() if day else None})
+
+        past = await due(today - timedelta(days=1))  # a new date
+        assert past.status_code == 422 and past.json()["detail"] == "A due date cannot be in the past"
+        assert (await due(today)).status_code == 200
+        assert (await due(today - timedelta(days=1))).status_code == 422  # a changed date
+
+        (await db.get(MkaCourseDue, 1)).due_on = today - timedelta(days=10)  # it has passed since it was saved
+        await db.commit()
+        assert (await due(today - timedelta(days=10))).status_code == 200  # saved again unchanged
+        assert (await due(today - timedelta(days=9))).status_code == 422
+        assert (await due(None)).status_code == 200

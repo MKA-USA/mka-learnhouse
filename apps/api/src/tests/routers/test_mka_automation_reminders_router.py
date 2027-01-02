@@ -338,3 +338,26 @@ async def test_a_concurrent_second_click_backs_out(db, org, world, transport, on
     async with client_for(db, 1) as c:
         r = await real(c, TABLIGH, org)
     assert r.status_code == 429 and transport.calls == []
+
+
+async def test_manual_remind_skips_a_person_a_campaign_mailed_meanwhile(db, org, world, transport, on, monkeypatch):
+    sending, state = rem.send_automation_email, {}
+
+    async def racing(session, **kw):
+        result = await sending(session, **kw)
+        if not state and not kw["dry_run"]:
+            state["first"] = kw["to_email"]
+            for email in ("l2@example.invalid", "l3@example.invalid"):
+                db.add(MkaAutomationSendLog(
+                    org_id=org.id, kind="campaign", dedupe_key=f"campaign:2026-11-16:{email}", to_email=email,
+                    intended_email=email, subject="x", status="sent"))
+            await db.commit()
+        return result
+
+    monkeypatch.setattr(rem, "send_automation_email", racing)
+    async with client_for(db, 1) as c:
+        r = await real(c, GENERAL, org)
+    assert r.status_code == 200, r.text
+    mailed = " ".join(m["subject"] for m in transport.calls)
+    later = {"l2@example.invalid", "l3@example.invalid"} - {state["first"]}
+    assert not any(email in mailed for email in later) and r.json()["skipped_cooldown"] == len(later)

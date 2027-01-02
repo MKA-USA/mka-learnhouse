@@ -136,6 +136,12 @@ class ReviewNits(unittest.TestCase):
 
     def test_non_secret_allowlist(self):
         self.assertFalse(p.is_secret("NEXTAUTH_URL", "https://ilm-dev.mkausa.org"))
+        r = p.plan_env([{"key": "MKA_AUTOMATION_CAMPAIGNS_ENABLED", "value": "false"},
+                        {"key": "MKA_AUTOMATION_TEST_RECIPIENT", "value": "t@example.org"}],
+                       [{"key": "MKA_AUTOMATION_CAMPAIGNS_ENABLED", "value": "true"}])
+        # a live campaign on prod stays on and keeps mailing real people; no recipient on prod is a choice, not a gap
+        self.assertEqual((r["actions"], r["manual"]), ([], []))
+        self.assertEqual(r["kept"], {"MKA_AUTOMATION_CAMPAIGNS_ENABLED": "true", "MKA_AUTOMATION_TEST_RECIPIENT": ""})
         r = p.plan_env([{"key": "NEXTAUTH_URL", "value": "https://ilm-dev.mkausa.org"}], [{"key": "NEXTAUTH_URL", "value": "x"}])
         self.assertEqual(r["actions"][0]["value"], "https://ilm.mkausa.org")
         self.assertIn("\u2192 https://ilm.mkausa.org", p.show_change(r["actions"][0]))
