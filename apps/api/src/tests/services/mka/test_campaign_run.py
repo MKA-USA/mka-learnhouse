@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from src.db.courses.courses import Course
 from src.db.mka_automation import MkaAutomationSendLog
 from src.db.mka_campaigns import MkaCampaign, MkaCampaignCoverage, MkaCourseDue
 from src.db.mka_course_audience import MkaCourseAudience
@@ -582,7 +583,8 @@ async def test_dry_run_writes_nothing(db, org, world, transport, monkeypatch):
     r = await run.run_all(db, dry_run=True, now=at(1, 12))
     assert r == {"dry_run": True, "would_send": 7, "sent": 0, "failed": 0, "already_handled": 0, "remaining": 0,
                  "paused": 1, "finished": 1, "escalations": 3, "errors": 0, "left_out": 0, "unconfirmed": 0,
-                 "failed_today": 0, "stop_reason": None}
+                 "failed_today": 0, "broken_courses": 0,
+                 "stop_reason": None, "test_mode": False}
     assert transport.calls == [] and await snapshot(db) == before
 
 
@@ -891,3 +893,45 @@ async def test_last_login_makes_a_person_signed_in_on_the_reread(db, org, world,
     await campaign(db, org.id)
     await go(db, org, at(1, 12))
     assert "First time on Ilm?" not in transport.calls[0]["text"]
+
+
+# --- what the run report says about the setup ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("address", [TESTER, "not an address"])
+async def test_report_says_test_mode_and_never_the_address(db, org, world, transport, monkeypatch, caplog, address):
+    assert (await go(db, org, at(1, 12)))["test_mode"] is False
+    monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", address)
+    for dry_run in (True, False):
+        report = await go(db, org, at(1, 12), dry_run=dry_run)
+        assert report["test_mode"] is True and address not in str(report)
+    assert (await run.run_all(db, dry_run=True, now=at(1, 12)))["test_mode"] is True
+    assert address not in caplog.text
+
+
+@pytest.mark.parametrize("break_it", ["optin", "unpublished", "no_due", "no_audience"])
+async def test_broken_courses_counts_the_affected_campaigns(db, org, world, transport, break_it):
+    await campaign(db, org.id, (CYBER, FOUNDATION))
+    await campaign(db, org.id, (CYBER,))
+    await campaign(db, org.id, (FOUNDATION,))
+    assert (await go(db, org, at(1, 12), dry_run=True))["broken_courses"] == 0
+    if break_it == "optin":
+        (await db.get(MkaCourseAudience, CYBER)).mode = "optin"
+    elif break_it == "unpublished":
+        (await db.get(Course, CYBER)).published = False
+    elif break_it == "no_due":
+        await db.delete(await db.get(MkaCourseDue, CYBER))
+    else:
+        await db.delete(await db.get(MkaCourseAudience, CYBER))
+    await db.commit()
+    assert (await go(db, org, at(1, 12), dry_run=True))["broken_courses"] == 2
+    assert (await run.run_all(db, dry_run=True, now=at(1, 12)))["broken_courses"] == 2
+
+
+async def test_send_now_reports_only_its_own_broken_course(db, org, world, transport):
+    broken = await campaign(db, org.id, (CYBER,))
+    fine = await campaign(db, org.id, (FOUNDATION,))
+    (await db.get(MkaCourseAudience, CYBER)).mode = "optin"
+    await db.commit()
+    assert (await go(db, org, at(1, 12), only_campaign_id=fine))["broken_courses"] == 0
+    assert (await go(db, org, at(1, 12), only_campaign_id=broken))["broken_courses"] == 1

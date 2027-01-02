@@ -54,7 +54,7 @@ ESCALATION_MAX_AGE_DAYS = 3
 # "Send now" answers a browser through a proxy: each call stays short and the page calls again for the rest.
 SEND_NOW_MAX_SENDS, SEND_NOW_SECONDS = 40, 20.0
 COUNTS = ("would_send", "sent", "failed", "already_handled", "remaining", "paused", "finished", "escalations", "errors",
-          "left_out", "unconfirmed", "failed_today")
+          "left_out", "unconfirmed", "failed_today", "broken_courses")
 STOPPED = ("budget_exhausted", "disabled")
 # An email already logged today, by its status; anything else there is "already_handled".
 TRIED_TODAY = {"queued": "unconfirmed", "failed": "failed_today"}
@@ -64,8 +64,10 @@ def _report(dry_run: bool) -> dict:
     """``remaining``: people still due and not tried in this call. ``failed``: emails, leaders' included.
     ``errors``: campaigns or orgs that could not be processed at all. People and leaders who are due but get nothing
     are counted once each: ``left_out`` (the address failed too often), ``unconfirmed`` (claimed: a crash, or another
-    call is sending it), ``failed_today`` (waits for tomorrow) and ``already_handled`` (people emailed today)."""
-    return {"dry_run": dry_run, **dict.fromkeys(COUNTS, 0), "stop_reason": None}
+    call is sending it), ``failed_today`` (waits for tomorrow) and ``already_handled`` (people emailed today).
+    ``broken_courses``: active campaigns with a course they can no longer email about. ``test_mode``: every email goes
+    to the test address (which is never reported)."""
+    return {"dry_run": dry_run, "test_mode": current_mode_is_test(), **dict.fromkeys(COUNTS, 0), "stop_reason": None}
 
 
 @dataclass(frozen=True)
@@ -147,7 +149,10 @@ class _Run:
                 last = await self._last_due(campaign)
                 if last is not None and last < self.today:
                     over.append((campaign, last))
-                elif (plan := await self._plan(campaign)) is not None:
+                    continue
+                usable = await cp.usable_courses(self.db, self.org_id, campaign.course_ids, self.today)
+                self.report["broken_courses"] += self._reported(campaign) and len(usable) < len(set(campaign.course_ids))
+                if (plan := await self._plan(campaign, usable)) is not None:
                     running.append((campaign, *plan))
             except Exception as exc:
                 await self._broken(campaign, exc)
@@ -191,7 +196,7 @@ class _Run:
             day=self.today, user_id=user_id,
         )
 
-    async def _plan(self, campaign: _Campaign) -> Optional[tuple[list[cp.Person], Optional[date]]]:
+    async def _plan(self, campaign: _Campaign, usable: dict) -> Optional[tuple[list[cp.Person], Optional[date]]]:
         """(everyone in the campaign, the send day now due), or ``None`` when the campaign was paused."""
         people = await self._people(campaign)
         if _grew(campaign.approved_audience, len(people)):
@@ -201,7 +206,6 @@ class _Run:
             return None
         if campaign.launched_on is None:
             return people, None
-        usable = await cp.usable_courses(self.db, self.org_id, campaign.course_ids, self.today)
         dues = [due for _course, _audience, due in usable.values()]
         return people, current_slot(campaign.schedule, campaign.launched_on, dues, self.today)
 
