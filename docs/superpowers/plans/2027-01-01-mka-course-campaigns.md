@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work only in `/Users/mamjed/Documents/GitHub/mka-learnhouse-campaigns`, branch `feature/mka-course-campaigns`.
+- Work only in the `mka-learnhouse-campaigns` worktree, branch `feature/mka-course-campaigns`.
 - No new runtime dependency.
 - Upstream files that may change, a few lines each, marked `MKA fork`: `apps/api/src/router.py`, `DashLeftMenu.tsx`, `DashMobileMenu.tsx`. Log each diff in `.codebase-memory/upstream-modifications.md`. Any other upstream edit: stop and ask.
 - Recipients and escalation addresses must end in `@mkausa.org`.
