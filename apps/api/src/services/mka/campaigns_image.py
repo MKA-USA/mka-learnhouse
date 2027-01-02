@@ -150,6 +150,7 @@ async def course_image(db: AsyncSession, course_uuid: str) -> bytes | None:
             .where(Course.course_uuid.in_(uuid_candidates(course_uuid)), Course.published.is_(True))  # type: ignore[attr-defined]
         )
     ).first()
+    await db.close()  # gives the connection back: waiting for a decode slot can take a while
     if row is None or not usable_name(row[0]):
         return None
     name, uuid, org_uuid = row

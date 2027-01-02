@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, fields, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Optional
 
@@ -30,7 +30,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_automation import MkaAutomationSendLog
 from src.db.mka_campaigns import MkaCampaign, MkaCampaignCoverage, MkaCourseDue
-from src.db.organizations import Organization
 from src.services.mka import automation_config as cfg
 from src.services.mka import campaign_people as cp
 from src.services.mka import campaigns as svc
@@ -54,25 +53,19 @@ GROWTH_MIN = 5  # people over the approved number, and also more than 10% over i
 ESCALATION_MAX_AGE_DAYS = 3
 # "Send now" answers a browser through a proxy: each call stays short and the page calls again for the rest.
 SEND_NOW_MAX_SENDS, SEND_NOW_SECONDS = 40, 20.0
-COUNTS = ("would_send", "sent", "failed", "already_handled", "remaining", "paused", "finished", "escalations", "errors")
+COUNTS = ("would_send", "sent", "failed", "already_handled", "remaining", "paused", "finished", "escalations", "errors",
+          "left_out", "unconfirmed", "failed_today")
 STOPPED = ("budget_exhausted", "disabled")
+# An email already logged today, by its status; anything else there is "already_handled".
+TRIED_TODAY = {"queued": "unconfirmed", "failed": "failed_today"}
 
 
 def _report(dry_run: bool) -> dict:
     """``remaining``: people still due and not tried in this call. ``failed``: emails, leaders' included.
-    ``errors``: campaigns or orgs that could not be processed at all."""
+    ``errors``: campaigns or orgs that could not be processed at all. People and leaders who are due but get nothing
+    are counted once each: ``left_out`` (the address failed too often), ``unconfirmed`` (claimed: a crash, or another
+    call is sending it), ``failed_today`` (waits for tomorrow) and ``already_handled`` (people emailed today)."""
     return {"dry_run": dry_run, **dict.fromkeys(COUNTS, 0), "stop_reason": None}
-
-
-def sending_off() -> Optional[str]:
-    """Why nothing can be sent on this server right now, or ``None``."""
-    if not cfg.campaigns_enabled():
-        return "feature_off"
-    try:
-        cfg.test_recipient()
-    except cfg.InvalidTestRecipient:
-        return "invalid_test_recipient"
-    return None
 
 
 @dataclass(frozen=True)
@@ -134,13 +127,10 @@ class _Run:
         self.today = cycle_today(now)
         self.test_mode = current_mode_is_test()
         self.report = _report(dry_run)
-        self.slug = ""
+        midnight = datetime(self.today.year, self.today.month, self.today.day, tzinfo=cfg.cycle_tz())
+        self.day_start = midnight.astimezone(timezone.utc).replace(tzinfo=None)  # the send log holds naive UTC
 
     async def go(self) -> dict:
-        org = await self.db.get(Organization, self.org_id)
-        if org is None:
-            return self.report
-        self.slug = org.slug
         rows = (
             await self.db.execute(
                 select(MkaCampaign)
@@ -256,16 +246,19 @@ class _Run:
         if not due:
             return
 
-        # Someone with an email today waits for tomorrow. That includes a claim left by a crash: it may have been
-        # delivered, and the next day's run catches up anyway.
+        # Anyone tried today waits for tomorrow. A failed or unfinished attempt may have been delivered, and the next
+        # day's run catches up anyway.
         handled = await campaign_emails_on(self.db, self.org_id, self.today, test_mode=self.test_mode)
         fails = await failing_addresses(
             self.db, self.org_id, test_mode=self.test_mode, now=self.now, kinds=("campaign",)
         )
         limit = cfg.reminder_max_address_failures()
         waiting = [uid for uid in due if email_of[uid] not in handled]
-        self.report["already_handled"] += len(due) - len(waiting)
+        for uid in due:
+            if email_of[uid] in handled:
+                self.report[TRIED_TODAY.get(handled[email_of[uid]], "already_handled")] += 1
         pending = [uid for uid in waiting if fails.get(email_of[uid], 0) < limit]
+        self.report["left_out"] += len(waiting) - len(pending)
         if len(pending) < len(waiting):
             logger.warning("campaign run: org=%s %s failing addresses left out", self.org_id, len(waiting) - len(pending))
         # Addresses that failed before go last, so they cannot stop the run for everybody else.
@@ -334,11 +327,14 @@ class _Run:
             person, subject=lead.subject, intro=lead.intro, usable=usable, images=images, site=self.site,
             day=self.today,
         )
+        key = campaign_dedupe_key(self.today, email)
         result = await send_automation_email(
-            self.db, org_id=self.org_id, kind="campaign", dedupe_key=campaign_dedupe_key(self.today, email),
+            self.db, org_id=self.org_id, kind="campaign", dedupe_key=key,
             to_email=email, user_id=uid, subject=mail.subject, html_body=mail.html, text_body=mail.text,
-            headers=svc.HEADERS, dry_run=self.dry_run, budget=self.budget, now=self.now,
+            headers=svc.HEADERS, dry_run=self.dry_run, budget=self.budget, now=self.now, no_retry_since=self.day_start,
         )
+        if result.status == "already_handled":
+            return await self._earlier("campaign", key), None
         if result.status == "sent":
             ids = [c.id for c, _ in owing]
             try:
@@ -370,51 +366,83 @@ class _Run:
             self.report["finished"] += 1
 
     async def _escalate(self, campaign: _Campaign, on: date) -> bool:
-        """One email per leader for the date ``on``. True when nobody is left to send to."""
+        """One email per leader for the date ``on``. True when nobody is left to send to, today or later."""
         leaders = [e for e in (x.strip().lower() for x in campaign.escalation_emails) if e.endswith(cp.RECIPIENT_DOMAIN)]
         prefix = f"escalation:{campaign.id}:{on.isoformat()}:"
         log = MkaAutomationSendLog
         rows = await self.db.execute(
-            select(log.intended_email, log.status, log.error).where(
+            select(log.intended_email, log.status, log.error, log.created_at).where(
                 log.org_id == self.org_id, log.kind == "campaign_escalation", log.test_mode == self.test_mode,
-                log.dedupe_key.in_([(TEST_KEY_PREFIX if self.test_mode else "") + prefix + e for e in leaders]),  # type: ignore[attr-defined]
+                log.dedupe_key.in_([self._key(prefix + e) for e in leaders]),  # type: ignore[attr-defined]
             )
         )
-        settled = {  # a claim that crashed twice is never sent again
-            email for email, status, error in rows.all()
-            if status in ("sent", "suppressed") or (status == "queued" and error == STALE_CLAIM_MARK)
-        }
+        logged = {email: rest for email, *rest in rows.all()}
         fails = await failing_addresses(
             self.db, self.org_id, test_mode=self.test_mode, now=self.now, kinds=("campaign_escalation",)
         )
         limit = cfg.reminder_max_address_failures()
-        pending = [e for e in dict.fromkeys(leaders) if e not in settled and fails.get(e, 0) < limit]
+        done, pending = True, []
+        for email in dict.fromkeys(leaders):
+            status, error, created = logged.get(email, (None, None, None))
+            if status in ("sent", "suppressed"):
+                continue
+            if status is not None and created >= self.day_start:  # tried today: it may have been delivered
+                self.report["unconfirmed" if status == "queued" else "failed_today"] += 1
+                done = False
+            elif status == "queued" and error == STALE_CLAIM_MARK:  # crashed twice: never sent again
+                self.report["unconfirmed"] += 1
+            elif fails.get(email, 0) >= limit:
+                self.report["left_out"] += 1
+            else:
+                pending.append(email)
         if not pending:
-            return True
+            return done
         if not self.dry_run and not self.budget.can_send():
             self._stop(self.budget.stop_reason)
             return False
         people = await self._people(campaign)
         mail = render_escalation(
             campaign_name=campaign.name, rows=people, counts=svc.people_counts(people), today=self.today,
-            url=f"{self.site}/orgs/{self.slug}/dash/campaigns/{campaign.campaign_uuid}", logo_url=svc.logo_url(self.site),
+            url=f"{self.site}/dash/campaigns/{campaign.campaign_uuid}", logo_url=svc.logo_url(self.site),
         )
-        done = True
         for email in pending:
-            result = await send_automation_email(
-                self.db, org_id=self.org_id, kind="campaign_escalation", dedupe_key=prefix + email, to_email=email,
-                subject=mail.subject, html_body=mail.html, text_body=mail.text, headers=svc.HEADERS,
-                dry_run=self.dry_run, budget=self.budget, now=self.now,
-            )
-            if result.status in ("sent", "dry_run"):
+            try:
+                result = await send_automation_email(
+                    self.db, org_id=self.org_id, kind="campaign_escalation", dedupe_key=prefix + email, to_email=email,
+                    subject=mail.subject, html_body=mail.html, text_body=mail.text, headers=svc.HEADERS,
+                    dry_run=self.dry_run, budget=self.budget, now=self.now, no_retry_since=self.day_start,
+                )
+                status = result.status
+                if status == "already_handled":
+                    status = await self._earlier("campaign_escalation", prefix + email)
+            except Exception as exc:
+                await self.db.rollback()
+                self.report["failed"] += 1
+                done = False
+                logger.error("campaign run: campaign=%s one leader failed (%s)", campaign.id, type(exc).__name__)
+                continue
+            if status in ("sent", "dry_run"):
                 self.report["escalations"] += 1
-            elif result.status in STOPPED:
+            elif status in STOPPED:
                 self._stop(result.reason)
                 return False
-            elif result.status != "suppressed":  # failed, or another run is sending it right now
+            elif status in ("failed", "failed_today", "unconfirmed"):
                 done = False
-                self.report["failed"] += result.status == "failed"
+                self.report[status] += 1
         return done
+
+    def _key(self, key: str) -> str:
+        return (TEST_KEY_PREFIX if self.test_mode else "") + key
+
+    async def _earlier(self, kind: str, key: str) -> str:
+        """What to report when another call took this email first."""
+        log = MkaAutomationSendLog
+        status = (
+            await self.db.execute(
+                select(log.status).where(log.org_id == self.org_id, log.kind == kind, log.dedupe_key == self._key(key))
+            )
+        ).scalars().first()
+        return TRIED_TODAY.get(status, "already_handled")  # type: ignore[arg-type]
 
 
 async def run_org(
@@ -423,7 +451,7 @@ async def run_org(
 ) -> dict:
     """One run for one org (see the module docstring). A dry run needs no switch and writes nothing."""
     budget = budget or SendBudget()
-    reason = None if dry_run else sending_off()
+    reason = None if dry_run else svc.sending_off()
     site = svc.site_url()
     if reason is None and not site:
         reason = "no_site"
@@ -437,7 +465,7 @@ async def run_org(
 async def run_all(db: AsyncSession, *, dry_run: bool, now: Optional[datetime] = None) -> dict:
     """Every org with an active campaign. The budget is per call, not per org."""
     moment, budget, total = now or current_instant(), SendBudget(), _report(dry_run)
-    if not dry_run and (reason := sending_off()):
+    if not dry_run and (reason := svc.sending_off()):
         return {**total, "stop_reason": reason}
     org_ids = (
         await db.execute(select(MkaCampaign.org_id).where(MkaCampaign.status == "active").distinct())
@@ -459,7 +487,7 @@ async def run_all(db: AsyncSession, *, dry_run: bool, now: Optional[datetime] = 
 async def send_now(db: AsyncSession, campaign: MkaCampaign) -> dict:
     """An admin's "Send now": today's run for one campaign, in a batch short enough for a browser request."""
     svc.require_status(campaign, ("active",))
-    if sending_off():
+    if svc.sending_off():
         raise svc.conflict("sending_off", "Campaign email is switched off on this server.")
     svc.require_site()
     budget = SendBudget(

@@ -227,7 +227,7 @@ async def test_an_unfinished_claim_is_never_sent_again_that_day(db, org, world, 
                                 created_at=(at(1, 12) - age).replace(tzinfo=None)))
     await db.commit()
     r = await go(db, org, at(1, 12))
-    assert (r["sent"], r["already_handled"], r["remaining"]) == (0, 1, 0) and transport.calls == []
+    assert (r["sent"], r["unconfirmed"], r["already_handled"], r["remaining"]) == (0, 1, 0, 0) and transport.calls == []
     assert await coverage(db) == {}
     assert (await go(db, org, at(1, 13)))["sent"] == 1
 
@@ -421,7 +421,7 @@ async def test_failed_address_is_retried_then_left_alone_and_writes_no_coverage(
     assert (first["sent"], first["failed"]) == (1, 1) and set(await coverage(db)) == {(cid, 61, False)}
     assert (await go(db, org, at(1, 13)))["failed"] == 1
     third = await go(db, org, at(1, 14))
-    assert (third["failed"], third["sent"], third["remaining"]) == (0, 0, 0)
+    assert (third["failed"], third["sent"], third["remaining"], third["left_out"]) == (0, 0, 0, 1)
     assert attempts.count("p60@mkausa.org") == 2
 
 
@@ -432,7 +432,13 @@ async def test_failing_addresses_go_last(db, org, world, transport, monkeypatch)
     transport.fail_for = {"p60@mkausa.org", "p61@mkausa.org"}
     first = await go(db, org, at(1, 12), budget=send.SendBudget())
     assert (first["sent"], first["remaining"], first["stop_reason"]) == (0, 2, "too_many_consecutive_failures")
-    assert (await go(db, org, at(1, 12), budget=send.SendBudget()))["sent"] == 2
+    second = await go(db, org, at(1, 12), budget=send.SendBudget())
+    assert (second["sent"], second["failed_today"]) == (2, 2)
+    await people(db, org.id, 59, 64)
+    transport.before = lambda kw: order.append(kw["to"])
+    order = []
+    await go(db, org, at(1, 13))
+    assert [e[1:3] for e in order] == ["59", "64", "60", "61"]  # yesterday's failures after everybody else
 
 
 async def test_one_broken_campaign_or_person_does_not_stop_the_others(db, org, world, transport, monkeypatch, caplog):
@@ -565,7 +571,8 @@ async def test_dry_run_writes_nothing(db, org, world, transport, monkeypatch):
     before = await snapshot(db)
     r = await run.run_all(db, dry_run=True, now=at(1, 12))
     assert r == {"dry_run": True, "would_send": 7, "sent": 0, "failed": 0, "already_handled": 0, "remaining": 0,
-                 "paused": 1, "finished": 1, "escalations": 3, "errors": 0, "stop_reason": None}
+                 "paused": 1, "finished": 1, "escalations": 3, "errors": 0, "left_out": 0, "unconfirmed": 0,
+                 "failed_today": 0, "stop_reason": None}
     assert transport.calls == [] and await snapshot(db) == before
 
 
@@ -620,7 +627,8 @@ async def test_escalation_once_per_date_and_final_then_finished(db, org, world, 
     assert to == LEADERS
     assert mails[0]["subject"] == "January: 1 of 2 still to finish" and "Office 60" in mails[0]["text"]
     assert mails[0]["headers"] == {"Reply-To": "it@mkausa.org"}
-    assert "/orgs/test-org/dash/campaigns/campaign_" in mails[0]["text"]
+    assert "https://ilm.example.test/dash/campaigns/campaign_" in mails[0]["text"]
+    assert "/orgs/" not in mails[0]["text"] + mails[0]["body"]
     assert (await leaders(at(1, 15, 20)))[0] == [] and (await leaders(at(1, 18)))[0] == []
     assert (await leaders(at(1, 25)))[0] == LEADERS  # three days late still goes
     assert (await leaders(at(1, 31)))[0] == LEADERS
@@ -656,9 +664,14 @@ async def test_a_dead_leader_address_cannot_keep_a_campaign_open(db, org, world,
     await people(db, org.id, 60)
     cid = await campaign(db, org.id, escalation_emails=LEADERS)
     transport.fail_for = {LEADERS[1]}
-    for _ in range(4):
-        await go(db, org, at(2, 1))
-    assert await status(db, cid) == "finished" and len(await logs(db, status="failed")) == 1
+    for day in (1, 2, 3):
+        r = await go(db, org, at(2, day))
+        assert (r["failed"], r["finished"]) == (1, 0)
+    same_day = await go(db, org, at(2, 3, 20))
+    assert (same_day["failed"], same_day["failed_today"], same_day["finished"]) == (0, 1, 0)
+    last = await go(db, org, at(2, 4))
+    assert (last["left_out"], last["finished"]) == (1, 1)
+    assert await status(db, cid) == "finished" and transport.to == [LEADERS[0]]
 
 
 async def test_budget_stop_keeps_the_final_escalation_for_the_next_call(db, org, world, transport):
@@ -687,6 +700,122 @@ async def test_escalation_goes_to_office_addresses_only(db, org, world, transpor
                    escalation_dates=["2027-01-12"])
     assert (await go(db, org, at(1, 12)))["escalations"] == 1
     assert sorted(transport.to) == [LEADERS[0], "p60@mkausa.org"]
+
+
+# --- never twice on one day, and nobody missing from the report ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("day", [D(2027, 1, 12), DUE])
+async def test_a_failed_email_waits_for_the_next_day(db, org, world, transport, day):
+    """A provider timeout may have delivered it. No exception on the last due date."""
+    await people(db, org.id, 60)
+    await campaign(db, org.id, launched_on=day)
+    attempts = []
+    transport.before = lambda kw: attempts.append(kw["to"])
+    transport.fail_for = {"p60@mkausa.org"}
+    now = at(day.month, day.day)
+    assert (await go(db, org, now))["failed"] == 1
+    transport.fail_for = set()
+    for hours in (0, 1, 8):
+        r = await go(db, org, now + timedelta(hours=hours))
+        assert (r["sent"], r["failed"], r["failed_today"], r["remaining"]) == (0, 0, 1, 0)
+    assert len(attempts) == 1
+    r = await go(db, org, now + timedelta(days=1))
+    assert (r["sent"], r["failed_today"]) == ((1, 0) if day != DUE else (0, 0))
+
+
+def race(monkeypatch, engine, org_id, now, between):
+    """Run a whole second call just before the first one's first claim."""
+    real, state = run.send_automation_email, {}
+
+    async def racing(session, **kw):
+        if not state:
+            state["second"] = None
+            async with async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)() as second:
+                state["second"] = await run.run_org(second, org_id, dry_run=False, now=now, budget=budget())
+            between()
+        return await real(session, **kw)
+
+    monkeypatch.setattr(run, "send_automation_email", racing)
+    return state
+
+
+async def test_a_run_that_chose_before_the_failure_does_not_send_again(db, engine, org, world, transport, monkeypatch):
+    await people(db, org.id, 60)
+    await campaign(db, org.id)
+    transport.fail_for = {"p60@mkausa.org"}
+    state = race(monkeypatch, engine, org.id, at(1, 12), transport.fail_for.clear)
+    first = await go(db, org, at(1, 12))
+    assert state["second"]["failed"] == 1 and transport.calls == []
+    assert (first["sent"], first["failed_today"], first["already_handled"]) == (0, 1, 0)
+
+
+async def test_a_leader_who_failed_in_another_run_is_not_mailed_again_that_day(
+    db, engine, org, world, transport, monkeypatch
+):
+    await people(db, org.id, 60)
+    cid = await campaign(db, org.id, escalation_emails=LEADERS[:1])
+    transport.fail_for = {LEADERS[0]}
+    state = race(monkeypatch, engine, org.id, at(2, 1), transport.fail_for.clear)
+    first = await go(db, org, at(2, 1))
+    assert state["second"]["failed"] == 1 and transport.calls == []
+    assert (first["failed_today"], first["finished"]) == (1, 0) and await status(db, cid) == "active"
+    r = await go(db, org, at(2, 2))  # the same key may be claimed again on a later day
+    assert (r["escalations"], r["finished"]) == (1, 1) and transport.to == LEADERS[:1]
+
+
+@pytest.mark.parametrize("mark", [None, send.STALE_CLAIM_MARK])
+async def test_a_crashed_leader_claim_is_unconfirmed_and_waits_for_the_next_day(db, org, world, transport, mark):
+    await people(db, org.id, 60)
+    cid = await campaign(db, org.id, escalation_emails=LEADERS[:1])
+    db.add(MkaAutomationSendLog(
+        org_id=org.id, kind="campaign_escalation", dedupe_key=f"escalation:{cid}:2027-02-01:{LEADERS[0]}",
+        to_email=LEADERS[0], intended_email=LEADERS[0], subject="x", status="queued", error=mark,
+        created_at=datetime(2027, 2, 1, 12)))
+    await db.commit()
+    r = await go(db, org, at(2, 1, 20))
+    assert (r["unconfirmed"], r["escalations"], r["finished"]) == (1, 0, 0) and transport.calls == []
+    r = await go(db, org, at(2, 2))
+    # a second crash is never tried again, but it is still reported when the campaign finishes
+    assert (r["unconfirmed"], r["escalations"], r["finished"]) == ((0, 1, 1) if mark is None else (1, 0, 1))
+
+
+async def test_report_counts_reach_the_totals(db, org, world, transport):
+    await people(db, org.id, 60, 61, 62)
+    await campaign(db, org.id)
+
+    def row(uid, day, state, fails=""):
+        email = f"p{uid}@mkausa.org"
+        db.add(MkaAutomationSendLog(
+            org_id=org.id, kind="campaign", dedupe_key=f"campaign:2027-01-{day}:{email}", to_email=email,
+            intended_email=email, subject="x", status=state, error=fails or None, created_at=datetime(2027, 1, day, 15)))
+
+    row(60, 11, "failed", "X [fails=3]")
+    row(61, 12, "queued")
+    row(62, 12, "failed", "X [fails=1]")
+    await db.commit()
+    for dry in (True, False):
+        r = await run.run_all(db, dry_run=dry, now=at(1, 12))
+        assert (r["left_out"], r["unconfirmed"], r["failed_today"]) == (1, 1, 1)
+        assert not any(r[k] for k in ("sent", "would_send", "already_handled", "remaining", "failed"))
+
+
+async def test_one_leaders_exception_does_not_stop_the_others(db, org, world, transport, monkeypatch, caplog):
+    await people(db, org.id, 60)
+    cid = await campaign(db, org.id, escalation_emails=LEADERS)
+    real = run.send_automation_email
+
+    async def sending(session, **kw):
+        if kw["to_email"] == LEADERS[0]:
+            raise RuntimeError(kw["to_email"])
+        return await real(session, **kw)
+
+    monkeypatch.setattr(run, "send_automation_email", sending)
+    with caplog.at_level(logging.INFO):
+        r = await go(db, org, at(2, 1))
+    assert (r["escalations"], r["failed"], r["errors"], r["finished"]) == (1, 1, 0, 0)
+    assert transport.to == [LEADERS[1]] and await status(db, cid) == "active"
+    assert f"campaign={cid}" in caplog.text and "@mkausa.org" not in caplog.text
 
 
 # --- one campaign only (Send now) ------------------------------------------------------------------------------------------

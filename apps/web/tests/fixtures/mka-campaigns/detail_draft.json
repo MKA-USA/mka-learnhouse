@@ -41,6 +41,7 @@
     },
     "review_note": null,
     "schedule": "ramp",
+    "sending": "on",
     "status": "draft",
     "subject": "Courses to finish",
     "to_email_count": 5,

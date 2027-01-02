@@ -27,7 +27,7 @@ from src.services.mka import campaign_run
 from src.services.mka import campaigns as svc
 from src.services.mka import campaigns_image, compliance, course_audience
 from src.services.mka.campaign_people import CourseState, Person
-from src.tests.routers.mka_compliance_world import add_attributes, add_course, add_user, build_world
+from src.tests.routers.mka_compliance_world import add_attributes, add_course, add_user, build_world, progress
 
 BASE = "/api/v1/mka/campaigns"
 AUD = "/api/v1/mka/courses"
@@ -55,6 +55,7 @@ def head_attrs(department="taleem", role="mohtamim"):
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
     monkeypatch.setattr(compliance, "today", lambda: "2027-01-05")  # a Tuesday
+    monkeypatch.setattr(svc, "current_instant", lambda: datetime(2027, 1, 5, 12, tzinfo=timezone.utc))  # before the run
     monkeypatch.setenv("LEARNHOUSE_PLATFORM_URL", SITE)
     monkeypatch.setenv("MKA_COURSE_AUDIENCE_ENABLED", "true")
     monkeypatch.delenv("MKA_AUTOMATION_TEST_RECIPIENT", raising=False)
@@ -151,11 +152,14 @@ async def create(db, uid=ADMIN, **kw):
 
 
 async def act(db, uid, camp, action, **body):
+    if "expected_count" in body:  # everyone in these tests still owes a course unless a test says otherwise
+        body.setdefault("expected_to_email", body["expected_count"])
     return await call(db, uid, "POST", f"/{camp['campaign_uuid']}/{action}", {"version": camp["version"], **body})
 
 
 async def launch(db, camp, uid=ADMIN):
-    r = await act(db, uid, camp, "launch", expected_count=camp["audience_count"])
+    r = await act(db, uid, camp, "launch", expected_count=camp["audience_count"],
+                  expected_to_email=camp["to_email_count"])
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -204,8 +208,8 @@ async def test_access_matrix(db, world, outbox, who):
     submit = await status("POST", f"/{uuid}/submit", {"version": version})
     assert (submit == 200) if who in {HEAD, MAINT_HEAD} else (submit in refused)
 
-    for action, body in (("launch", {"expected_count": TALEEM_COUNT}), ("return", {"note": "x"}), ("pause", {}),
-                         ("resume", {"expected_count": TALEEM_COUNT}), ("cancel", {})):
+    for action, body in (("launch", {"expected_count": TALEEM_COUNT, "expected_to_email": TALEEM_COUNT}), ("return", {"note": "x"}), ("pause", {}),
+                         ("resume", {"expected_count": TALEEM_COUNT, "expected_to_email": TALEEM_COUNT}), ("cancel", {})):
         if who in ADMINS:
             continue
         assert await status("POST", f"/{uuid}/{action}", {"version": version, **body}) == 403, action
@@ -333,7 +337,7 @@ async def test_other_org_campaign_is_404(db, world):
     for method, path, body in (
         ("GET", f"/{uuid}", None), ("GET", f"/{uuid}/results", None), ("GET", f"/{uuid}/results.csv", None),
         ("PUT", f"/{uuid}", {**payload(), "version": 1}), ("POST", f"/{uuid}/test", {}),
-        ("POST", f"/{uuid}/launch", {"version": 1, "expected_count": ALL_COUNT}),
+        ("POST", f"/{uuid}/launch", {"version": 1, "expected_count": ALL_COUNT, "expected_to_email": ALL_COUNT}),
         ("POST", f"/{uuid}/cancel", {"version": 1}),
     ):
         assert (await call(db, ADMIN, method, path, body)).status_code == 404, path
@@ -907,7 +911,7 @@ async def test_a_far_due_date_already_stored_still_reads(db, world, schedule):
     await db.commit()
     r = await call(db, ADMIN, "GET", f"/{live['campaign_uuid']}")
     assert r.status_code == 200
-    assert r.json()["next_send"] == {"ramp": "2027-01-05", "weekly": "2027-01-05", "once": None}[schedule]
+    assert r.json()["next_send"] == "2027-01-05"  # nobody has had it yet, so today's run catches them up
 
 
 @pytest.mark.parametrize("status", ["finished", "cancelled"])
@@ -960,6 +964,102 @@ async def test_launch_and_resume_refuse_nobody(db, world):
     await db.commit()
     r = await act(db, ADMIN, paused, "resume", expected_count=0)
     assert (r.status_code, r.json()["detail"]) == (422, "Nobody matches this campaign.")
+
+
+async def finish(db, uid):
+    await progress(db, 1, uid, PLAIN, [3001, 3002, 3003, 3004], "2027-01-04")
+
+
+async def test_launch_checks_the_number_on_the_button(db, world):
+    camp = await create(db)
+    await finish(db, 60)  # the audience is the same, one person less to email
+    r = await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT)
+    detail = r.json()["detail"]
+    assert r.status_code == 409 and detail["code"] == "count_changed"
+    assert (detail["audience_count"], detail["to_email_count"]) == (ALL_COUNT, ALL_COUNT - 1)
+    missing = await call(db, ADMIN, "POST", f"/{camp['campaign_uuid']}/launch",
+                         {"version": camp["version"], "expected_count": ALL_COUNT})
+    assert missing.status_code == 422
+    r = await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT, expected_to_email=ALL_COUNT - 1)
+    assert r.status_code == 200
+    paused = (await act(db, ADMIN, r.json(), "pause")).json()
+    r = await act(db, ADMIN, paused, "resume", expected_count=ALL_COUNT, expected_to_email=ALL_COUNT)
+    assert r.status_code == 409 and r.json()["detail"]["to_email_count"] == ALL_COUNT - 1
+
+
+async def test_launch_refuses_when_everyone_has_finished_but_resume_does_not(db, world):
+    camp = await create(db)
+    live = await launch(db, await create(db))
+    paused = (await act(db, ADMIN, live, "pause")).json()
+    for uid in (60, 61, 62, HEAD, MAINT_HEAD):
+        await finish(db, uid)
+    r = await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT, expected_to_email=0)
+    assert (r.status_code, r.json()["detail"]) == (
+        422, "Everyone has already finished, so there is nobody to email.")
+    r = await act(db, ADMIN, paused, "resume", expected_count=ALL_COUNT, expected_to_email=0)
+    assert r.status_code == 200 and r.json()["next_send"] is None
+
+
+@pytest.mark.parametrize("state, on, recipient", [
+    ("on", "1", None), ("test", "1", "secret.tester@mkausa.org"), ("off", "0", None),
+    ("off", "0", "secret.tester@mkausa.org"), ("off", "1", "not an address"),
+])
+async def test_detail_says_whether_mail_is_on(db, world, monkeypatch, state, on, recipient):
+    camp = await create(db)
+    monkeypatch.setenv("MKA_AUTOMATION_CAMPAIGNS_ENABLED", on)
+    if recipient:
+        monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", recipient)
+    r = await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}")
+    assert r.json()["sending"] == state and "secret.tester" not in r.text
+
+
+async def test_next_send_is_the_next_daily_run_that_mails_somebody(db, world, running, monkeypatch):
+    camp = await create(db, schedule="once")
+
+    def clock(day, hour):
+        instant = datetime(2027, 1, day, hour, tzinfo=timezone.utc)
+        monkeypatch.setattr(svc, "current_instant", lambda: instant)
+        monkeypatch.setattr(campaign_run, "current_instant", lambda: instant)
+
+    async def shown():
+        one = (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}")).json()["next_send"]
+        (listed,) = (await call(db, ADMIN, "GET", "/")).json()["campaigns"]
+        assert listed["next_send"] == one
+        return one
+
+    clock(5, 17)  # after the 13:00 run
+    assert (await launch(db, camp))["next_send"] == "2027-01-06"
+    clock(6, 12)
+    assert await shown() == "2027-01-06"
+    clock(6, 13)
+    with monkeypatch.context() as m:  # a test run covers nobody for real
+        m.setenv("MKA_AUTOMATION_TEST_RECIPIENT", "tester@mkausa.org")
+        await cron(db, "cron-for-tests", dry_run="false")
+        assert await shown() is None
+    assert await shown() == "2027-01-07"
+    await cron(db, "cron-for-tests", dry_run="false")
+    assert await shown() is None
+
+
+async def test_next_send_after_everybody_is_covered(db, world, running, monkeypatch):
+    live = await launch(db, await create(db, schedule="weekly"))
+    assert live["next_send"] == "2027-01-05"
+    await call(db, ADMIN, "POST", f"/{live['campaign_uuid']}/send-now", {})  # before the daily run
+    assert (await call(db, ADMIN, "GET", f"/{live['campaign_uuid']}")).json()["next_send"] == "2027-01-12"
+
+
+async def test_list_reads_todays_emails_once(db, world, monkeypatch):
+    for _ in range(3):
+        await launch(db, await create(db))
+    real, calls = svc.campaign_emails_on, []
+
+    async def counted(*args, **kw):
+        calls.append(1)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(svc, "campaign_emails_on", counted)
+    assert len((await call(db, ADMIN, "GET", "/")).json()["campaigns"]) == 3
+    assert len(calls) == 1
 
 
 # --- the run: cron call and Send now ---------------------------------------------------------------------------

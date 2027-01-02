@@ -100,7 +100,10 @@ class VersionIn(BaseModel):
 
 
 class ConfirmIn(VersionIn):
+    """Both numbers as the admin saw them: everyone in the campaign, and how many of them will be emailed."""
+
     expected_count: int = Field(ge=0, le=MAX_DB_INT)
+    expected_to_email: int = Field(ge=0, le=MAX_DB_INT)
 
 
 class ReturnIn(VersionIn):
@@ -208,7 +211,8 @@ async def api_preview(
 @router.get("/")
 async def api_list(access: Access = Depends(_access), db_session: AsyncSession = Depends(get_db_session)) -> dict:
     found = await svc.list_campaigns(db_session, access)
-    return {"campaigns": [await svc.describe(db_session, c) for c in found]}
+    emailed = await svc.emailed_today(db_session, access.org_id)
+    return {"campaigns": [await svc.describe(db_session, c, emailed) for c in found]}
 
 
 @router.post("/")
@@ -267,7 +271,7 @@ async def api_launch(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     campaign = await svc.get_campaign(db_session, access, campaign_uuid)
-    await svc.launch(db_session, access, campaign, body.version, body.expected_count)
+    await svc.launch(db_session, access, campaign, body.version, body.expected_count, body.expected_to_email)
     return await _after(db_session, access, campaign_uuid)
 
 
@@ -297,7 +301,7 @@ async def api_resume(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     campaign = await svc.get_campaign(db_session, access, campaign_uuid)
-    await svc.resume(db_session, access, campaign, body.version, body.expected_count)
+    await svc.resume(db_session, access, campaign, body.version, body.expected_count, body.expected_to_email)
     return await _after(db_session, access, campaign_uuid)
 
 

@@ -9,12 +9,13 @@ Regenerate: ``MKA_DUMP_CONTRACT=1 uv run --with greenlet pytest src/tests/router
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from src.db.mka_automation import MkaAutomationSendLog
+from src.services.mka import campaign_run
 from src.tests.routers.test_mka_campaigns_router import (  # noqa: F401
     ADMIN,
     HEAD,
@@ -54,7 +55,7 @@ def _emit(name: str, resp, status: int = 200) -> None:
 
 
 @pytest.mark.asyncio
-async def test_dump_campaigns(db, world, outbox):  # noqa: F811  (pytest fixtures imported from another test module)
+async def test_dump_campaigns(db, world, outbox, monkeypatch):  # noqa: F811  (pytest fixtures imported from another test module)
     for name, uid in (("access_admin", ADMIN), ("access_head", HEAD), ("access_viewer", SADR), ("access_none", LEARNER)):
         _emit(name, await call(db, uid, "GET", "/access"))
     _emit("courses", await call(db, ADMIN, "GET", "/courses"))
@@ -77,4 +78,9 @@ async def test_dump_campaigns(db, world, outbox):  # noqa: F811  (pytest fixture
         subject="s", to_email="t1@mkausa.org", intended_email="t1@mkausa.org", created_at=datetime(2027, 1, 5, 15, 0)))
     await db.commit()
     _emit("results", await call(db, ADMIN, "GET", f"/{live['campaign_uuid']}/results"))
+    monkeypatch.setenv("MKA_AUTOMATION_SEND_DELAY_SECONDS", "0")
+    monkeypatch.setattr(campaign_run, "current_instant", lambda: datetime(2027, 1, 5, 17, tzinfo=timezone.utc))
+    monkeypatch.setattr(campaign_run, "SEND_NOW_MAX_SENDS", 1)
+    _emit("send_now", await call(db, ADMIN, "POST", f"/{live['campaign_uuid']}/send-now", {}))
+    assert [m["to"] for m in outbox] == ["t2@mkausa.org"]  # one real send, recorded by the stub; t1 failed today
     _emit("detail_ended", await act(db, ADMIN, live, "cancel"))

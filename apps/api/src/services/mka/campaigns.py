@@ -18,13 +18,15 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.mka_automation import MkaAutomationSendLog, utcnow
-from src.db.mka_campaigns import MkaCampaign, MkaCourseDue
+from src.db.mka_campaigns import MkaCampaign, MkaCampaignCoverage, MkaCourseDue
 from src.db.organizations import Organization
 from src.db.users import User
 from src.services.email import utils as email_utils
 from src.services.courses.thumbnails import thumbnail_status
 from src.services.mka import automation_config as cfg
 from src.services.mka import automation_send, campaign_people as cp, campaign_schedule, compliance, course_audience
+from src.services.mka.automation_reminders import current_instant, cycle_today
+from src.services.mka.automation_send import campaign_emails_on, current_mode_is_test
 from src.services.mka.automation_templates import Rendered
 from src.services.mka.campaign_access import Access
 from src.services.mka.campaign_email import Card, render_campaign
@@ -40,6 +42,24 @@ COUNT_KEYS = ("never_signed_in", "not_started", "in_progress", "finished")
 
 def today() -> date:
     return date.fromisoformat(compliance.today())
+
+
+def sending_off() -> Optional[str]:
+    """Why nothing can be sent on this server right now, or ``None``."""
+    if not cfg.campaigns_enabled():
+        return "feature_off"
+    try:
+        cfg.test_recipient()
+    except cfg.InvalidTestRecipient:
+        return "invalid_test_recipient"
+    return None
+
+
+def sending() -> str:
+    """"on", "test" (every email goes to the test recipient) or "off"."""
+    if sending_off():
+        return "off"
+    return "test" if cfg.test_recipient() else "on"
 
 
 # --- the numbers ------------------------------------------------------------------------------------------
@@ -263,12 +283,19 @@ async def edit(db: AsyncSession, access: Access, campaign: MkaCampaign, data: di
     await update_if_unchanged(db, campaign, version, **values)
 
 
-async def _audience_count(db: AsyncSession, campaign: MkaCampaign, expected: int) -> int:
-    count = len(await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department))
+async def _confirmed_audience(
+    db: AsyncSession, campaign: MkaCampaign, expected: int, expected_to_email: int, *, launching: bool
+) -> int:
+    """The audience count, when both numbers the admin saw are still right."""
+    people = await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department)
+    count, to_email = len(people), sum(1 for p in people if p.owed)
     if not count:
         raise HTTPException(status_code=422, detail="Nobody matches this campaign.")
-    if count != expected:
-        raise conflict("count_changed", "The list of people changed. Check the new count.", audience_count=count)
+    if launching and not to_email:
+        raise HTTPException(status_code=422, detail="Everyone has already finished, so there is nobody to email.")
+    if (count, to_email) != (expected, expected_to_email):
+        raise conflict("count_changed", "The list of people changed. Check the new count.", audience_count=count,
+                       to_email_count=to_email)
     return count
 
 
@@ -282,7 +309,9 @@ async def send_back(db: AsyncSession, campaign: MkaCampaign, version: int, note:
     await update_if_unchanged(db, campaign, version, status="draft", review_note=note or None)
 
 
-async def launch(db: AsyncSession, access: Access, campaign: MkaCampaign, version: int, expected: int) -> None:
+async def launch(
+    db: AsyncSession, access: Access, campaign: MkaCampaign, version: int, expected: int, expected_to_email: int
+) -> None:
     require_status(campaign, ("draft", "pending_approval"))
     if version != campaign.version:
         raise conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
@@ -290,7 +319,7 @@ async def launch(db: AsyncSession, access: Access, campaign: MkaCampaign, versio
     usable = await cp.usable_courses(db, campaign.org_id, campaign.course_ids)
     if not any(due >= day for _course, _audience, due in usable.values()):
         raise HTTPException(status_code=422, detail="Launch needs a usable course that is due today or later")
-    count = await _audience_count(db, campaign, expected)
+    count = await _confirmed_audience(db, campaign, expected, expected_to_email, launching=True)
     await update_if_unchanged(
         db,
         campaign,
@@ -308,12 +337,14 @@ async def pause(db: AsyncSession, campaign: MkaCampaign, version: int) -> None:
     await update_if_unchanged(db, campaign, version, status="paused")
 
 
-async def resume(db: AsyncSession, access: Access, campaign: MkaCampaign, version: int, expected: int) -> None:
+async def resume(
+    db: AsyncSession, access: Access, campaign: MkaCampaign, version: int, expected: int, expected_to_email: int
+) -> None:
     """The admin confirms the audience as it is now; that becomes the approved number."""
     require_status(campaign, ("paused",))
     if version != campaign.version:
         raise conflict("stale_version", "Someone else changed this campaign. Reload it and try again.")
-    count = await _audience_count(db, campaign, expected)
+    count = await _confirmed_audience(db, campaign, expected, expected_to_email, launching=False)
     approver = access.user_id
     await update_if_unchanged(db, campaign, version, status="active", approved_by=approver, approved_audience=count)
 
@@ -326,19 +357,42 @@ async def cancel(db: AsyncSession, campaign: MkaCampaign, version: int) -> None:
 # --- reading ----------------------------------------------------------------------------------------------
 
 
-def next_send(campaign: MkaCampaign, due_dates: list[date], day: date) -> Optional[date]:
-    """The next scheduled day from ``day`` on, for an active campaign."""
-    if campaign.status != "active" or campaign.launched_on is None:
+async def emailed_today(db: AsyncSession, org_id: int) -> dict[str, str]:
+    """Campaign emails of today in the current mode, for :func:`describe` (the list reads them once)."""
+    return await campaign_emails_on(db, org_id, cycle_today(current_instant()), test_mode=current_mode_is_test())
+
+
+async def next_send(
+    db: AsyncSession, campaign: MkaCampaign, due_dates: list[date], people: Optional[list[cp.Person]],
+    emailed: Optional[dict[str, str]] = None,
+) -> Optional[date]:
+    """The day of the next daily run that will email somebody, for an active campaign."""
+    owing = [p for p in people or [] if p.owed]
+    if campaign.status != "active" or campaign.launched_on is None or not owing:
         return None
-    return campaign_schedule.next_day(campaign.schedule, campaign.launched_on, due_dates, day)
+    now = current_instant()
+    if emailed is None:
+        emailed = await emailed_today(db, campaign.org_id)
+    table = MkaCampaignCoverage
+    rows = await db.execute(
+        select(table.user_id, table.covered_on).where(
+            table.campaign_id == campaign.id, table.test_mode == current_mode_is_test()
+        )
+    )
+    covered = dict(rows.all())
+    return campaign_schedule.next_email_day(
+        campaign.schedule, campaign.launched_on, due_dates, cycle_today(now),
+        campaign_schedule.next_run_day(now, cfg.cycle_tz()),
+        [(covered.get(p.user_id), p.email.strip().lower() in emailed) for p in owing],
+    )
 
 
-async def describe(db: AsyncSession, campaign: MkaCampaign) -> dict:
+async def describe(db: AsyncSession, campaign: MkaCampaign, emailed: Optional[dict[str, str]] = None) -> dict:
     usable = await cp.usable_courses(db, campaign.org_id, campaign.course_ids)
     people = None  # an ended campaign mails nobody: its numbers are on /results only
     if campaign.status not in ENDED:
         people = await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department)
-    upcoming = next_send(campaign, [due for _c, _a, due in usable.values()], today())
+    upcoming = await next_send(db, campaign, [due for _c, _a, due in usable.values()], people, emailed)
     fields = (
         "campaign_uuid", "name", "subject", "intro", "course_ids", "people", "schedule", "escalation_emails",
         "escalation_dates", "status", "department", "review_note", "version", "approved_audience",
@@ -358,6 +412,7 @@ async def describe(db: AsyncSession, campaign: MkaCampaign) -> dict:
         "to_email_count": None if people is None else sum(1 for p in people if p.owed),
         "finished_count": None if people is None else sum(1 for p in people if not p.owed),
         "next_send": upcoming.isoformat() if upcoming else None,
+        "sending": sending(),
     }
 
 
@@ -377,8 +432,8 @@ async def history(
     db: AsyncSession, campaign: MkaCampaign, people: list[cp.Person]
 ) -> tuple[list[dict], dict[str, int]]:
     """(rows, count per status over every matching row). Rows are the newest ``HISTORY_LIMIT`` plus the failed ones
-    (up to the same number) however old, newest first: the reminders these people got since the launch (one email can cover several campaigns, so the
-    send log holds no campaign id for them) and this campaign's escalations."""
+    (up to the same number) however old, newest first: the reminders these people got since the launch (one email can
+    cover several campaigns, so the send log holds no campaign id for them) and this campaign's escalations."""
     if campaign.launched_on is None:
         return [], {}
     since = datetime.combine(campaign.launched_on, time.min, tzinfo=cfg.cycle_tz())

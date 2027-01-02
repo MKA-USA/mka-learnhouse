@@ -380,3 +380,27 @@ async def test_no_pii_in_logs_or_the_run_report(db, org, world, transport, on, m
     for private in ("example.invalid", "L One", "L Two", "Cross Org", "Jane Doe", "Rob Qaid"):
         assert private not in ours
         assert private not in repr(rep)
+
+
+# --- a course campaign email the same day ----------------------------------------------------------------------
+
+
+async def test_campaign_email_during_the_run_stops_the_reminder(db, org, world, transport, on, monkeypatch):
+    """Checked again right before each send: a campaign run may have mailed the person since they were chosen."""
+    real = rem.send_automation_email
+
+    async def sending(session, **kw):
+        result = await real(session, **kw)
+        if len(transport.calls) == 1:
+            for email in ("l3@example.invalid", "l4@example.invalid"):
+                db.add(MkaAutomationSendLog(
+                    org_id=org.id, kind="campaign", dedupe_key=f"campaign:2026-11-15:{email}", to_email=email,
+                    intended_email=email, subject="x", status="sent", test_mode=email.startswith("l4")))
+            await db.commit()
+        return result
+
+    monkeypatch.setattr(rem, "send_automation_email", sending)
+    r = (await go(db, utc(2026, 11, 15), org, dry_run=False))["reminder"]
+    got = [c["to"] for c in transport.calls]
+    assert "l3@example.invalid" not in got and "l4@example.invalid" in got  # a test-mode one reached nobody
+    assert (r["sent"], r["skipped_recent"], r["skipped_cooldown"]) == (CANDIDATES - 1, 1, 1)

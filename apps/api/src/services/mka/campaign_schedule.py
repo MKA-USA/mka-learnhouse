@@ -1,10 +1,11 @@
 """MKA fork: course campaign schedule rules (pure date functions)."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from src.db.mka_campaigns import SCHEDULES
 
 _TUESDAY, _FRIDAY = 1, 4  # date.weekday()
+DAILY_RUN_UTC_HOUR = 13  # the cron time in .github/workflows/mka-campaigns-cron.yaml: change both together
 
 
 def _sends_on(schedule: str, day: date, left: int) -> bool:
@@ -66,3 +67,29 @@ def next_day(schedule: str, launched_on: date, due_dates: list[date], start: dat
 def is_due(slot: date | None, covered_on: date | None) -> bool:
     """A slot is due until the person has been covered on or after it."""
     return slot is not None and (covered_on is None or covered_on < slot)
+
+
+def next_run_day(now: datetime, tz: tzinfo) -> date:
+    """The day, in ``tz``, of the next daily run after ``now`` (aware)."""
+    utc = now.astimezone(timezone.utc)
+    run = utc.replace(hour=DAILY_RUN_UTC_HOUR, minute=0, second=0, microsecond=0)
+    return (run if utc < run else run + timedelta(days=1)).astimezone(tz).date()
+
+
+def next_email_day(
+    schedule: str, launched_on: date, due_dates: list[date], today: date, start: date,
+    people: list[tuple[date | None, bool]],
+) -> date | None:
+    """The day of the first daily run from ``start`` on that will email somebody.
+
+    ``people``: everyone who still owes a course, as (covered on, has a campaign email today). Someone due but already
+    emailed today is caught up the day after.
+    """
+    if not people:
+        return None
+    tomorrow = start + timedelta(days=1)
+    for day in (start, tomorrow):
+        slot = current_slot(schedule, launched_on, due_dates, day)
+        if any(is_due(slot, covered) and not (emailed and day == today) for covered, emailed in people):
+            return day
+    return next_day(schedule, launched_on, due_dates, tomorrow)

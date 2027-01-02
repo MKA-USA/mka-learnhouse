@@ -1,0 +1,19 @@
+{
+  "body": {
+    "already_handled": 0,
+    "dry_run": false,
+    "errors": 0,
+    "escalations": 0,
+    "failed": 0,
+    "failed_today": 1,
+    "finished": 0,
+    "left_out": 0,
+    "paused": 0,
+    "remaining": 3,
+    "sent": 1,
+    "stop_reason": "send_cap_reached",
+    "unconfirmed": 0,
+    "would_send": 0
+  },
+  "status": 200
+}

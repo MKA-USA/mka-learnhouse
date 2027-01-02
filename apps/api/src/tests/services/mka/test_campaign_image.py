@@ -125,3 +125,23 @@ async def test_a_failure_is_remembered_briefly(monkeypatch, result):
     monkeypatch.setattr(ci, "_now", lambda: later)
     assert await ci._picture("bad") is None
     assert seen["calls"] == 2
+
+
+async def test_the_database_connection_is_released_before_decoding(monkeypatch):
+    order = []
+
+    class Db:
+        async def execute(self, _query):
+            order.append("read")
+            return type("Result", (), {"first": lambda _self: ("t.png", "course_x", "org_x")})()
+
+        async def close(self):
+            order.append("closed")
+
+    async def picture(_path):
+        order.append("picture")
+        return b"jpeg"
+
+    monkeypatch.setattr(ci, "_picture", picture)
+    assert await ci.course_image(Db(), "course_x") == b"jpeg"
+    assert order == ["read", "closed", "picture"]

@@ -291,17 +291,16 @@ async def reminder_rows_by_person(
     return {email: last for email, last in (await db.execute(stmt)).all()}
 
 
-async def campaign_emails_on(db: AsyncSession, org_id: int, day: date, *, test_mode: bool) -> set[str]:
-    """Addresses whose campaign email of ``day`` was sent, or is claimed and may have been, in the given mode."""
+async def campaign_emails_on(db: AsyncSession, org_id: int, day: date, *, test_mode: bool) -> dict[str, str]:
+    """``{address: send log status}`` of the campaign emails of ``day`` in the given mode, failed ones included."""
     key = (TEST_KEY_PREFIX if test_mode else "") + campaign_dedupe_key(day, "%")
-    stmt = select(MkaAutomationSendLog.intended_email).where(
+    stmt = select(MkaAutomationSendLog.intended_email, MkaAutomationSendLog.status).where(
         MkaAutomationSendLog.org_id == org_id,
         MkaAutomationSendLog.kind == "campaign",
         MkaAutomationSendLog.test_mode == test_mode,
         MkaAutomationSendLog.dedupe_key.like(key),  # type: ignore[attr-defined]
-        MkaAutomationSendLog.status.in_(("queued", "sent", "suppressed")),  # type: ignore[attr-defined]
     )
-    return set((await db.execute(stmt)).scalars().all())
+    return dict((await db.execute(stmt)).all())
 
 
 async def has_real_send(db: AsyncSession, org_id: int, kind: str, dedupe_key: str) -> bool:
@@ -409,12 +408,15 @@ def stale_queued_condition(cutoff: datetime):
     )
 
 
-async def _claim(db: AsyncSession, row: MkaAutomationSendLog) -> Optional[MkaAutomationSendLog]:
+async def _claim(
+    db: AsyncSession, row: MkaAutomationSendLog, no_retry_since: Optional[datetime] = None
+) -> Optional[MkaAutomationSendLog]:
     """Insert the claim, or atomically re-claim a ``failed`` row or a STALE ``queued`` one (review M2). ``None`` =
     someone else owns the key. A stale claim (older than the lease) is the footprint of a crash between claim and send;
     it is taken over once, atomically (``UPDATE ... WHERE status='queued' AND created_at < cutoff``, so of two racing
     runs exactly one wins) and marked so a second crash is not retried forever. A FRESH ``queued`` row is somebody
-    else's send in flight: ``already_handled``."""
+    else's send in flight: ``already_handled``. ``no_retry_since`` refuses both take-overs when the earlier attempt was
+    made at or after that moment."""
     try:
         async with db.begin_nested():
             db.add(row)
@@ -425,6 +427,8 @@ async def _claim(db: AsyncSession, row: MkaAutomationSendLog) -> Optional[MkaAut
             MkaAutomationSendLog.kind == row.kind,
             MkaAutomationSendLog.dedupe_key == row.dedupe_key,
         )
+        if no_retry_since is not None:  # in the UPDATE itself, so a failure just recorded by another run counts
+            identity += (MkaAutomationSendLog.created_at < no_retry_since,)
         fresh_values = dict(
             to_email=row.to_email, intended_email=row.intended_email, subject=row.subject, test_mode=row.test_mode,
             user_id=row.user_id, cycle_id=row.cycle_id, course_id=row.course_id, created_at=row.created_at, sent_at=None,
@@ -442,7 +446,7 @@ async def _claim(db: AsyncSession, row: MkaAutomationSendLog) -> Optional[MkaAut
             )
         if reclaim.rowcount != 1:  # fresh queued / sent / suppressed: already handled (the savepoint rolled the insert back)
             return None
-        existing = (await db.execute(select(MkaAutomationSendLog).where(*identity))).scalars().one()
+        existing = (await db.execute(select(MkaAutomationSendLog).where(*identity[:3]))).scalars().one()
         await db.commit()
         return existing
     await db.commit()
@@ -477,6 +481,7 @@ async def send_automation_email(
     dry_run: bool = True,
     budget: Optional[SendBudget] = None,
     now: Optional[datetime] = None,
+    no_retry_since: Optional[datetime] = None,
 ) -> SendResult:
     """Send (or preview) ONE automation email. See the module docstring for the guarantees.
 
@@ -484,6 +489,9 @@ async def send_automation_email(
     carry the test-mode notice.
 
     ``now`` is the current instant (naive = UTC); tests inject it, production leaves it ``None``.
+
+    ``no_retry_since`` (naive UTC; campaign mail only) keeps an attempt made since then, failed or unfinished, from being
+    repeated: the provider may have delivered it. ``None`` keeps the normal retry.
 
     ``dry_run`` defaults to True: a real send needs an explicit ``dry_run=False``."""
     if kind not in SEND_KINDS:
@@ -541,7 +549,7 @@ async def send_automation_email(
         test_mode=test_mode, cycle_id=cycle_id, course_id=course_id, created_at=created,
     )
     previous_failures = await _previous_failures(db, org_id, kind, effective_key) if not suppressed else 0
-    claimed = await _claim(db, row)
+    claimed = await _claim(db, row, no_retry_since)
     if claimed is None:
         return result("already_handled")
     log_id = claimed.id

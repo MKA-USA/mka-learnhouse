@@ -1,12 +1,21 @@
 """MKA fork: course campaign schedule rules."""
 
 from datetime import date as D
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from src.db.mka_campaigns import SCHEDULES
-from src.services.mka.campaign_schedule import current_slot, is_due, next_day, schedule_days
+from src.services.mka.campaign_schedule import (
+    DAILY_RUN_UTC_HOUR,
+    current_slot,
+    is_due,
+    next_day,
+    next_email_day,
+    next_run_day,
+    schedule_days,
+)
 
 
 def test_ramp():
@@ -82,3 +91,42 @@ def test_next_day_agrees_with_the_day_list(schedule):
     for offset in range(70):
         start = D(2027, 1, 1) + timedelta(days=offset)
         assert next_day(schedule, launched, dues, start) == next((d for d in every if d >= start), None), start
+
+
+NY = ZoneInfo("America/New_York")
+
+
+@pytest.mark.parametrize("now, day", [
+    (datetime(2027, 1, 5, 12, 59), D(2027, 1, 5)),
+    (datetime(2027, 1, 5, 13, 0), D(2027, 1, 6)),
+    (datetime(2027, 1, 6, 2, 0), D(2027, 1, 6)),  # 21:00 on the 5th in New York
+    (datetime(2027, 7, 5, 12, 59), D(2027, 7, 5)),
+    (datetime(2027, 7, 5, 13, 1), D(2027, 7, 6)),
+])
+def test_next_run_day(now, day):
+    assert DAILY_RUN_UTC_HOUR == 13
+    assert next_run_day(now.replace(tzinfo=timezone.utc), NY) == day
+
+
+def email_day(schedule, launched, today, start, people, dues=(D(2027, 1, 31),)):
+    return next_email_day(schedule, launched, list(dues), today, start, people)
+
+
+def test_next_email_day():
+    tue, wed, thu = D(2027, 1, 5), D(2027, 1, 6), D(2027, 1, 7)
+    assert email_day("once", tue, tue, tue, [(None, False)]) == tue
+    assert email_day("once", tue, tue, wed, [(None, False)]) == wed  # launched after today's run
+    assert email_day("once", tue, tue, wed, [(tue, True)]) is None
+    assert email_day("weekly", wed, wed, thu, [(None, False)]) == thu
+    assert email_day("weekly", wed, thu, D(2027, 1, 8), [(thu, True)]) == D(2027, 1, 12)
+    # one person is enough
+    assert email_day("once", tue, tue, wed, [(tue, True), (None, False)]) == wed
+    assert email_day("weekly", tue, tue, tue, []) is None  # nobody owes anything
+    assert email_day("weekly", tue, D(2027, 2, 1), D(2027, 2, 1), [(None, False)]) is None
+
+
+def test_a_person_mailed_by_another_campaign_today_is_caught_up_tomorrow():
+    tue, wed = D(2027, 1, 5), D(2027, 1, 6)
+    assert email_day("once", tue, tue, tue, [(None, True)]) == wed
+    assert email_day("weekly", tue, tue, tue, [(None, True)]) == wed
+    assert email_day("once", tue, tue, tue, [(None, True)], dues=[tue]) is None  # the last due date: no tomorrow
