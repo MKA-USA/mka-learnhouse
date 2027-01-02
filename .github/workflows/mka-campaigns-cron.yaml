@@ -11,7 +11,7 @@ name: MKA Campaigns Cron
 
 on:
   schedule:
-    - cron: "0 14 * * *"
+    - cron: "0 13 * * *" # an hour before the compliance reminders; same hour as DAILY_RUN_UTC_HOUR in campaign_schedule.py
   workflow_dispatch:
     inputs:
       target:
@@ -36,7 +36,7 @@ jobs:
     if: github.event_name == 'schedule' || inputs.target == 'development'
     runs-on: ubuntu-latest
     environment: development
-    timeout-minutes: 55 # 20 calls of at most 150 s
+    timeout-minutes: 80 # 30 calls of at most 150 s
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +52,7 @@ jobs:
     if: github.ref == 'refs/heads/dev' && (github.event_name == 'schedule' || inputs.target == 'production')
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 55
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

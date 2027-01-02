@@ -32,10 +32,12 @@ Repository variables: `MKA_CAMPAIGNS_DRY_RUN` (dev) and `MKA_CAMPAIGNS_DRY_RUN_P
 
 ## Daily run
 
-`.github/workflows/mka-campaigns-cron.yaml` calls `POST /api/v1/mka/automation/campaigns/run` at 14:00 UTC and repeats until nobody is waiting.
+`.github/workflows/mka-campaigns-cron.yaml` calls `POST /api/v1/mka/automation/campaigns/run` at 13:00 UTC, an hour before the compliance reminders, and repeats until nobody is waiting.
 
 - A person gets at most one campaign email a day, covering every campaign they are in.
 - A missed day is caught up by the next run. Running it again on the same day is safe.
+- An email that fails is not tried again until the next day, because it may have been delivered anyway. On the last due date that means one missed reminder.
+- An address that failed on 3 days in a week is skipped. Those people are counted as `left_out` in the run and in "Send now".
 - A finished person is left out at the moment of sending.
 - A campaign pauses itself when at least 5 more people, and more than 10% more, match than were approved. Check the new number in Ilm and resume.
 - The day after the last due date, leaders get a final update and the campaign finishes.

@@ -3,10 +3,10 @@
 #
 # Env: RUN_URL, MKA_AUTOMATION_CRON_SECRET, DRY_RUN (only "false" sends), ALLOW_404 ("true": not released there yet).
 # Each call is bounded on the server and continues where the last one stopped. Prints counts only.
-# Red: no usable answer, sending refused by a broken setting, nothing could be sent, 20% or more failed, a campaign that
-# could not be processed, or people still waiting at the end.
+# Red: no usable answer, sending refused by a broken setting, nothing could be sent, 20% or more failed, 10 or more people
+# left out or unconfirmed, a campaign that could not be processed, or people still waiting at the end.
 set -u
-MAX_CALLS=20
+MAX_CALLS=30
 [ "${DRY_RUN:-}" = "false" ] || DRY_RUN=true
 
 if [ -z "${MKA_AUTOMATION_CRON_SECRET:-}" ]; then
@@ -35,15 +35,15 @@ for i in $(seq 1 "$MAX_CALLS"); do
   fi
   case "$status" in 2??) ;; *) echo "::error::Call $i returned HTTP $status"; exit 1 ;; esac
   # The counts feed shell arithmetic: anything but non-negative integers is a broken answer.
-  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors]
+  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors, .left_out, .unconfirmed]
       | all(type == "number" and . == floor and . >= 0)' "$answer" >/dev/null 2>&1; then
     echo "::error::Call $i returned HTTP $status but not the expected JSON"
     exit 1
   fi
   sent=$(count sent); failed=$(count failed); remaining=$(count remaining); escalations=$(count escalations)
-  paused=$(count paused); errors=$(count errors)
+  paused=$(count paused); errors=$(count errors); left_out=$(count left_out); unconfirmed=$(count unconfirmed)
   reason=$(jq -r '.stop_reason // ""' "$answer" | tr -cd 'a-z0-9_')
-  echo "call $i: dry_run=$DRY_RUN would_send=$(count would_send) sent=$sent failed=$failed remaining=$remaining escalations=$escalations paused=$paused finished=$(count finished) errors=$errors stop=${reason:-none}"
+  echo "call $i: dry_run=$DRY_RUN would_send=$(count would_send) sent=$sent failed=$failed remaining=$remaining escalations=$escalations paused=$paused finished=$(count finished) left_out=$left_out unconfirmed=$unconfirmed errors=$errors stop=${reason:-none}"
   [ "$paused" -eq 0 ] || echo "::warning::$paused campaign(s) paused because many more people match than were approved. An admin has to check the number and resume."
   # A campaign that fails is tried on every call: keep the worst call, not the sum.
   [ "$errors" -le "$tot_errors" ] || tot_errors=$errors
@@ -60,6 +60,11 @@ for i in $(seq 1 "$MAX_CALLS"); do
   [ $((sent + escalations)) -gt 0 ] || break
 done
 
+# A few dead mailboxes are normal and must not turn every day red; many at once means the provider had trouble.
+missed=$((left_out + unconfirmed))
+if [ "$missed" -gt 0 ]; then
+  echo "::warning::$left_out skipped because their address keeps failing, $unconfirmed never confirmed. See Emails sent on the campaign."
+fi
 [ "$tot_errors" -eq 0 ] || { echo "::error::$tot_errors campaign(s) or organization(s) could not be processed. See the API log."; exit 1; }
 if [ "$tot_failed" -gt 0 ]; then
   attempted=$((tot_sent + tot_failed))
@@ -67,7 +72,11 @@ if [ "$tot_failed" -gt 0 ]; then
     echo "::error::$tot_failed of $attempted emails failed. Check the email provider and the campaign's send history."
     exit 1
   fi
-  echo "::warning::$tot_failed of $attempted emails failed. They are tried again on the next run."
+  echo "::warning::$tot_failed of $attempted emails failed. They are tried again tomorrow."
+fi
+if [ "$missed" -ge 10 ]; then
+  echo "::error::$missed people were missed. Check the email provider."
+  exit 1
 fi
 if [ "$more" = "true" ]; then
   echo "::error::People are still waiting after $i call(s). Run this workflow again: nobody gets a second email today."
