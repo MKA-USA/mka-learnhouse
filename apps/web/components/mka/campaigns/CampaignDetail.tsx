@@ -71,6 +71,10 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
     void qc.invalidateQueries({ queryKey: campaignKeys.list(auth.orgId) })
     void qc.invalidateQueries({ queryKey: campaignKeys.results(auth.orgId, campaign.campaign_uuid) })
   }
+  const stepped = (c: Campaign) => {
+    setMoved({ from: campaign.version, to: campaign.version + 1 }) // not c.version: it may already hold someone else's save
+    return changed(c)
+  }
   const reload = () => qc.invalidateQueries({ queryKey: key })
   const close = () => setDialog(null)
 
@@ -80,8 +84,7 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
       : stepCampaign(campaign.campaign_uuid, step, campaign.version, auth),
     onSuccess: (c, step) => {
       toast.success({ submit: 'Sent to an admin for approval.', pause: 'Paused. No emails go out until you resume.', cancel: 'Campaign cancelled.', return: 'Sent back.' }[step])
-      setMoved({ from: campaign.version, to: c.version })
-      void changed(c)
+      void stepped(c)
       close()
       setNote('')
     },
@@ -168,7 +171,7 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
         )}
       </div>
 
-      {dialog === 'launch' || dialog === 'resume' ? <LaunchDialog campaign={campaign} step={dialog} auth={auth} onClose={close} onDone={(c) => void changed(c)} reload={reload} /> : null}
+      {dialog === 'launch' || dialog === 'resume' ? <LaunchDialog campaign={campaign} step={dialog} auth={auth} onClose={close} onDone={(c) => void stepped(c)} reload={reload} /> : null}
       <ConfirmDialog open={dialog === 'send_now'} onClose={close} title="Send today's emails now?" description="Goes to people who are due a reminder today and haven't had an email from a campaign today, and to leaders if their update is due."
         confirm="Send now" busyLabel="Sending... keep this page open" busy={sendM.isPending} onConfirm={() => sendM.mutate()}
         error={sendM.error ? `${sentBefore ? `${plural(sentBefore, 'email', 'emails')} went out, then it stopped. ` : ''}${errorText(sendM.error)}` : null} />

@@ -161,9 +161,13 @@ class _Run:
                 await self._broken(campaign, exc)
         return self.report
 
+    def _reported(self, campaign: _Campaign) -> bool:
+        """Send now looks at every campaign but answers for its own only; the others are in the log and on their page."""
+        return self.only in (None, campaign.id)
+
     async def _broken(self, campaign: _Campaign, exc: Exception) -> None:
         await self.db.rollback()
-        self.report["errors"] += 1
+        self.report["errors"] += self._reported(campaign)
         logger.error("campaign run: campaign=%s failed (%s)", campaign.id, type(exc).__name__)
 
     def _stop(self, reason: Optional[str]) -> None:
@@ -192,7 +196,7 @@ class _Run:
         people = await self._people(campaign)
         if _grew(campaign.approved_audience, len(people)):
             if await self._set_status(campaign, "paused"):
-                self.report["paused"] += 1
+                self.report["paused"] += self._reported(campaign)
                 logger.warning("campaign run: campaign=%s paused, its audience grew", campaign.id)
             return None
         if campaign.launched_on is None:

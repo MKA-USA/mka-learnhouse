@@ -218,13 +218,13 @@ export async function sendUntilDone(step: () => Promise<SendNowResult>): Promise
 
 /** What to tell the admin. `ok` only when nobody who is due was missed. */
 export function sendSummary(r: SendNowResult): { ok: boolean; text: string } {
-  if (r.paused) return { ok: false, text: 'Paused instead of sending: many more people match than were approved. Check the number, then resume.' }
   const failed = r.failed + r.failed_today
   const done = [
     r.sent ? `${plural(r.sent, 'email', 'emails')} sent.` : '',
     r.escalations ? `${plural(r.escalations, 'update', 'updates')} to leaders sent.` : '',
   ]
   const missed = [
+    r.paused ? 'The campaign paused itself because many more people match than were approved. Check the number, then resume.' : '',
     failed ? `${failed} failed today. Ilm tries them again tomorrow.` : '',
     r.left_out ? `${r.left_out} skipped because their address keeps failing. See Emails sent.` : '',
     r.unconfirmed ? `${r.unconfirmed} not confirmed. They may be going out right now.` : '',
@@ -233,5 +233,5 @@ export function sendSummary(r: SendNowResult): { ok: boolean; text: string } {
   ].filter(Boolean)
   const text = [...done, ...missed].filter(Boolean).join(' ')
   if (text) return { ok: !missed.length, text }
-  return { ok: true, text: r.already_handled ? 'Everyone due today has already been emailed.' : 'Nobody is due an email today.' }
+  return { ok: true, text: r.already_handled ? 'Everyone due today has already been emailed.' : 'Nobody else is due an email today.' }
 }

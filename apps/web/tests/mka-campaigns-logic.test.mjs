@@ -155,7 +155,7 @@ describe("sendSummary", () => {
   test("success only when nobody who is due was missed", () => {
     expect(say({ sent: 30 })).toEqual({ ok: true, text: "30 emails sent." });
     expect(say({ already_handled: 4 })).toEqual({ ok: true, text: "Everyone due today has already been emailed." });
-    expect(say({})).toEqual({ ok: true, text: "Nobody is due an email today." });
+    expect(say({})).toEqual({ ok: true, text: "Nobody else is due an email today." });
     for (const k of ["failed", "remaining", "paused", "errors", "failed_today", "left_out", "unconfirmed"]) {
       expect([k, say({ sent: 30, [k]: 1 }).ok]).toEqual([k, false]);
     }
@@ -164,7 +164,8 @@ describe("sendSummary", () => {
   test("says what happened", () => {
     expect(say({ sent: 1, escalations: 2, failed: 1, failed_today: 1 }).text)
       .toBe("1 email sent. 2 updates to leaders sent. 2 failed today. Ilm tries them again tomorrow.");
-    expect(say({ paused: 1 }).text).toMatch(/^Paused instead of sending/);
+    expect(say({ paused: 1 }).text).toMatch(/^The campaign paused itself/);
+    expect(say({ sent: 40, paused: 1 }).text).toMatch(/^40 emails sent\. The campaign paused itself/);
   });
 });
 

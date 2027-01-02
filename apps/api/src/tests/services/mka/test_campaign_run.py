@@ -383,6 +383,16 @@ async def test_a_paused_campaign_does_not_hold_up_the_others(db, org, world, tra
     assert (await status(db, grown), await status(db, fine)) == ("paused", "active")
 
 
+async def test_send_now_does_not_report_another_campaigns_pause(db, org, world, transport):
+    await people(db, org.id, *range(60, 66))
+    await people(db, org.id, 70, department="maal")
+    grown = await campaign(db, org.id, (CYBER,), approved_audience=1)
+    fine = await campaign(db, org.id, (FOUNDATION,), department="maal", approved_audience=1)
+    r = await go(db, org, at(1, 12), only_campaign_id=fine)
+    assert (r["paused"], r["sent"]) == (0, 1)
+    assert (await status(db, grown), await status(db, fine)) == ("paused", "active")
+
+
 async def test_an_active_campaign_without_an_approved_number_is_paused(db, org, world, transport):
     await people(db, org.id, 60)
     cid = await campaign(db, org.id, approved_audience=None)

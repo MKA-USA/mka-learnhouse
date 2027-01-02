@@ -35,15 +35,15 @@ for i in $(seq 1 "$MAX_CALLS"); do
   fi
   case "$status" in 2??) ;; *) echo "::error::Call $i returned HTTP $status"; exit 1 ;; esac
   # The counts feed shell arithmetic: anything but non-negative integers is a broken answer.
-  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors, .left_out, .unconfirmed]
+  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors, .left_out, .unconfirmed, .failed_today]
       | all(type == "number" and . == floor and . >= 0)' "$answer" >/dev/null 2>&1; then
     echo "::error::Call $i returned HTTP $status but not the expected JSON"
     exit 1
   fi
   sent=$(count sent); failed=$(count failed); remaining=$(count remaining); escalations=$(count escalations)
-  paused=$(count paused); errors=$(count errors); left_out=$(count left_out); unconfirmed=$(count unconfirmed)
+  paused=$(count paused); errors=$(count errors); left_out=$(count left_out); unconfirmed=$(count unconfirmed); failed_today=$(count failed_today)
   reason=$(jq -r '.stop_reason // ""' "$answer" | tr -cd 'a-z0-9_')
-  echo "call $i: dry_run=$DRY_RUN would_send=$(count would_send) sent=$sent failed=$failed remaining=$remaining escalations=$escalations paused=$paused finished=$(count finished) left_out=$left_out unconfirmed=$unconfirmed errors=$errors stop=${reason:-none}"
+  echo "call $i: dry_run=$DRY_RUN would_send=$(count would_send) sent=$sent failed=$failed remaining=$remaining escalations=$escalations paused=$paused finished=$(count finished) failed_today=$failed_today left_out=$left_out unconfirmed=$unconfirmed errors=$errors stop=${reason:-none}"
   [ "$paused" -eq 0 ] || echo "::warning::$paused campaign(s) paused because many more people match than were approved. An admin has to check the number and resume."
   # A campaign that fails is tried on every call: keep the worst call, not the sum.
   [ "$errors" -le "$tot_errors" ] || tot_errors=$errors
@@ -66,6 +66,9 @@ if [ "$missed" -gt 0 ]; then
   echo "::warning::$left_out skipped because their address keeps failing, $unconfirmed never confirmed. See Emails sent on the campaign."
 fi
 [ "$tot_errors" -eq 0 ] || { echo "::error::$tot_errors campaign(s) or organization(s) could not be processed. See the API log."; exit 1; }
+if [ "$failed_today" -gt "$tot_failed" ]; then
+  echo "::warning::$((failed_today - tot_failed)) failed in an earlier run today. They are tried again tomorrow."
+fi
 if [ "$tot_failed" -gt 0 ]; then
   attempted=$((tot_sent + tot_failed))
   if [ "$tot_sent" -eq 0 ] || [ $((tot_failed * 5)) -ge "$attempted" ]; then
@@ -74,7 +77,7 @@ if [ "$tot_failed" -gt 0 ]; then
   fi
   echo "::warning::$tot_failed of $attempted emails failed. They are tried again tomorrow."
 fi
-if [ "$missed" -ge 10 ]; then
+if [ "$missed" -ge 10 ] || { [ "$missed" -ge 3 ] && [ "$tot_sent" -eq 0 ]; }; then
   echo "::error::$missed people were missed. Check the email provider."
   exit 1
 fi
