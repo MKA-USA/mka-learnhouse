@@ -8,7 +8,7 @@ import { PORTAL_PRIVACY_CLASSES } from '@components/mka/PrivacyBoundary'
 import { Button } from '@components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@components/ui/dialog'
 import { CampaignsApiError } from '@services/mka/campaigns'
-import type { CampaignStatus } from '@services/mka/campaigns.types'
+import type { Campaign, CampaignStatus } from '@services/mka/campaigns.types'
 import { cn } from '@/lib/utils'
 import { errorText, statusLabel } from './logic'
 
@@ -100,6 +100,12 @@ export function CampaignsError({ error, onRetry }: { error?: unknown; onRetry?: 
 
 export function Notice({ tone, role, children }: { tone: 'amber' | 'red' | 'slate'; role?: 'alert' | 'status'; children: React.ReactNode }) {
   return <div role={role} className={cn('rounded-lg px-4 py-3 text-sm ring-1 ring-inset', TONE_CLASS[tone].chip)}>{children}</div>
+}
+
+export function SendingNotice({ sending }: { sending: Campaign['sending'] }) {
+  if (sending === 'off') return <Notice tone="amber">Email is switched off on this server. You can prepare and launch campaigns, but nothing goes out until it is switched on.</Notice>
+  if (sending === 'test') return <Notice tone="amber">Test mode: every email goes to one test address, not to the people listed here.</Notice>
+  return null
 }
 
 /** One question, an optional body, and a confirm button. It can't be closed while the action runs. */

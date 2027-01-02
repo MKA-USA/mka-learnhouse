@@ -30,7 +30,7 @@ const CAMPAIGN = {
   department: 'string?', review_note: 'string?', version: 'number', approved_audience: 'number?', launched_on: 'string?',
   created_at: 'string', updated_at: 'string',
   courses: [{ course_id: 'number', course_uuid: 'string', name: 'string', due_on: 'string' }], unusable_course_ids: ['number'],
-  audience_count: 'number?', to_email_count: 'number?', finished_count: 'number?', next_send: 'string?',
+  audience_count: 'number?', to_email_count: 'number?', finished_count: 'number?', next_send: 'string?', sending: new Set(['on', 'test', 'off']),
 }
 const COUNTS = { never_signed_in: 'number', not_started: 'number', in_progress: 'number', finished: 'number' }
 const SHAPES = {
@@ -38,6 +38,10 @@ const SHAPES = {
   courses: { courses: [{ course_id: 'number', course_uuid: 'string', name: 'string', due_on: 'string', image_url: 'string?', signoff_unpublished: 'boolean' }] },
   preview: { audience_count: 'number', to_email_count: 'number', sample_html: 'string?', sample_subject: 'string?', message: 'string?' },
   detail_draft: CAMPAIGN, detail_pending: CAMPAIGN, detail_ended: CAMPAIGN, list: { campaigns: [CAMPAIGN] },
+  send_now: {
+    dry_run: 'boolean', would_send: 'number', sent: 'number', failed: 'number', remaining: 'number', escalations: 'number', paused: 'number',
+    finished: 'number', errors: 'number', already_handled: 'number', failed_today: 'number', left_out: 'number', unconfirmed: 'number', stop_reason: 'string?',
+  },
   results: {
     total: 'number', counts: COUNTS, history_totals: { of: 'number' }, history_truncated: 'boolean',
     outstanding: [{
@@ -67,7 +71,7 @@ test('the lists are not empty, so their items were really checked', () => {
 })
 
 test('conflicts carry the code the screen reads', () => {
-  expect(load('err_409_count_changed').body.detail).toMatchObject({ code: 'count_changed', audience_count: expect.any(Number) })
+  expect(load('err_409_count_changed').body.detail).toMatchObject({ code: 'count_changed', audience_count: expect.any(Number), to_email_count: expect.any(Number) })
   expect(load('err_409_stale_version').body.detail.code).toBe('stale_version')
 })
 

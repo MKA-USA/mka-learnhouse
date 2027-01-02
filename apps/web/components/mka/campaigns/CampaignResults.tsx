@@ -11,7 +11,7 @@ import type { Campaign, CampaignResults as Results, PersonGroup, SendRow } from 
 import { cn } from '@/lib/utils'
 import { CampaignsError, Loading } from './parts'
 import { useAudienceOptions } from './CampaignEditor'
-import { GROUP_LABELS, dayText, errorText, filterOutstanding, labelOf, plural, progressText } from './logic'
+import { GROUP_LABELS, blockingError, dayText, errorText, filterOutstanding, labelOf, plural, progressText } from './logic'
 
 const GROUPS: { key: PersonGroup; tone: keyof typeof TONE_CLASS }[] = [
   { key: 'never_signed_in', tone: 'amber' },
@@ -68,8 +68,8 @@ function History({ data }: { data: Results }) {
         <div>
           <h2 className="text-base font-bold text-gray-900">Emails sent</h2>
           <p className="text-sm text-gray-600">
-            {sent} sent{failed ? <span className="font-medium text-red-700">, {failed} failed</span> : null}
-            {data.history_truncated ? '. The list shows the newest, plus failures.' : null}
+            {sent} sent{failed ? <span className="font-medium text-red-700">, {failed} failed</span> : null} since launch, including updates to leaders and any other campaign these people are in.
+            {data.history_truncated ? ' The list shows the newest, plus failures.' : null}
           </p>
         </div>
         {failed ? <Button type="button" variant="outline" size="sm" aria-pressed={failedOnly} onClick={() => setFailedOnly(!failedOnly)}>{failedOnly ? 'Show all' : 'Show failed only'}</Button> : null}
@@ -110,7 +110,7 @@ export function CampaignResults({ campaign, auth, isAdmin }: { campaign: Campaig
     onError: (e) => toast.error(errorText(e)),
   })
 
-  if (q.error) return <CampaignsError error={q.error} onRetry={() => void q.refetch()} />
+  if (blockingError(q)) return <CampaignsError error={q.error} onRetry={() => void q.refetch()} />
   if (!q.data) return <Loading label="Loading results" />
   const people = q.data.outstanding.map((p) => ({ ...p, department: p.department ? labelOf(options.departments, p.department) : null }))
   const rows = filterOutstanding(people, query, group)

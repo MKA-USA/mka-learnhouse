@@ -35,7 +35,10 @@ export type Campaign = CampaignContent & {
   audience_count: number | null
   to_email_count: number | null
   finished_count: number | null
+  /** Day of the next daily run that emails somebody. */
   next_send: string | null
+  /** `test`: every email goes to one test address. `off`: nothing goes out. */
+  sending: 'on' | 'test' | 'off'
 }
 
 export type CampaignCourse = {
@@ -96,4 +99,22 @@ export type CampaignResults = {
   history_truncated: boolean
 }
 
-export type SendNowResult = { sent: number; failed: number; remaining: number; stop_reason: string | null }
+/** One batch of today's run. Counts are people, except `escalations` (updates to leaders), `paused`, `finished` and `errors` (campaigns). */
+export type SendNowResult = {
+  sent: number
+  failed: number
+  /** Due and not tried yet: call again. */
+  remaining: number
+  escalations: number
+  paused: number
+  finished: number
+  errors: number
+  already_handled: number
+  /** A send failed earlier today; the next day's run tries again. */
+  failed_today: number
+  /** Skipped because the address failed too often. */
+  left_out: number
+  /** Started but never confirmed, or being sent by another run. */
+  unconfirmed: number
+  stop_reason: string | null
+}

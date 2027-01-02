@@ -21,15 +21,17 @@ export class CampaignsApiError extends Error {
   code: string | null
   /** The API's own sentence for the user, when it sent one. */
   detail: string | null
-  /** count_changed only: the count as it is now. */
+  /** count_changed only: the counts as they are now. */
   audienceCount: number | null
-  constructor(status: number, code: string | null = null, detail: string | null = null, audienceCount: number | null = null) {
+  toEmailCount: number | null
+  constructor(status: number, code: string | null = null, detail: string | null = null, audienceCount: number | null = null, toEmailCount: number | null = null) {
     super(detail || `Campaigns request failed (${status})`)
     this.name = 'CampaignsApiError'
     this.status = status
     this.code = code
     this.detail = detail
     this.audienceCount = audienceCount
+    this.toEmailCount = toEmailCount
   }
 }
 
@@ -47,7 +49,7 @@ async function fetchOk(method: 'GET' | 'POST' | 'PUT', path: string, body: unkno
   if (res.ok) return res
   const detail = (await res.json().catch(() => null))?.detail
   if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
-    throw new CampaignsApiError(res.status, detail.code ?? null, detail.message ?? null, detail.audience_count ?? null)
+    throw new CampaignsApiError(res.status, detail.code ?? null, detail.message ?? null, detail.audience_count ?? null, detail.to_email_count ?? null)
   }
   throw new CampaignsApiError(res.status, null, detailText(detail) || null)
 }
@@ -75,17 +77,20 @@ export const updateCampaign = (uuid: string, content: CampaignContent, version: 
 /** One test copy to the caller's own address. */
 export const sendCampaignTest = (uuid: string, a: CampaignsAuth) =>
   send<{ status: string; to: string; test_mode: boolean }>('POST', one(uuid, '/test'), {}, a)
-/** One capped batch of today's emails; call again while `remaining` is above zero. */
+/** One capped batch of today's emails; `sendUntilDone` repeats it. */
 export const sendCampaignNow = (uuid: string, a: CampaignsAuth) => send<SendNowResult>('POST', one(uuid, '/send-now'), {}, a)
+
+/** `audience` includes people who have finished. */
+export type ShownCounts = { audience: number; toEmail: number }
 
 export type VersionStep = 'submit' | 'pause' | 'cancel'
 export const stepCampaign = (uuid: string, step: VersionStep, version: number, a: CampaignsAuth) =>
   send<Campaign>('POST', one(uuid, `/${step}`), { version }, a)
 export const returnCampaign = (uuid: string, version: number, note: string, a: CampaignsAuth) =>
   send<Campaign>('POST', one(uuid, '/return'), { version, note }, a)
-/** `expectedCount` is `audience_count` (finished people included); the server refuses if it changed. */
-export const confirmCampaign = (uuid: string, step: 'launch' | 'resume', version: number, expectedCount: number, a: CampaignsAuth) =>
-  send<Campaign>('POST', one(uuid, `/${step}`), { version, expected_count: expectedCount }, a)
+/** The counts the admin was shown; the server refuses if either changed. */
+export const confirmCampaign = (uuid: string, step: 'launch' | 'resume', version: number, shown: ShownCounts, a: CampaignsAuth) =>
+  send<Campaign>('POST', one(uuid, `/${step}`), { version, expected_count: shown.audience, expected_to_email: shown.toEmail }, a)
 
 // ---- hooks ------------------------------------------------------------------------------------
 

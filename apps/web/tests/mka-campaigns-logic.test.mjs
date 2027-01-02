@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
-  allowedActions, emptyForm, errorText, filterOutstanding, formFrom, formsEqual, groupCampaigns, launchText,
-  nextSendText, parseEmails, payloadFrom, peopleText, progressText, sendUntilDone, statusLabel, validateForm,
+  allowedActions, blockingError, emptyForm, errorText, filterOutstanding, formFrom, formsEqual, groupCampaigns, launchText,
+  nextSendText, parseEmails, payloadFrom, peopleText, progressText, sendSummary, sendUntilDone, statusLabel, validateForm,
 } from "../components/mka/campaigns/logic.ts";
 import { CampaignsApiError } from "../services/mka/campaigns.ts";
 
 const campaign = (o = {}) => ({
   campaign_uuid: "campaign_1", name: "January", subject: "Finish", intro: "", course_ids: [1, 2],
   people: { departments: [], levels: ["national"], roles: [] }, schedule: "ramp", escalation_emails: [],
-  escalation_dates: [], status: "draft", department: null, review_note: null, version: 3, next_send: null,
+  escalation_dates: [], status: "draft", department: null, review_note: null, version: 3, next_send: null, sending: "on",
   unusable_course_ids: [], courses: [], audience_count: 32, to_email_count: 30, finished_count: 2, ...o,
 });
 const admin = { can_view: true, is_admin: true, view_all: true, department: null };
@@ -60,6 +60,7 @@ describe("text", () => {
     expect(at(null)).toBe("No more sends");
     expect(at(null, "draft")).toBe("Not scheduled");
     expect(at(null, "paused")).toBe("Paused");
+    expect(nextSendText(campaign({ next_send: "2027-01-31", status: "active", sending: "off" }), "2027-01-31")).toBe("Email is off");
   });
   test("peopleText", () => {
     const names = { departments: [{ key: "maal", label: "Maal" }], levels: [{ key: "national", label: "National" }], roles: [] };
@@ -120,23 +121,61 @@ describe("outstanding search", () => {
   });
 });
 
+const batch = (o = {}) => ({
+  sent: 0, failed: 0, remaining: 0, escalations: 0, paused: 0, finished: 0, errors: 0, already_handled: 0, failed_today: 0,
+  left_out: 0, unconfirmed: 0, stop_reason: null, ...o,
+});
+
 describe("sendUntilDone", () => {
   const stepper = (...answers) => { let i = 0; const step = async () => answers[i++]; return [step, () => i]; };
-  const r = (sent, failed, remaining, stop_reason = null) => ({ sent, failed, remaining, stop_reason });
   test("repeats while people remain and adds up", async () => {
-    const [step, calls] = stepper(r(50, 1, 30), r(30, 0, 0));
-    expect(await sendUntilDone(step)).toEqual({ sent: 80, failed: 1, remaining: 0, stop_reason: null });
+    const [step, calls] = stepper(batch({ sent: 50, failed: 1, remaining: 30 }), batch({ sent: 30, failed_today: 1 }));
+    expect(await sendUntilDone(step)).toEqual(batch({ sent: 80, failed: 1 }));
     expect(calls()).toBe(2);
   });
-  test("stops when a call makes no progress, even if it only failed", async () => {
-    const [step, calls] = stepper(r(5, 0, 3), r(0, 3, 3), r(9, 9, 9));
-    expect(await sendUntilDone(step)).toEqual({ sent: 5, failed: 3, remaining: 3, stop_reason: null });
+  test("goes on for leaders when a limit was hit with nobody remaining", async () => {
+    const [step, calls] = stepper(batch({ sent: 40, stop_reason: "send_cap_reached" }), batch({ escalations: 2 }));
+    expect(await sendUntilDone(step)).toEqual(batch({ sent: 40, escalations: 2 }));
+    expect(calls()).toBe(2);
+  });
+  test("stops when a call makes no progress", async () => {
+    const [step, calls] = stepper(batch({ sent: 5, remaining: 3 }), batch({ remaining: 3 }), batch({ sent: 9 }));
+    expect(await sendUntilDone(step)).toEqual(batch({ sent: 5, remaining: 3 }));
     expect(calls()).toBe(2);
   });
   test("an error after some sends keeps the count of what went out", async () => {
     let n = 0;
-    const out = sendUntilDone(async () => { if (n++) throw new Error("down"); return r(5, 0, 3); });
+    const out = sendUntilDone(async () => { if (n++) throw new Error("down"); return batch({ sent: 5, remaining: 3 }); });
     await expect(out).rejects.toMatchObject({ sentBefore: 5 });
+  });
+});
+
+describe("sendSummary", () => {
+  const say = (o) => sendSummary(batch(o));
+  test("success only when nobody who is due was missed", () => {
+    expect(say({ sent: 30 })).toEqual({ ok: true, text: "30 emails sent." });
+    expect(say({ already_handled: 4 })).toEqual({ ok: true, text: "Everyone due today has already been emailed." });
+    expect(say({})).toEqual({ ok: true, text: "Nobody is due an email today." });
+    for (const k of ["failed", "remaining", "paused", "errors", "failed_today", "left_out", "unconfirmed"]) {
+      expect([k, say({ sent: 30, [k]: 1 }).ok]).toEqual([k, false]);
+    }
+    expect(say({ stop_reason: "time_budget_reached" }).ok).toBe(false);
+  });
+  test("says what happened", () => {
+    expect(say({ sent: 1, escalations: 2, failed: 1, failed_today: 1 }).text)
+      .toBe("1 email sent. 2 updates to leaders sent. 2 failed today. Ilm tries them again tomorrow.");
+    expect(say({ paused: 1 }).text).toMatch(/^Paused instead of sending/);
+  });
+});
+
+describe("blockingError", () => {
+  const down = new CampaignsApiError(500), gone = new CampaignsApiError(404), out = new CampaignsApiError(401);
+  test("a failed refresh keeps the page, unless access is gone", () => {
+    expect(blockingError({ error: down, data: undefined })).toBe(down);
+    expect(blockingError({ error: down, data: {} })).toBeNull();
+    expect(blockingError({ error: out, data: {} })).toBeNull();
+    expect(blockingError({ error: gone, data: {} })).toBe(gone);
+    expect(blockingError({ error: null, data: undefined })).toBeNull();
   });
 });
 

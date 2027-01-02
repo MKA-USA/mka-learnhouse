@@ -17,8 +17,8 @@ import type { Campaign, CampaignAccess } from '@services/mka/campaigns.types'
 import { CampaignEditor, useAudienceOptions } from './CampaignEditor'
 import { CampaignResults } from './CampaignResults'
 import { LaunchDialog } from './LaunchDialog'
-import { CampaignStatusChip, CampaignsError, CampaignsFrame, ConfirmDialog, Loading, Notice } from './parts'
-import { allowedActions, errorText, labelOf, nextSendText, peopleText, plural, sendUntilDone, type CampaignAction } from './logic'
+import { CampaignStatusChip, CampaignsError, CampaignsFrame, ConfirmDialog, Loading, Notice, SendingNotice } from './parts'
+import { allowedActions, blockingError, errorText, labelOf, nextSendText, peopleText, plural, sendSummary, sendUntilDone, type CampaignAction } from './logic'
 
 type DialogName = 'launch' | 'resume' | 'return' | 'cancel' | 'send_now' | null
 
@@ -33,9 +33,9 @@ export default function CampaignDetail({ orgslug, uuid }: { orgslug: string; uui
   const noDirty = useCallback(() => {}, [])
 
   let body: React.ReactNode
-  if (access.error) body = <CampaignsError error={access.error} onRetry={() => void access.refetch()} />
+  if (blockingError(access)) body = <CampaignsError error={access.error} onRetry={() => void access.refetch()} />
   else if (access.data && (!canView || (isNew && !access.data.is_admin && !access.data.department))) body = <CampaignsError />
-  else if (q.error) body = <CampaignsError error={q.error} onRetry={() => void q.refetch()} />
+  else if (blockingError(q)) body = <CampaignsError error={q.error} onRetry={() => void q.refetch()} />
   else if (!auth || !access.data || (!isNew && !q.data)) body = <Loading label="Loading campaign" />
   else if (q.data) return <Saved key={uuid} campaign={q.data} access={access.data} auth={auth} />
   else {
@@ -59,11 +59,14 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
   const started = !!campaign.launched_on
   const [tab, setTab] = useState<string>(can('edit') && !started ? 'email' : 'results')
   const [dirty, setDirty] = useState(false)
+  /** Our own status change raised the version but not the content, so unsaved edits move with it. */
+  const [moved, setMoved] = useState<{ from: number; to: number } | null>(null)
   const [dialog, setDialog] = useState<DialogName>(null)
   const [note, setNote] = useState('')
   const { options } = useAudienceOptions(auth)
 
-  const changed = (c: Campaign) => {
+  const changed = async (c: Campaign) => {
+    await qc.cancelQueries({ queryKey: key }) // an older answer still on its way must not win
     qc.setQueryData(key, c)
     void qc.invalidateQueries({ queryKey: campaignKeys.list(auth.orgId) })
     void qc.invalidateQueries({ queryKey: campaignKeys.results(auth.orgId, campaign.campaign_uuid) })
@@ -77,7 +80,8 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
       : stepCampaign(campaign.campaign_uuid, step, campaign.version, auth),
     onSuccess: (c, step) => {
       toast.success({ submit: 'Sent to an admin for approval.', pause: 'Paused. No emails go out until you resume.', cancel: 'Campaign cancelled.', return: 'Sent back.' }[step])
-      changed(c)
+      setMoved({ from: campaign.version, to: c.version })
+      void changed(c)
       close()
       setNote('')
     },
@@ -88,16 +92,16 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
   })
   const testM = useMutation({
     mutationFn: () => sendCampaignTest(campaign.campaign_uuid, auth),
-    onSuccess: (r) => toast.success(`Test sent to ${r.to}.`),
+    onSuccess: (r) => toast.success(r.test_mode ? "Test sent to this server's test address." : 'Test sent. Check your inbox.'),
     onError: (e) => toast.error(errorText(e)),
   })
   const sendM = useMutation({
     mutationFn: () => sendUntilDone(() => sendCampaignNow(campaign.campaign_uuid, auth)),
     onSuccess: (r) => {
       close()
-      const text = [`${plural(r.sent, 'email', 'emails')} sent`, r.failed ? `${r.failed} failed` : '', r.remaining ? `${r.remaining} still waiting for the next run` : ''].filter(Boolean).join(', ')
-      if (r.failed || r.remaining) toast.error(`${text}.`, { duration: 10000 })
-      else toast.success(r.sent ? `${text}.` : 'Everyone due today has already been emailed.')
+      const { ok, text } = sendSummary(r)
+      if (ok) toast.success(text)
+      else toast.error(text, { duration: 15000 })
     },
     onSettled: () => {
       void reload()
@@ -137,6 +141,7 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
     >
       <div className="space-y-4">
         {dirty ? <Notice tone="slate" role="status">You have unsaved changes. Save or discard them to test, launch or submit.</Notice> : null}
+        {actions.length || campaign.status === 'active' ? <SendingNotice sending={campaign.sending} /> : null}
         {campaign.status === 'draft' && campaign.review_note ? <Notice tone="amber">An admin sent this back: {campaign.review_note}</Notice> : null}
         {campaign.status === 'paused' ? <Notice tone="amber">No emails are going out. {access.is_admin ? 'Check the number of people, then resume.' : 'An admin can resume it.'}</Notice> : null}
         {campaign.unusable_course_ids.length && actions.length ? <Notice tone="amber">{plural(campaign.unusable_course_ids.length, 'course is', 'courses are')} left out of the email because {campaign.unusable_course_ids.length === 1 ? 'it is' : 'they are'} no longer published, required or dated.</Notice> : null}
@@ -149,7 +154,7 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
             <TabsContent value="results" className="pt-2"><CampaignResults campaign={campaign} auth={auth} isAdmin={access.is_admin} /></TabsContent>
             {/* Kept mounted so switching tabs doesn't lose unsaved edits. */}
             <TabsContent value="email" forceMount className="pt-2 data-[state=inactive]:hidden">
-              <CampaignEditor campaign={campaign} access={access} auth={auth} onSaved={changed} onDirty={setDirty} />
+              <CampaignEditor campaign={campaign} access={access} auth={auth} moved={moved} onSaved={changed} onDirty={setDirty} />
             </TabsContent>
           </Tabs>
         ) : (
@@ -163,8 +168,8 @@ function Saved({ campaign, access, auth }: { campaign: Campaign; access: Campaig
         )}
       </div>
 
-      {dialog === 'launch' || dialog === 'resume' ? <LaunchDialog campaign={campaign} step={dialog} auth={auth} onClose={close} onDone={changed} reload={reload} /> : null}
-      <ConfirmDialog open={dialog === 'send_now'} onClose={close} title="Send today's emails now?" description="Goes to people who are due a reminder today and haven't had an email from a campaign today."
+      {dialog === 'launch' || dialog === 'resume' ? <LaunchDialog campaign={campaign} step={dialog} auth={auth} onClose={close} onDone={(c) => void changed(c)} reload={reload} /> : null}
+      <ConfirmDialog open={dialog === 'send_now'} onClose={close} title="Send today's emails now?" description="Goes to people who are due a reminder today and haven't had an email from a campaign today, and to leaders if their update is due."
         confirm="Send now" busyLabel="Sending... keep this page open" busy={sendM.isPending} onConfirm={() => sendM.mutate()}
         error={sendM.error ? `${sentBefore ? `${plural(sentBefore, 'email', 'emails')} went out, then it stopped. ` : ''}${errorText(sendM.error)}` : null} />
       <ConfirmDialog open={dialog === 'cancel'} onClose={close} title="Cancel this campaign?" description="Emails stop for good and it can't be restarted. Results stay available."

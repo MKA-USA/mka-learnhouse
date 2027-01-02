@@ -9,7 +9,7 @@ import { getUriWithOrg } from '@services/config/config'
 import { useCampaignAccess, useCampaigns } from '@services/mka/campaigns'
 import type { Campaign } from '@services/mka/campaigns.types'
 import { CampaignStatusChip, CampaignsError, CampaignsFrame, Loading } from './parts'
-import { groupCampaigns, nextSendText } from './logic'
+import { blockingError, groupCampaigns, nextSendText } from './logic'
 
 const Fact = ({ label, value }: { label: string; value: string }) => (
   <div>
@@ -55,9 +55,9 @@ export default function CampaignsHome({ orgslug }: { orgslug: string }) {
   ) : null
 
   let body: React.ReactNode
-  if (access.error) body = <CampaignsError error={access.error} onRetry={() => void access.refetch()} />
+  if (blockingError(access)) body = <CampaignsError error={access.error} onRetry={() => void access.refetch()} />
   else if (access.data && !canView) body = <CampaignsError />
-  else if (list.error) body = <CampaignsError error={list.error} onRetry={() => void list.refetch()} />
+  else if (blockingError(list)) body = <CampaignsError error={list.error} onRetry={() => void list.refetch()} />
   else if (!list.data) body = <Loading label="Loading campaigns" />
   else if (!list.data.length) {
     body = (

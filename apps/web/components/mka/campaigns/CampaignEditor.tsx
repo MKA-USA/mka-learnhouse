@@ -10,7 +10,7 @@ import { Label } from '@components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@components/ui/radio-group'
 import { Textarea } from '@components/ui/textarea'
 import { Multi } from '@components/mka/course-audience/Multi'
-import { normalizeOptions, toggleValue } from '@components/mka/course-audience/logic'
+import { localDay, normalizeOptions, toggleValue } from '@components/mka/course-audience/logic'
 import { fetchCourseAudienceOptions } from '@services/mka/courseAudience'
 import { CampaignsApiError, campaignKeys, createCampaign, previewCampaign, updateCampaign, useCampaignCourses, type CampaignsAuth } from '@services/mka/campaigns'
 import type { Campaign, CampaignAccess, CampaignPeople, CampaignSchedule } from '@services/mka/campaigns.types'
@@ -42,12 +42,14 @@ const Section = ({ title, hint, children }: { title: string; hint?: string; chil
 
 const FieldError = ({ id, text }: { id: string; text?: string }) => (text ? <p id={id} role="alert" className="text-sm text-red-700">{text}</p> : null)
 
-export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
+export function CampaignEditor({ campaign, access, auth, moved, onSaved, onDirty }: {
   /** null = a new campaign. */
   campaign: Campaign | null
   access: CampaignAccess
   auth: CampaignsAuth
-  onSaved: (_saved: Campaign) => void
+  /** A status change made on this page: edits started on `from` now belong to `to`. */
+  moved?: { from: number; to: number } | null
+  onSaved: (_saved: Campaign) => void | Promise<void>
   onDirty: (_dirty: boolean) => void
 }) {
   // Edits layer over the saved campaign and remember the version they were made on, so a background refresh never
@@ -55,8 +57,13 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
   const [edits, setEdits] = useState<{ form: CampaignForm; version: number } | null>(null)
   const saved = useMemo(() => (campaign ? formFrom(campaign) : emptyForm()), [campaign])
   const form = edits?.form ?? saved
-  const version = edits?.version ?? campaign?.version ?? 0
-  const set = (patch: Partial<CampaignForm>) => setEdits({ form: { ...form, ...patch }, version })
+  const started = edits?.version ?? campaign?.version ?? 0
+  const version = moved && started === moved.from ? moved.to : started
+  const set = (patch: Partial<CampaignForm>) => {
+    const next = { ...form, ...patch }
+    // Typing back to the saved text is no edit. Compared as typed: trimming here would swallow a space.
+    setEdits(JSON.stringify(next) === JSON.stringify(saved) ? null : { form: next, version })
+  }
   const dirty = !!edits && !formsEqual(edits.form, saved)
   useEffect(() => onDirty(dirty), [dirty, onDirty])
   useEffect(() => {
@@ -75,11 +82,11 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
 
   const saveM = useMutation({
     mutationFn: () => campaign ? updateCampaign(campaign.campaign_uuid, payloadFrom(form), version, auth) : createCampaign(payloadFrom(form), auth),
-    onSuccess: (c) => {
+    onSuccess: async (c) => {
       toast.success('Saved.')
+      await onSaved(c) // first, so the form never shows the old text again
       setEdits(null)
       setTried(false)
-      onSaved(c)
     },
     // Fetch the latest version now; the edits keep the version they were made on, so a second save is refused too.
     onError: () => { if (campaign) void qc.invalidateQueries({ queryKey: campaignKeys.one(auth.orgId, campaign.campaign_uuid) }) },
@@ -87,7 +94,7 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
   const stale = saveM.error instanceof CampaignsApiError && saveM.error.code === 'stale_version'
   const busy = saveM.isPending
 
-  if (coursesQ.error) return <CampaignsError error={coursesQ.error} onRetry={() => void coursesQ.refetch()} />
+  if (coursesQ.error && !coursesQ.data) return <CampaignsError error={coursesQ.error} onRetry={() => void coursesQ.refetch()} />
   if (!coursesQ.data) return <Loading label="Loading the editor" />
 
   const listed = new Set(coursesQ.data.map((c) => c.course_id))
@@ -95,6 +102,9 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
   const locked = coursesQ.data.filter((c) => c.signoff_unpublished && form.course_ids.includes(c.course_id))
   const setPeople = (key: keyof CampaignPeople, value: string) => set({ people: { ...form.people, [key]: toggleValue(form.people[key], value) } })
   const setDate = (i: number, value: string) => set({ escalation_dates: form.escalation_dates.map((d, j) => (j === i ? value : d)) })
+  // A department head's campaign stays within that department, whoever edits it.
+  const department = campaign ? campaign.department : access.is_admin ? null : access.department
+  const today = localDay()
   const headEditsSubmitted = !access.is_admin && !!campaign && campaign.status !== 'draft'
 
   return (
@@ -116,7 +126,7 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
           {coursesQ.data.length === 0 ? (
             <p className="text-sm text-gray-600">No course is ready yet. Open a course&apos;s Audience settings, make it Required and give it a due date.</p>
           ) : (
-            <ul className="divide-y divide-gray-100">
+            <ul aria-describedby="mka-camp-courses-error" className="divide-y divide-gray-100">
               {coursesQ.data.map((c) => (
                 <li key={c.course_id} className="flex items-center gap-3 py-2.5">
                   <Checkbox id={`mka-camp-course-${c.course_id}`} checked={form.course_ids.includes(c.course_id)} disabled={busy}
@@ -147,15 +157,15 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
           <FieldError id="mka-camp-courses-error" text={errors.course_ids} />
         </Section>
 
-        <Section title="People" hint="Only people the courses are required for get an email. Leave these empty to include all of them.">
+        <Section title="People" hint={department ? 'Only people in this department the courses are required for get an email.' : 'Only people the courses are required for get an email. Leave these empty to include all of them.'}>
           <div className="grid gap-4 sm:grid-cols-3">
             <Multi legend="Levels" options={options.levels} value={form.people.levels} disabled={busy} loading={loading} onToggle={(k) => setPeople('levels', k)} />
-            {access.is_admin ? (
+            {!department ? (
               <Multi legend="Departments" options={options.departments} value={form.people.departments} disabled={busy} loading={loading} onToggle={(k) => setPeople('departments', k)} />
             ) : (
               <div>
                 <p className="mb-2 text-sm font-medium text-gray-800">Department</p>
-                <p className="text-sm text-gray-700">{labelOf(options.departments, access.department ?? '')}</p>
+                <p className="text-sm text-gray-700">{labelOf(options.departments, department)}</p>
               </div>
             )}
             <Multi legend="Roles" options={options.roles} value={form.people.roles} disabled={busy} loading={loading} onToggle={(k) => setPeople('roles', k)} />
@@ -204,8 +214,9 @@ export function CampaignEditor({ campaign, access, auth, onSaved, onDirty }: {
             <legend className="text-sm font-medium">Dates</legend>
             {form.escalation_dates.map((d, i) => (
               <div key={i} className="flex items-center gap-2">
-                <Input type="date" className="w-auto" value={d} aria-label={`Date ${i + 1}`} onChange={(e) => setDate(i, e.target.value)} />
+                <Input type="date" className="w-auto" value={d} min={today} aria-label={`Date ${i + 1}`} onChange={(e) => setDate(i, e.target.value)} />
                 <Button type="button" variant="ghost" size="icon" aria-label={`Remove date ${i + 1}`} onClick={() => set({ escalation_dates: form.escalation_dates.filter((_, j) => j !== i) })}><X aria-hidden="true" /></Button>
+                {d && d < today ? <span className="text-xs text-gray-600">Already passed</span> : null}
               </div>
             ))}
             {form.escalation_dates.length < MAX_DATES ? (
