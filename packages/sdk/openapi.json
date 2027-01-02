@@ -4741,6 +4741,70 @@
         }
       }
     },
+    "/api/v1/mka/automation/campaigns/run": {
+      "post": {
+        "tags": [
+          "mka-automation"
+        ],
+        "summary": "Api Run Campaigns",
+        "description": "Today's campaign emails for every org; counts only. Bounded and resumable: call again while ``remaining`` is\nabove 0 or ``stop_reason`` is a limit (with ``remaining`` 0 only leaders' escalations are left).",
+        "operationId": "api_run_campaigns_api_v1_mka_automation_campaigns_run_post",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Preview only (default). A real send needs dry_run=false.",
+              "default": true,
+              "title": "Dry Run"
+            },
+            "description": "Preview only (default). A real send needs dry_run=false."
+          },
+          {
+            "name": "X-MKA-Cron-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Mka-Cron-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Run Campaigns Api V1 Mka Automation Campaigns Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mka/identity/sync": {
       "post": {
         "tags": [
@@ -5055,6 +5119,62 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Api Delete Api V1 Mka Courses  Course Uuid  Audience Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/courses/{course_uuid}/audience/due": {
+      "put": {
+        "tags": [
+          "mka-course-audience"
+        ],
+        "summary": "Api Put Due",
+        "description": "Set or clear the course's due date (org admins only; the course audience must be required).",
+        "operationId": "api_put_due_api_v1_mka_courses__course_uuid__audience_due_put",
+        "parameters": [
+          {
+            "name": "course_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "title": "Course Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DueIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Put Due Api V1 Mka Courses  Course Uuid  Audience Due Put"
                 }
               }
             }
@@ -6933,6 +7053,1033 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/access": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Access",
+        "operationId": "api_access_api_v1_mka_campaigns_access_get",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Access Api V1 Mka Campaigns Access Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/courses": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Courses",
+        "operationId": "api_courses_api_v1_mka_campaigns_courses_get",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Courses Api V1 Mka Campaigns Courses Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/course-image/{course_uuid}.jpg": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Course Image",
+        "operationId": "api_course_image_api_v1_mka_campaigns_course_image__course_uuid__jpg_get",
+        "parameters": [
+          {
+            "name": "course_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Course Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/preview": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Preview",
+        "description": "No writes.",
+        "operationId": "api_preview_api_v1_mka_campaigns_preview_post",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Preview Api V1 Mka Campaigns Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api List",
+        "operationId": "api_list_api_v1_mka_campaigns__get",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api List Api V1 Mka Campaigns  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Create",
+        "operationId": "api_create_api_v1_mka_campaigns__post",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Create Api V1 Mka Campaigns  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Get",
+        "operationId": "api_get_api_v1_mka_campaigns__campaign_uuid__get",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Get Api V1 Mka Campaigns  Campaign Uuid  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Put",
+        "operationId": "api_put_api_v1_mka_campaigns__campaign_uuid__put",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Put Api V1 Mka Campaigns  Campaign Uuid  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/test": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Test",
+        "operationId": "api_test_api_v1_mka_campaigns__campaign_uuid__test_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Test Api V1 Mka Campaigns  Campaign Uuid  Test Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/submit": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Submit",
+        "operationId": "api_submit_api_v1_mka_campaigns__campaign_uuid__submit_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Submit Api V1 Mka Campaigns  Campaign Uuid  Submit Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/launch": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Launch",
+        "operationId": "api_launch_api_v1_mka_campaigns__campaign_uuid__launch_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Launch Api V1 Mka Campaigns  Campaign Uuid  Launch Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/return": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Return",
+        "operationId": "api_return_api_v1_mka_campaigns__campaign_uuid__return_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Return Api V1 Mka Campaigns  Campaign Uuid  Return Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/pause": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Pause",
+        "operationId": "api_pause_api_v1_mka_campaigns__campaign_uuid__pause_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Pause Api V1 Mka Campaigns  Campaign Uuid  Pause Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/resume": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Resume",
+        "operationId": "api_resume_api_v1_mka_campaigns__campaign_uuid__resume_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Resume Api V1 Mka Campaigns  Campaign Uuid  Resume Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/send-now": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Send Now",
+        "description": "One short batch of today's emails; call again while ``remaining`` and ``sent`` are both above 0.",
+        "operationId": "api_send_now_api_v1_mka_campaigns__campaign_uuid__send_now_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Send Now Api V1 Mka Campaigns  Campaign Uuid  Send Now Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/cancel": {
+      "post": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Cancel",
+        "operationId": "api_cancel_api_v1_mka_campaigns__campaign_uuid__cancel_post",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Cancel Api V1 Mka Campaigns  Campaign Uuid  Cancel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/results": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Results",
+        "operationId": "api_results_api_v1_mka_campaigns__campaign_uuid__results_get",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api Results Api V1 Mka Campaigns  Campaign Uuid  Results Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mka/campaigns/{campaign_uuid}/results.csv": {
+      "get": {
+        "tags": [
+          "mka-campaigns"
+        ],
+        "summary": "Api Results Csv",
+        "operationId": "api_results_csv_api_v1_mka_campaigns__campaign_uuid__results_csv_get",
+        "parameters": [
+          {
+            "name": "campaign_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Campaign Uuid"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Org Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -62956,6 +64103,181 @@
         ],
         "title": "CalloutSpec"
       },
+      "CampaignIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 150,
+            "minLength": 1,
+            "title": "Subject"
+          },
+          "intro": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Intro",
+            "default": ""
+          },
+          "course_ids": {
+            "items": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Course Ids"
+          },
+          "people": {
+            "$ref": "#/components/schemas/PeopleIn"
+          },
+          "schedule": {
+            "type": "string",
+            "enum": [
+              "ramp",
+              "weekly",
+              "once"
+            ],
+            "title": "Schedule",
+            "default": "ramp"
+          },
+          "escalation_emails": {
+            "items": {
+              "type": "string",
+              "maxLength": 254
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Escalation Emails"
+          },
+          "escalation_dates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Escalation Dates"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "subject",
+          "course_ids"
+        ],
+        "title": "CampaignIn"
+      },
+      "CampaignPut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 150,
+            "minLength": 1,
+            "title": "Subject"
+          },
+          "intro": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Intro",
+            "default": ""
+          },
+          "course_ids": {
+            "items": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Course Ids"
+          },
+          "people": {
+            "$ref": "#/components/schemas/PeopleIn"
+          },
+          "schedule": {
+            "type": "string",
+            "enum": [
+              "ramp",
+              "weekly",
+              "once"
+            ],
+            "title": "Schedule",
+            "default": "ramp"
+          },
+          "escalation_emails": {
+            "items": {
+              "type": "string",
+              "maxLength": 254
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Escalation Emails"
+          },
+          "escalation_dates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Escalation Dates"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "subject",
+          "course_ids",
+          "version"
+        ],
+        "title": "CampaignPut"
+      },
       "CancelInvitationParams": {
         "properties": {
           "email": {
@@ -64884,6 +66206,37 @@
         },
         "type": "object",
         "title": "CommunityUpdate"
+      },
+      "ConfirmIn": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version"
+          },
+          "expected_count": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Expected Count"
+          },
+          "expected_to_email": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Expected To Email"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "expected_count",
+          "expected_to_email"
+        ],
+        "title": "ConfirmIn",
+        "description": "Both numbers as the admin saw them: everyone in the campaign, and how many of them will be emailed."
       },
       "ContributionSummary": {
         "properties": {
@@ -68868,6 +70221,28 @@
           "settings"
         ],
         "title": "DripScheduleUpdate"
+      },
+      "DueIn": {
+        "properties": {
+          "due_on": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due On"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "due_on"
+        ],
+        "title": "DueIn"
       },
       "DynamicAssignment": {
         "properties": {
@@ -79930,6 +81305,40 @@
         "type": "object",
         "title": "PeerSelfReviewBody"
       },
+      "PeopleIn": {
+        "properties": {
+          "departments": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Departments"
+          },
+          "levels": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Levels"
+          },
+          "roles": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Roles"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PeopleIn"
+      },
       "Permission": {
         "properties": {
           "action_create": {
@@ -80833,6 +82242,100 @@
         },
         "type": "object",
         "title": "PreferencesUpdate"
+      },
+      "PreviewIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Name",
+            "default": ""
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 150,
+            "title": "Subject",
+            "default": ""
+          },
+          "intro": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Intro",
+            "default": ""
+          },
+          "course_ids": {
+            "items": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Course Ids"
+          },
+          "people": {
+            "$ref": "#/components/schemas/PeopleIn"
+          },
+          "schedule": {
+            "type": "string",
+            "enum": [
+              "ramp",
+              "weekly",
+              "once"
+            ],
+            "title": "Schedule",
+            "default": "ramp"
+          },
+          "escalation_emails": {
+            "items": {
+              "type": "string",
+              "maxLength": 254
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Escalation Emails"
+          },
+          "escalation_dates": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Escalation Dates"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "campaign_uuid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Uuid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "course_ids"
+        ],
+        "title": "PreviewIn"
       },
       "PreviewPersona": {
         "properties": {
@@ -82613,6 +84116,28 @@
         },
         "type": "object",
         "title": "RestyleParams"
+      },
+      "ReturnIn": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "ReturnIn"
       },
       "ReviewBody": {
         "properties": {
@@ -90309,6 +91834,22 @@
           "org_uuid"
         ],
         "title": "VerifyEmailRequest"
+      },
+      "VersionIn": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "VersionIn"
       },
       "VersionsParams": {
         "properties": {
