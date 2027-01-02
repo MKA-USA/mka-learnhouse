@@ -3,7 +3,7 @@
 // NEXT_PUBLIC_MKA_COURSE_AUDIENCE_ENABLED=1. API contract: services/mka/courseAudience.ts.
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCourse } from '@components/Contexts/CourseContext'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import { useOrg } from '@components/Contexts/OrgContext'
@@ -135,6 +135,8 @@ function Panel() {
   })
 
   const due = dueView(stateQ.data)
+  // A date still being saved is not in `due` yet: removing the audience then would delete it without the warning.
+  const dueSaving = useIsMutating({ mutationKey: ['mka-course-due', courseUuid] }) > 0
   const hasAudience = !!saved
   // While an audience is set, the upstream Public / Users-only cards (next sibling) must not be usable: clicking
   // Public would bypass the audience. Done from here so no further upstream edit is needed.
@@ -244,11 +246,11 @@ function Panel() {
           )}
 
           <div className="flex flex-wrap gap-2">
-            <Button onClick={onSave} disabled={busy || !saveAllowed}>
+            <Button onClick={onSave} disabled={busy || dueSaving || !saveAllowed}>
               {saveM.isPending ? 'Saving...' : saved ? 'Save audience' : 'Set audience'}
             </Button>
             {saved && (
-              <Button variant="outline" onClick={onRemove} disabled={busy}>
+              <Button variant="outline" onClick={onRemove} disabled={busy || dueSaving}>
                 {removeM.isPending ? 'Removing...' : 'Remove audience'}
               </Button>
             )}
@@ -287,6 +289,7 @@ function DueDate({ courseUuid, token, dueOn, canSet, disabled }: { courseUuid: s
   const [typed, setTyped] = useState<string | null>(null)
   const value = typed ?? dueOn ?? ''
   const dueM = useMutation({
+    mutationKey: ['mka-course-due', courseUuid],
     mutationFn: (next: string | null) => saveCourseDue(courseUuid, next, token),
     onSuccess: (r) => {
       toast.success(r.due_on ? 'Due date saved.' : 'Due date cleared.')
@@ -294,7 +297,10 @@ function DueDate({ courseUuid, token, dueOn, canSet, disabled }: { courseUuid: s
       qc.invalidateQueries({ queryKey: ['mka-course-audience', courseUuid] }) // drops any older in-flight read
       setTyped(null)
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => {
+      toast.error(errMsg(e))
+      return qc.invalidateQueries({ queryKey: ['mka-course-audience', courseUuid] }) // it may have saved all the same
+    },
   })
   const text = <p className="text-xs text-gray-500">{dueText(dueOn, localDay())}</p>
   if (!canSet) return text

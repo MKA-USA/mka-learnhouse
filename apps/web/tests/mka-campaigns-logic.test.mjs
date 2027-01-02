@@ -145,8 +145,8 @@ describe("sendUntilDone", () => {
   });
   test("an error after some sends keeps the count of what went out", async () => {
     let n = 0;
-    const out = sendUntilDone(async () => { if (n++) throw new Error("down"); return batch({ sent: 5, remaining: 3 }); });
-    await expect(out).rejects.toMatchObject({ sentBefore: 5 });
+    const out = sendUntilDone(async () => { if (n++) throw new Error("down"); return batch({ sent: 5, escalations: 2, remaining: 3 }); });
+    await expect(out).rejects.toMatchObject({ sentBefore: 7 });
   });
 });
 
@@ -164,6 +164,7 @@ describe("sendSummary", () => {
   test("says what happened", () => {
     expect(say({ sent: 1, escalations: 2, failed: 1, failed_today: 1 }).text)
       .toBe("1 email sent. 2 updates to leaders sent. 2 failed today. Ilm tries them again tomorrow.");
+    expect(say({ broken_courses: 1 })).toEqual({ ok: false, text: "A course in this campaign can no longer be emailed about. Fix the course or take it out of the campaign." });
     expect(say({ paused: 1 }).text).toMatch(/^The campaign paused itself/);
     expect(say({ sent: 40, paused: 1 }).text).toMatch(/^40 emails sent\. The campaign paused itself/);
   });

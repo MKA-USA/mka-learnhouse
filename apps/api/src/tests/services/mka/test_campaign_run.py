@@ -945,6 +945,19 @@ async def test_losing_the_later_due_date_holds_the_campaign_instead_of_finishing
     assert (await go(db, org, at(1, 15)))["finished"] == 1 and await status(db, cid) == "finished"
 
 
+async def test_a_test_mode_run_never_finishes_a_campaign(db, org, world, transport, monkeypatch):
+    await people(db, org.id, 60)
+    (await db.get(MkaCourseDue, CYBER)).due_on = D(2027, 1, 14)
+    await db.commit()
+    cid = await campaign(db, org.id, (CYBER,), escalation_emails=LEADERS)
+    monkeypatch.setenv("MKA_AUTOMATION_TEST_RECIPIENT", TESTER)
+    r = await go(db, org, at(1, 15))
+    assert (r["escalations"], r["finished"], await status(db, cid)) == (len(LEADERS), 0, "active")
+    monkeypatch.delenv("MKA_AUTOMATION_TEST_RECIPIENT")
+    r = await go(db, org, at(1, 15))
+    assert (r["escalations"], r["finished"], await status(db, cid)) == (len(LEADERS), 1, "finished")
+
+
 async def test_send_now_reports_only_its_own_broken_course(db, org, world, transport):
     broken = await campaign(db, org.id, (CYBER,))
     fine = await campaign(db, org.id, (FOUNDATION,))

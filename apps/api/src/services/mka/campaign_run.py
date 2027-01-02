@@ -369,7 +369,8 @@ class _Run:
 
     async def _close(self, campaign: _Campaign, last_due: Optional[date]) -> None:
         """Send the escalation that is due. ``last_due`` is set once every due date has passed: then it is the final
-        one, dated the day after, and the campaign finishes when every leader has been dealt with."""
+        one, dated the day after, and the campaign finishes when every leader has been dealt with. Never in test mode: the
+        leaders themselves got nothing, and finishing can't be undone."""
         final = last_due is not None
         if final:
             on: Optional[date] = last_due + timedelta(days=1)  # type: ignore[operator]
@@ -383,7 +384,7 @@ class _Run:
         if on is None or not (await self._unchanged([campaign]))[0]:
             return
         done = await self._escalate(campaign, on)
-        if final and done and await self._set_status(campaign, "finished"):
+        if final and done and not self.test_mode and await self._set_status(campaign, "finished"):
             self.report["finished"] += 1
 
     async def _escalate(self, campaign: _Campaign, on: date) -> bool:

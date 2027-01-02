@@ -27,7 +27,7 @@ export function useAudienceOptions(auth: CampaignsAuth) {
     queryFn: () => fetchCourseAudienceOptions(auth.orgId, auth.token),
     staleTime: 5 * 60_000,
   })
-  return { options: useMemo(() => normalizeOptions(q.data), [q.data]), loading: q.isLoading }
+  return { options: useMemo(() => normalizeOptions(q.data), [q.data]), loading: q.isLoading, failed: q.isError && !q.data, retry: () => void q.refetch() }
 }
 
 const Section = ({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) => (
@@ -74,7 +74,7 @@ export function CampaignEditor({ campaign, access, auth, moved, onSaved, onDirty
   }, [dirty])
 
   const coursesQ = useCampaignCourses()
-  const { options, loading } = useAudienceOptions(auth)
+  const { options, loading, failed, retry } = useAudienceOptions(auth)
   const qc = useQueryClient()
   const [tried, setTried] = useState(false)
   const found = validateForm(form)
@@ -158,6 +158,12 @@ export function CampaignEditor({ campaign, access, auth, moved, onSaved, onDirty
         </Section>
 
         <Section title="People" hint={department ? 'Only people in this department the courses are required for get an email.' : 'Only people the courses are required for get an email. Leave these empty to include all of them.'}>
+          {failed ? (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700">
+              Couldn't load the levels, departments and roles.
+              <Button type="button" variant="outline" size="sm" onClick={retry}>Try again</Button>
+            </div>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-3">
             <Multi legend="Levels" options={options.levels} value={form.people.levels} disabled={busy} loading={loading} onToggle={(k) => setPeople('levels', k)} />
             {!department ? (

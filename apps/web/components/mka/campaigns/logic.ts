@@ -204,7 +204,7 @@ export async function sendUntilDone(step: () => Promise<SendNowResult>): Promise
     try {
       r = await step()
     } catch (e) {
-      throw Object.assign(e as Error, { sentBefore: total?.sent ?? 0 })
+      throw Object.assign(e as Error, { sentBefore: total ? total.sent + total.escalations : 0 })
     }
     const next = { ...r }
     if (total) for (const k of ADDED) next[k] += total[k]
@@ -224,6 +224,7 @@ export function sendSummary(r: SendNowResult): { ok: boolean; text: string } {
     r.escalations ? `${plural(r.escalations, 'update', 'updates')} to leaders sent.` : '',
   ]
   const missed = [
+    r.broken_courses ? 'A course in this campaign can no longer be emailed about. Fix the course or take it out of the campaign.' : '',
     r.paused ? 'The campaign paused itself because many more people match than were approved. Check the number, then resume.' : '',
     failed ? `${failed} failed today. Ilm tries them again tomorrow.` : '',
     r.left_out ? `${r.left_out} skipped because their address keeps failing. See Emails sent.` : '',
