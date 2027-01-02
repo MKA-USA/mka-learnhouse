@@ -13,6 +13,7 @@ from datetime import date
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from src.db.courses.activities import Activity
 from src.db.courses.assignments import Assignment
 from src.db.courses.courses import Course
 from src.db.mka_campaigns import MkaCourseDue
@@ -139,6 +140,20 @@ async def usable_courses(
     """The courses of ``course_ids`` a campaign can chase: published, required, dated, with a lesson or a sign-off."""
     usable, _, _ = await _usable(db, org_id, course_ids)
     return {cid: (f.course, f.audience, f.due_on) for cid, f in usable.items()}
+
+
+async def unpublished_signoffs(db: AsyncSession, org_id: int, course_ids: list[int]) -> set[int]:
+    """The usable courses whose current sign-off activity is unpublished: nobody can finish them."""
+    usable, _, _ = await _usable(db, org_id, course_ids)
+    signoffs = {f.signoff_id: cid for cid, f in usable.items() if f.signoff_id}
+    if not signoffs:
+        return set()
+    rows = await db.execute(
+        select(Assignment.id)
+        .join(Activity, Activity.id == Assignment.activity_id)  # type: ignore[arg-type]
+        .where(Assignment.id.in_(list(signoffs)), Activity.published.is_(False))  # type: ignore[union-attr, attr-defined]
+    )
+    return {signoffs[aid] for aid in rows.scalars().all()}
 
 
 def _people_filter(people: dict) -> tuple | None:

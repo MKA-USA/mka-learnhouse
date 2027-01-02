@@ -23,6 +23,7 @@ from src.routers import mka_health as mka_health_router_module  # MKA fork
 from src.routers import mka_members as mka_members_router_module  # MKA fork
 from src.routers import mka_goals as mka_goals_router_module  # MKA fork
 from src.routers import mka_ownership as mka_ownership_router_module  # MKA fork
+from src.routers import mka_campaigns as mka_campaigns_router_module  # MKA fork
 from src.routers import monitoring
 from src.routers import nudges as nudges_router_module
 from src.routers import stream
@@ -148,6 +149,7 @@ v1_router.include_router(  # MKA fork: schema health; deliberately unauthenticat
     prefix="/mka/health",
     tags=["mka-health"],
 )
+v1_router.include_router(mka_campaigns_router_module.router, prefix="/mka/campaigns", tags=["mka-campaigns"])  # MKA fork: course campaigns; every handler signs in except the course image mail clients fetch
 # User groups v2 (rules, nesting, managers, codes, progress...). Same
 # dependencies as the CRUD routes below; mounted first so its literal paths
 # (/join, /org/{id}/...) never fall into the /{usergroup_id} routes.

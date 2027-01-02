@@ -40,6 +40,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.courses.courses import Course
+from src.db.mka_campaigns import MkaCourseDue
 from src.db.mka_course_audience import MkaCourseAudience
 from src.db.mka_identity import MkaManagedGroup
 from src.db.mka_user_attributes import MkaUserAttributes
@@ -136,7 +137,7 @@ def eval_rule(audience: str, custom: dict | None) -> dict | None:
 # matching
 # ---------------------------------------------------------------------------------------------------------------
 
-def _trusted_viewer(row: MkaUserAttributes | None, user: Any, n_orgs: int) -> dict | None:
+def trusted_viewer(row: MkaUserAttributes | None, user: Any, n_orgs: int) -> dict | None:
     """The attributes to evaluate for a user, or None when the identity cannot be trusted (unproven / stale / no row)."""
     if row is None or not attrs.is_address_proven(row, user) or attrs.is_stale(row, user):
         return None
@@ -174,7 +175,7 @@ async def members(db: AsyncSession, org_id: int) -> list[tuple]:
         if user.id in seen:
             continue
         seen.add(user.id)
-        out.append((user.id, _name(user.first_name, user.last_name), user.email, _trusted_viewer(row, user, counts.get(user.id, 1))))
+        out.append((user.id, _name(user.first_name, user.last_name), user.email, trusted_viewer(row, user, counts.get(user.id, 1))))
     return out
 
 
@@ -434,6 +435,8 @@ async def apply(db: AsyncSession, course: Course, audience: str, mode: str, cust
             row = MkaCourseAudience(course_id=course_id, org_id=course.org_id, audience=audience, mode=mode)  # type: ignore[arg-type]
         row.audience, row.mode, row.rule = audience, mode, custom
         row.updated_by, row.updated_at = actor_uid, datetime.now()
+        if mode != "required":  # only a required course has a due date; committed with the audience row
+            await db.execute(delete(MkaCourseDue).where(MkaCourseDue.course_id == course_id))
         return await _converge(db, course, row)
 
 
@@ -444,6 +447,7 @@ async def remove(db: AsyncSession, course: Course) -> dict:
         return {"removed": False, "memberships_removed": 0}
     gone = await _drop_group(db, course)
     await db.delete(row)
+    await db.execute(delete(MkaCourseDue).where(MkaCourseDue.course_id == course.id))
     if course.public:
         course.public = False
     course.update_date = _now()
@@ -494,7 +498,7 @@ async def sync_user(db: AsyncSession, user_id: int, org_ids: list[int]) -> None:
         return
     row = await attrs.get_row(db, user_id)
     n_orgs = len(set((await db.execute(select(UserOrganization.org_id).where(UserOrganization.user_id == user_id))).scalars().all()))
-    viewer = _trusted_viewer(row, user, n_orgs)
+    viewer = trusted_viewer(row, user, n_orgs)
     for org_id in org_ids:
         rows = [  # plain snapshot: a drift repair commits and would expire ORM rows
             SimpleNamespace(course_id=r.course_id, audience=r.audience, mode=r.mode, rule=r.rule, usergroup_id=r.usergroup_id)

@@ -2297,3 +2297,14 @@ Resolved by hand after the bot gave up. Conflicts and how they were resolved (ho
 +        return str(exc.detail)
      return AI_QUOTA_MESSAGE if is_quota_error(exc) else default
 ```
+
+## Course campaigns router mount (`feature/mka-course-campaigns`)
+- **Files**: `apps/api/src/router.py` (upstream-owned): one import, one mount line.
+- **Reason**: mounts the fork-only `/mka/campaigns` router (`routers/mka_campaigns.py`). No extension point exists for adding a router. No router-level auth dependency on purpose: `GET /mka/campaigns/course-image/{uuid}.jpg` is fetched by mail clients without sign-in; every other handler depends on `get_authenticated_user`. Owner approved 2026-12-31 (spec `2026-12-31-mka-course-campaigns-design.md`).
+- **Re-apply after pulling upstream**: `grep -n "mka_campaigns" apps/api/src/router.py` must show both lines.
+
+```diff
++from src.routers import mka_campaigns as mka_campaigns_router_module  # MKA fork
+@@ before the usergroups mounts
++v1_router.include_router(mka_campaigns_router_module.router, prefix="/mka/campaigns", tags=["mka-campaigns"])  # MKA fork: course campaigns; every handler signs in except the course image mail clients fetch
+```

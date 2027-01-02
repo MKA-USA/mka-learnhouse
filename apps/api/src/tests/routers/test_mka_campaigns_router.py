@@ -1,0 +1,778 @@
+"""MKA fork: /mka/campaigns routes and the course due date (synthetic data on the compliance test world)."""
+
+import csv
+import io
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from PIL import Image
+from sqlmodel import select
+
+from src.core.events.database import get_db_session
+from src.db.courses.activities import Activity
+from src.db.courses.courses import Course
+from src.db.mka_automation import MkaAutomationSendLog
+from src.db.mka_campaigns import MkaCampaign, MkaCampaignCoverage, MkaCourseDue
+from src.db.mka_course_audience import MkaCourseAudience
+from src.db.users import AnonymousUser, APITokenUser, PublicUser, User
+from src.security.api_token_utils import require_authenticated_user_or_api_token
+from src.security.auth import get_authenticated_user, get_current_user
+from src.services.email import pipeline as email_pipeline
+from src.services.mka import campaigns as svc
+from src.services.mka import compliance
+from src.services.mka.campaign_people import CourseState, Person
+from src.tests.routers.mka_compliance_world import add_attributes, add_course, add_user, build_world
+
+BASE = "/api/v1/mka/campaigns"
+AUD = "/api/v1/mka/courses"
+SITE = "https://ilm.example.test"
+ORG = {"org_id": 1}
+PLAIN, SIGNOFF = 301, 101
+DUE = date(2027, 1, 31)
+
+ADMIN, LEARNER, MAINT = 1, 2, 20
+SUPER, HEAD, SADR, MOTAMID, MAINT_HEAD, RQAID, NAIB = 50, 70, 71, 72, 73, 74, 75
+RECIPIENTS = (60, 61, 62)  # taleem, taleem, maal
+# who is mailed by an "everyone" campaign: the three above plus the two @mkausa.org heads (70, 73)
+ALL_COUNT, TALEEM_COUNT, MAAL_COUNT = 5, 4, 1
+
+TALEEM_LOCAL = dict(level="local", department="taleem", role="nazim_dept", role_title="Nazim Taleem",
+                    majlis="Albany", region="Northeast")
+MAAL_LOCAL = dict(level="local", department="maal", role="nazim_dept", role_title="Nazim Maal",
+                  majlis="Boston", region="Northeast")
+
+
+def head_attrs(department="taleem", role="mohtamim"):
+    return dict(level="national", department=department, role=role, role_title=f"Mohtamim {department}")
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch):
+    monkeypatch.setattr(compliance, "today", lambda: "2027-01-05")  # a Tuesday
+    monkeypatch.setenv("LEARNHOUSE_PLATFORM_URL", SITE)
+    monkeypatch.setenv("MKA_COURSE_AUDIENCE_ENABLED", "true")
+    monkeypatch.delenv("MKA_AUTOMATION_TEST_RECIPIENT", raising=False)
+    monkeypatch.setenv("MKA_AUTOMATION_ENABLED", "1")
+    monkeypatch.setenv("MKA_AUTOMATION_CAMPAIGNS_ENABLED", "1")
+
+
+@pytest.fixture
+def outbox(monkeypatch):
+    sent = []
+    monkeypatch.setattr(email_pipeline, "deliver_message", lambda **kw: sent.append(kw))
+    return sent
+
+
+async def actor(db, org_id, uid, email, role_id=4, **eff):
+    await add_user(db, org_id, uid, email, role_id)
+    if eff:
+        await add_attributes(db, uid, email, **eff)
+
+
+async def require(db, org_id, course_id, *, due=DUE, mode="required", audience="everyone"):
+    db.add(MkaCourseAudience(course_id=course_id, org_id=org_id, audience=audience, mode=mode))
+    if due is not None:
+        db.add(MkaCourseDue(course_id=course_id, org_id=org_id, due_on=due))
+    await db.commit()
+
+
+@pytest.fixture
+async def world(db, org, other_org, admin_user, regular_user):
+    w = await build_world(db, org, other_org, admin_user, regular_user)
+    await add_course(db, org.id, PLAIN, "course_plain", "Cybersecurity", 4, 0, base=3000)
+    await require(db, org.id, PLAIN)
+    await require(db, org.id, SIGNOFF)
+    await add_course(db, other_org.id, 401, "course_other", "Other", 1, 0, base=4000)
+    await require(db, other_org.id, 401)
+
+    await actor(db, org.id, 60, "t1@mkausa.org", **TALEEM_LOCAL)
+    await actor(db, org.id, 61, "t2@mkausa.org", **TALEEM_LOCAL)
+    await actor(db, org.id, 62, "m1@mkausa.org", **MAAL_LOCAL)
+    await actor(db, org.id, SUPER, "super@mkausa.org")
+    (await db.get(User, SUPER)).is_backoffice_staff = True
+    (await db.get(User, ADMIN)).email = "admin@mkausa.org"
+    await db.commit()
+    await actor(db, org.id, HEAD, "head@mkausa.org", **head_attrs())
+    await actor(db, org.id, SADR, "sadr@example.invalid", level="national", role="sadr", department=None)
+    await actor(db, org.id, MOTAMID, "motamid@example.invalid", level="national", role="motamid", department=None)
+    await actor(db, org.id, MAINT_HEAD, "maint.head@mkausa.org", 2, **head_attrs())
+    await actor(db, org.id, RQAID, "rq@example.invalid", level="regional", role="regional_qaid",
+                region="Northeast", department=None)
+    await actor(db, org.id, NAIB, "naib.maal@example.invalid", **head_attrs("maal", "naib_mohtamim"))
+    return w
+
+
+def user(uid):
+    return PublicUser(id=uid, username=f"u{uid}", first_name="F", last_name="L", email=f"u{uid}@x.invalid",
+                      user_uuid=f"user_{uid}")
+
+
+def token(org_id=1):
+    rights = {"courses": {"action_read": True, "action_update": True},
+              "organizations": {"action_read": True, "action_update": True}}
+    return APITokenUser(org_id=org_id, rights=rights, token_name="t")
+
+
+def client(db, principal):
+    from src.router import v1_router
+
+    app = FastAPI()
+    app.include_router(v1_router)
+    app.dependency_overrides[get_db_session] = lambda: db
+    for dep in (get_current_user, get_authenticated_user, require_authenticated_user_or_api_token):
+        app.dependency_overrides[dep] = lambda: principal
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+def payload(**kw):
+    body = {"name": "Cyber January", "subject": "Courses to finish", "intro": "Please finish.",
+            "course_ids": [PLAIN], "people": {}, "schedule": "ramp",
+            "escalation_emails": ["leader@mkausa.org"], "escalation_dates": ["2027-01-15"]}
+    body.update(kw)
+    return body
+
+
+async def call(db, uid, method, path, json=None, params=ORG, base=BASE):
+    principal = uid if not isinstance(uid, int) else user(uid)
+    async with client(db, principal) as c:
+        return await c.request(method, f"{base}{path}", json=json, params=params)
+
+
+async def create(db, uid=ADMIN, **kw):
+    r = await call(db, uid, "POST", "/", payload(**kw))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def act(db, uid, camp, action, **body):
+    return await call(db, uid, "POST", f"/{camp['campaign_uuid']}/{action}", {"version": camp["version"], **body})
+
+
+async def launch(db, camp, uid=ADMIN):
+    r = await act(db, uid, camp, "launch", expected_count=camp["audience_count"])
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# --- who may do what ---------------------------------------------------------------------------------------
+
+VIEWERS = {ADMIN, SUPER, HEAD, MAINT_HEAD, SADR, MOTAMID, 22}
+DRAFTERS = {ADMIN, SUPER, HEAD, MAINT_HEAD, 22}  # 22 is a national Aitmad Mohtamim
+ADMINS = {ADMIN, SUPER}
+HEADS = {HEAD, MAINT_HEAD, 22}
+EVERYONE = (ADMIN, SUPER, HEAD, MAINT_HEAD, SADR, MOTAMID, 22, MAINT, RQAID, LEARNER, 25, "token")
+
+
+@pytest.mark.parametrize("who", EVERYONE)
+async def test_access_matrix(db, world, outbox, who):
+    camp = await create(db, HEAD)  # a taleem campaign
+    uuid = camp["campaign_uuid"]
+    principal = token() if who == "token" else who
+    mine = who in ADMINS or who in {HEAD, MAINT_HEAD}  # may work on a taleem campaign
+    sees = who in ADMINS or who in {HEAD, MAINT_HEAD, SADR, MOTAMID, 22}
+
+    async def status(method, path, json=None):
+        return (await call(db, principal, method, path, json)).status_code
+
+    r = await call(db, principal, "GET", "/access")
+    if who == "token":
+        assert r.status_code == 403
+    else:
+        assert r.status_code == 200 and r.json()["can_view"] is (who in VIEWERS)
+        assert r.json()["is_admin"] is (who in ADMINS)
+
+    assert await status("GET", "/") == (200 if who in VIEWERS else 403)
+    assert await status("GET", f"/{uuid}") == (200 if sees else 403)
+    assert await status("GET", f"/{uuid}/results") == (200 if sees else 403)
+    assert await status("GET", f"/{uuid}/results.csv") == (200 if who in ADMINS else 403)
+    assert await status("GET", "/courses") == (200 if who in DRAFTERS else 403)
+    assert await status("POST", "/", payload()) == (200 if who in DRAFTERS else 403)
+    assert await status("POST", "/preview", payload()) == (200 if who in DRAFTERS else 403)
+    # 22 is a head of another department who can also see everything: may not touch taleem's campaign
+    refused = (403,) if who != 22 else (403, 404)
+    for method, path, body in (("POST", f"/{uuid}/test", {}), ("PUT", f"/{uuid}", {**payload(), "version": 1})):
+        code = await status(method, path, body)
+        assert (code == 200) if mine else (code in refused), (path, code)
+
+    version = (await call(db, ADMIN, "GET", f"/{uuid}")).json()["version"]
+    submit = await status("POST", f"/{uuid}/submit", {"version": version})
+    assert (submit == 200) if who in {HEAD, MAINT_HEAD} else (submit in refused)
+
+    for action, body in (("launch", {"expected_count": TALEEM_COUNT}), ("return", {"note": "x"}), ("pause", {}),
+                         ("resume", {"expected_count": TALEEM_COUNT}), ("cancel", {})):
+        if who in ADMINS:
+            continue
+        assert await status("POST", f"/{uuid}/{action}", {"version": version, **body}) == 403, action
+
+    due = await call(db, principal, "PUT", "/course_plain/audience/due", {"due_on": "2027-02-01"}, base=AUD)
+    assert due.status_code == (200 if who in ADMINS else 403)
+
+
+async def test_anonymous_is_refused_everywhere_but_the_course_image(db, world):
+    from src.router import v1_router
+
+    app = FastAPI()
+    app.include_router(v1_router)
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: AnonymousUser()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        for method, path in (("GET", "/access"), ("GET", "/"), ("GET", "/courses"), ("POST", "/preview"),
+                             ("GET", "/campaign_x/results.csv"), ("POST", "/campaign_x/launch")):
+            r = await c.request(method, f"{BASE}{path}", params=ORG, json={"version": 1, "expected_count": 1})
+            assert r.status_code == 401, path
+
+
+async def test_access_shapes(db, world):
+    async def got(uid):
+        return (await call(db, uid, "GET", "/access")).json()
+
+    assert await got(ADMIN) == {"can_view": True, "is_admin": True, "view_all": True, "department": None}
+    assert await got(HEAD) == {"can_view": True, "is_admin": False, "view_all": False, "department": "taleem"}
+    assert await got(NAIB) == {"can_view": True, "is_admin": False, "view_all": False, "department": "maal"}
+    assert await got(SADR) == {"can_view": True, "is_admin": False, "view_all": True, "department": None}
+    assert await got(LEARNER) == {"can_view": False, "is_admin": False, "view_all": False, "department": None}
+    r = await call(db, ADMIN, "GET", "/access", params={"org_id": 2})  # not a member there
+    assert r.status_code == 200 and r.json()["can_view"] is False
+
+
+async def test_national_office_holding_an_org_role_still_only_views(db, world):
+    await actor(db, 1, 82, "maint.sadr@example.invalid", 2, level="national", role="sadr", department=None)
+    access = (await call(db, 82, "GET", "/access")).json()
+    assert access == {"can_view": True, "is_admin": False, "view_all": True, "department": None}
+    assert (await call(db, 82, "POST", "/", payload())).status_code == 403
+
+
+async def test_maintainer_who_is_mohtamim_is_a_head_not_an_admin(db, world):
+    access = (await call(db, MAINT_HEAD, "GET", "/access")).json()
+    assert access == {"can_view": True, "is_admin": False, "view_all": False, "department": "taleem"}
+    camp = await create(db, MAINT_HEAD)
+    assert camp["department"] == "taleem"
+    assert (await act(db, MAINT_HEAD, camp, "launch", expected_count=camp["audience_count"])).status_code == 403
+
+
+async def test_unproven_or_stale_head_gets_nothing(db, world):
+    await actor(db, 1, 80, "stale.head@mkausa.org", stale=True, **head_attrs())
+    await add_user(db, 1, 81, "unproven.head@mkausa.org")
+    await add_attributes(db, 81, "unproven.head@mkausa.org", email_seen="old@mkausa.org", **head_attrs())
+    for uid in (80, 81):
+        assert (await call(db, uid, "GET", "/access")).json()["can_view"] is False
+        assert (await call(db, uid, "POST", "/", payload())).status_code == 403
+
+
+# --- a head stays in their department ------------------------------------------------------------------------
+
+
+async def test_head_cannot_widen_department(db, world):
+    camp = await create(db, HEAD, people={"departments": ["maal"]}, department="maal")
+    assert camp["department"] == "taleem" and camp["people"]["departments"] == ["taleem"]
+    assert camp["audience_count"] == TALEEM_COUNT
+
+    for body in (payload(people={"departments": ["maal"]}), payload(department="maal")):
+        got = (await call(db, HEAD, "POST", "/preview", body)).json()
+        assert got["audience_count"] == TALEEM_COUNT
+    assert (await call(db, ADMIN, "POST", "/preview", payload(people={"departments": ["maal"]}))).json()[
+        "audience_count"] == MAAL_COUNT
+
+    results = (await call(db, HEAD, "GET", f"/{camp['campaign_uuid']}/results")).json()
+    assert {p["department"] for p in results["outstanding"]} == {"taleem"}
+    # even if the stored people filter is tampered with, the department column still limits every read
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    row.people = {}
+    db.add(row)
+    await db.commit()
+    assert (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}")).json()["audience_count"] == TALEEM_COUNT
+
+
+async def test_admin_preview_of_a_head_campaign_keeps_its_department(db, world):
+    camp = await create(db, HEAD)
+    r = await call(db, ADMIN, "POST", "/preview", payload(campaign_uuid=camp["campaign_uuid"]))
+    assert r.json()["audience_count"] == TALEEM_COUNT
+    r = await call(db, ADMIN, "PUT", f"/{camp['campaign_uuid']}", {**payload(), "version": camp["version"]})
+    assert r.json()["department"] == "taleem" and r.json()["audience_count"] == TALEEM_COUNT
+
+
+async def test_admin_cannot_pass_a_department_that_would_be_ignored(db, world):
+    assert (await call(db, ADMIN, "POST", "/", payload(department="maal"))).status_code == 422
+
+
+async def test_heads_see_only_their_departments_campaigns(db, world):
+    everyone = await create(db, ADMIN, name="All")
+    mine = await create(db, HEAD, name="Taleem")
+    theirs = await create(db, NAIB, name="Maal")
+
+    async def names(uid):
+        return {c["name"] for c in (await call(db, uid, "GET", "/")).json()["campaigns"]}
+
+    assert await names(HEAD) == {"Taleem"}
+    assert await names(NAIB) == {"Maal"}
+    assert await names(SADR) == {"All", "Taleem", "Maal"}
+    for camp in (everyone, theirs):
+        uuid = camp["campaign_uuid"]
+        assert (await call(db, HEAD, "GET", f"/{uuid}")).status_code == 404
+        assert (await call(db, HEAD, "GET", f"/{uuid}/results")).status_code == 404
+        assert (await call(db, HEAD, "PUT", f"/{uuid}", {**payload(), "version": 1})).status_code == 404
+        assert (await call(db, HEAD, "POST", f"/{uuid}/test", {})).status_code == 404
+        assert (await call(db, HEAD, "POST", "/preview", payload(campaign_uuid=uuid))).status_code == 404
+        assert (await act(db, HEAD, camp, "submit")).status_code == 404
+    assert mine["department"] == "taleem"
+
+
+async def test_other_org_campaign_is_404(db, world):
+    camp = await create(db)
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    row.org_id = 2
+    db.add(row)
+    await db.commit()
+    uuid = camp["campaign_uuid"]
+    for method, path, body in (
+        ("GET", f"/{uuid}", None), ("GET", f"/{uuid}/results", None), ("GET", f"/{uuid}/results.csv", None),
+        ("PUT", f"/{uuid}", {**payload(), "version": 1}), ("POST", f"/{uuid}/test", {}),
+        ("POST", f"/{uuid}/launch", {"version": 1, "expected_count": ALL_COUNT}),
+        ("POST", f"/{uuid}/cancel", {"version": 1}),
+    ):
+        assert (await call(db, ADMIN, method, path, body)).status_code == 404, path
+    assert (await call(db, ADMIN, "GET", "/")).json()["campaigns"] == []
+    assert (await call(db, ADMIN, "GET", f"/{uuid}", params={"org_id": 2})).status_code == 403
+    # another org's course can never be put in a campaign
+    assert (await call(db, ADMIN, "POST", "/", payload(course_ids=[401]))).status_code == 422
+
+
+# --- input ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("address", ["a@gmail.com", "a@mkausa.org.evil.com", "a@evilmkausa.org",
+                                     "a@mkausa.org,b@gmail.com", "x@gmail.com <a@mkausa.org>"])
+async def test_rejects_outside_escalation_address(db, world, address):
+    r = await call(db, ADMIN, "POST", "/", payload(escalation_emails=[address]))
+    assert r.status_code == 422
+    assert (await db.execute(select(MkaCampaign))).scalars().all() == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "x" * 121}, {"name": "  "}, {"subject": "x" * 151}, {"subject": ""}, {"intro": "x" * 1001},
+    {"course_ids": []}, {"course_ids": list(range(1, 10))}, {"course_ids": [999]},
+    {"escalation_emails": [f"a{i}@mkausa.org" for i in range(11)]},
+    {"escalation_dates": [f"2027-01-{i:02d}" for i in range(1, 12)]}, {"escalation_dates": ["soon"]},
+    {"schedule": "daily"}, {"people": {"departments": ["nope"]}}, {"people": {"regions": ["x"]}},
+    {"peeple": {}},
+])
+async def test_limits_and_validation(db, world, bad):
+    assert (await call(db, ADMIN, "POST", "/", payload(**bad))).status_code == 422
+
+
+async def test_limits_are_inclusive(db, world):
+    camp = await create(db, name="n" * 120, subject="s" * 150, intro="i" * 1000,
+                        escalation_emails=[f"A{i}@MKAUSA.ORG" for i in range(10)])
+    assert camp["escalation_emails"][0] == "a0@mkausa.org"
+
+
+async def test_put_needs_the_current_version(db, world):
+    camp = await create(db)
+    path = f"/{camp['campaign_uuid']}"
+    ok = await call(db, ADMIN, "PUT", path, {**payload(name="Two"), "version": 1})
+    assert ok.status_code == 200 and ok.json()["version"] == 2 and ok.json()["name"] == "Two"
+    assert (await call(db, ADMIN, "PUT", path, {**payload(name="Three"), "version": 1})).status_code == 409
+
+
+# --- states -----------------------------------------------------------------------------------------------
+
+
+async def test_head_cannot_launch(db, world):
+    camp = await create(db, HEAD)
+    assert (await act(db, HEAD, camp, "launch", expected_count=TALEEM_COUNT)).status_code == 403
+    pending = (await act(db, HEAD, camp, "submit")).json()
+    assert pending["status"] == "pending_approval"
+    assert (await act(db, HEAD, pending, "launch", expected_count=TALEEM_COUNT)).status_code == 403
+
+
+async def test_admin_launch_records_approval(db, world):
+    camp = await create(db)
+    got = await launch(db, camp)
+    assert (got["status"], got["approved_audience"], got["launched_on"]) == ("active", ALL_COUNT, "2027-01-05")
+    assert got["next_send"] == "2027-01-05"
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    await db.refresh(row)
+    assert row.approved_by == ADMIN
+
+
+async def test_head_edit_returns_pending_to_draft(db, world):
+    camp = await create(db, HEAD)
+    pending = (await act(db, HEAD, camp, "submit")).json()
+    r = await call(db, HEAD, "PUT", f"/{camp['campaign_uuid']}", {**payload(name="New"), "version": pending["version"]})
+    assert r.status_code == 200 and r.json()["status"] == "draft"
+
+
+async def test_head_edit_of_a_running_campaign_needs_approval_again(db, world):
+    live = await launch(db, await create(db, HEAD))
+    r = await call(db, HEAD, "PUT", f"/{live['campaign_uuid']}", {**payload(), "version": live["version"]})
+    assert r.status_code == 200
+    assert (r.json()["status"], r.json()["approved_audience"]) == ("draft", None)
+
+
+async def test_admin_edit_keeps_a_running_campaign_active(db, world):
+    live = await launch(db, await create(db))
+    r = await call(db, ADMIN, "PUT", f"/{live['campaign_uuid']}", {**payload(name="N"), "version": live["version"]})
+    assert (r.json()["status"], r.json()["approved_audience"]) == ("active", ALL_COUNT)
+
+
+async def test_double_launch_one_wins(db, world):
+    camp = await create(db)
+    first = await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT)
+    second = await act(db, SUPER, camp, "launch", expected_count=ALL_COUNT)
+    assert (first.status_code, second.status_code) == (200, 409)
+    # a fresh version does not relaunch an active campaign either
+    assert (await act(db, ADMIN, first.json(), "launch", expected_count=ALL_COUNT)).status_code == 409
+
+
+async def test_status_change_loses_against_a_concurrent_one(db, world):
+    """The UPDATE itself is conditional: a stale in-memory campaign cannot win."""
+    await create(db)
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    stale = SimpleNamespace(id=row.id, org_id=row.org_id, status="draft", version=1)
+    await svc.update_if_unchanged(db, stale, 1, status="active")
+    with pytest.raises(Exception) as exc:
+        await svc.update_if_unchanged(db, stale, 1, status="cancelled")
+    assert exc.value.status_code == 409
+
+
+async def test_launch_refused_when_count_changed(db, world):
+    camp = await create(db)
+    await actor(db, 1, 90, "new@mkausa.org", **TALEEM_LOCAL)
+    r = await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT)
+    assert r.status_code == 409 and r.json()["detail"]["audience_count"] == ALL_COUNT + 1
+    assert (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}")).json()["status"] == "draft"
+
+
+async def test_launch_needs_a_course_not_yet_due_past(db, world):
+    camp = await create(db)
+    due = await db.get(MkaCourseDue, PLAIN)
+    due.due_on = date(2027, 1, 4)
+    db.add(due)
+    await db.commit()
+    assert (await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT)).status_code == 422
+    due.due_on = date(2027, 1, 5)  # today still counts
+    db.add(due)
+    await db.commit()
+    assert (await act(db, ADMIN, camp, "launch", expected_count=ALL_COUNT)).status_code == 200
+
+
+async def test_return_pause_resume_cancel(db, world):
+    camp = await create(db, HEAD)
+    assert (await act(db, ADMIN, camp, "return", note="no")).status_code == 409  # still a draft
+    assert (await act(db, ADMIN, camp, "pause")).status_code == 409
+    pending = (await act(db, HEAD, camp, "submit")).json()
+    back = (await act(db, ADMIN, pending, "return", note="Shorter subject")).json()
+    assert (back["status"], back["review_note"]) == ("draft", "Shorter subject")
+    resubmitted = (await act(db, HEAD, back, "submit")).json()
+    assert resubmitted["review_note"] is None
+
+    live = await launch(db, resubmitted)
+    paused = (await act(db, ADMIN, live, "pause")).json()
+    assert paused["status"] == "paused" and paused["next_send"] is None
+    await actor(db, 1, 90, "new@mkausa.org", **TALEEM_LOCAL)
+    assert (await act(db, ADMIN, paused, "resume", expected_count=TALEEM_COUNT)).status_code == 409
+    resumed = (await act(db, ADMIN, paused, "resume", expected_count=TALEEM_COUNT + 1)).json()
+    assert (resumed["status"], resumed["approved_audience"]) == ("active", TALEEM_COUNT + 1)
+    cancelled = (await act(db, ADMIN, resumed, "cancel")).json()
+    assert cancelled["status"] == "cancelled"
+    assert (await act(db, ADMIN, cancelled, "resume", expected_count=TALEEM_COUNT + 1)).status_code == 409
+    assert (await act(db, ADMIN, cancelled, "cancel")).status_code == 409
+    r = await call(db, ADMIN, "PUT", f"/{camp['campaign_uuid']}", {**payload(), "version": cancelled["version"]})
+    assert r.status_code == 409
+
+
+# --- preview, test, courses ---------------------------------------------------------------------------------
+
+
+async def test_preview_renders_a_sample_and_writes_nothing(db, world):
+    r = await call(db, ADMIN, "POST", "/preview", payload())
+    got = r.json()
+    assert set(got) == {"audience_count", "to_email_count", "sample_html", "sample_subject"}
+    assert (got["audience_count"], got["to_email_count"]) == (ALL_COUNT, ALL_COUNT)
+    assert got["sample_subject"] == "Courses to finish"
+    assert f'href="{SITE}/course/plain"' in got["sample_html"]  # the "course_" prefix is dropped
+    assert f"{SITE}/emails/mka/mka-usa-logo-dark.png" in got["sample_html"]
+    assert "it@mkausa.org" in got["sample_html"]
+    for model in (MkaCampaign, MkaAutomationSendLog, MkaCampaignCoverage):
+        assert (await db.execute(select(model))).scalars().all() == []
+
+
+async def test_test_send_goes_only_to_the_caller_and_never_counts(db, world, outbox):
+    camp = await create(db, HEAD)
+    r = await call(db, HEAD, "POST", f"/{camp['campaign_uuid']}/test", {})
+    assert r.status_code == 200 and r.json() == {"status": "sent", "to": "head@mkausa.org", "test_mode": False}
+    assert [m["to"] for m in outbox] == ["head@mkausa.org"]
+    assert outbox[0]["headers"] == {"Reply-To": "it@mkausa.org"} and outbox[0]["text"]
+    logs = (await db.execute(select(MkaAutomationSendLog))).scalars().all()
+    assert [(x.kind, x.intended_email) for x in logs] == [("campaign_test", "head@mkausa.org")]
+    assert (await db.execute(select(MkaCampaignCoverage))).scalars().all() == []
+    # it can be repeated
+    assert (await call(db, HEAD, "POST", f"/{camp['campaign_uuid']}/test", {})).json()["status"] == "sent"
+
+
+async def test_test_send_refused_when_switched_off_or_outside_address(db, world, outbox, monkeypatch):
+    camp = await create(db)
+    path = f"/{camp['campaign_uuid']}/test"
+    (await db.get(User, SUPER)).email = "super@gmail.com"
+    await db.commit()
+    assert (await call(db, SUPER, "POST", path, {})).status_code == 422
+    monkeypatch.setenv("MKA_AUTOMATION_CAMPAIGNS_ENABLED", "0")
+    assert (await call(db, ADMIN, "POST", path, {})).status_code == 409
+    assert outbox == []
+    # drafting still works with the switch off
+    assert (await call(db, ADMIN, "POST", "/", payload())).status_code == 200
+
+
+async def test_courses_lists_usable_courses_and_warns_on_unpublished_signoff(db, world):
+    async def courses():
+        r = await call(db, HEAD, "GET", "/courses")
+        return {c["course_id"]: c for c in r.json()["courses"]}
+
+    got = await courses()
+    assert set(got) == {PLAIN, SIGNOFF}
+    assert got[PLAIN] == {"course_id": PLAIN, "course_uuid": "course_plain", "name": "Cybersecurity",
+                          "due_on": "2027-01-31", "image_url": None, "signoff_unpublished": False}
+    assert got[SIGNOFF]["signoff_unpublished"] is False
+    activity = await db.get(Activity, 1005)  # the sign-off activity of course 101
+    activity.published = False
+    db.add(activity)
+    await db.commit()
+    assert (await courses())[SIGNOFF]["signoff_unpublished"] is True
+
+
+# --- results ----------------------------------------------------------------------------------------------
+
+
+def person(uid, *statuses, signed_in=True):
+    courses = tuple(CourseState(i, f"C{i}", DUE, s, 0, 1) for i, s in enumerate(statuses))
+    return Person(uid, f"p{uid}@mkausa.org", "Nazim", "taleem", signed_in, courses)
+
+
+def test_people_counts_puts_each_person_in_one_group():
+    people = [
+        person(1, "finished", signed_in=False),  # finished wins over never signed in
+        person(2, "not_started", signed_in=False),
+        person(3, "not_started", "not_started"),
+        person(4, "not_started", "finished"),
+        person(5, "signoff_needed"),
+        person(6, "not_started", "in_progress"),
+    ]
+    got = svc.people_counts(people)
+    assert got == {"never_signed_in": 1, "not_started": 1, "in_progress": 3, "finished": 1}
+    assert sum(got.values()) == len(people)
+    assert svc.people_counts([]) == {"never_signed_in": 0, "not_started": 0, "in_progress": 0, "finished": 0}
+
+
+async def test_results_and_history(db, world, outbox):
+    live = await launch(db, await create(db))
+    uuid = live["campaign_uuid"]
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    common = dict(org_id=1, to_email="t1@mkausa.org", intended_email="t1@mkausa.org", subject="s",
+                  created_at=datetime(2027, 1, 5, 15, 0))
+    db.add(MkaAutomationSendLog(kind="campaign", dedupe_key="campaign:2027-01-04:t1@mkausa.org", status="sent",
+                                **{**common, "created_at": datetime(2027, 1, 4, 15, 0)}))  # before the launch
+    db.add(MkaAutomationSendLog(kind="campaign", dedupe_key="campaign:2027-01-05:t1@mkausa.org", status="failed",
+                                error="SMTPError [fails=1]", **common))
+    db.add(MkaAutomationSendLog(kind="campaign_test", dedupe_key="campaign_test:1:x", status="sent", **common))
+    db.add(MkaAutomationSendLog(kind="campaign_escalation", dedupe_key=f"escalation:{row.id}:2027-01-15:t1@mkausa.org",
+                                status="sent", **common))
+    db.add(MkaAutomationSendLog(kind="campaign_escalation",
+                                dedupe_key=f"escalation:{row.id}9:2027-01-15:t1@mkausa.org", status="sent", **common))
+    await db.commit()
+    got = (await call(db, SADR, "GET", f"/{uuid}/results")).json()
+    assert got["total"] == ALL_COUNT and sum(got["counts"].values()) == ALL_COUNT
+    assert len(got["outstanding"]) == ALL_COUNT
+    assert sorted((h["kind"], h["status"]) for h in got["history"]) == [
+        ("campaign", "failed"), ("campaign_escalation", "sent")]
+
+
+async def test_csv_formula_cells_are_neutralised(db, world):
+    bad = dict(TALEEM_LOCAL, role_title='=HYPERLINK("http://evil.invalid","x")', majlis="Albany")
+    await actor(db, 1, 91, "evil@mkausa.org", **bad)
+    course = await db.get(Course, PLAIN)
+    course.name = "+SUM(A1)"
+    db.add(course)
+    await db.commit()
+    camp = await create(db)
+    r = await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}/results.csv")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    assert "attachment" in r.headers["content-disposition"] and r.headers["cache-control"] == "private, no-store"
+    rows = list(csv.reader(io.StringIO(r.text)))
+    assert any(row[1].startswith("'=HYPERLINK") for row in rows[1:])
+    assert {row[5] for row in rows[1:]} == {"'+SUM(A1)"}
+    assert not any(cell[:1] in ("=", "+", "-", "@") for row in rows for cell in row)
+
+
+async def test_query_count_does_not_grow_with_people(db, world):
+    from sqlalchemy import event
+
+    camp = await launch(db, await create(db))
+    engine = db.get_bind()
+    engine = getattr(engine, "sync_engine", engine)
+
+    async def measure():
+        seen = []
+
+        def note(*args):
+            seen.append(1)
+
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}/results")
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+        return len(seen)
+
+    before = await measure()
+    for uid in range(200, 220):
+        await actor(db, 1, uid, f"x{uid}@mkausa.org", **TALEEM_LOCAL)
+    assert await measure() == before > 0
+
+
+# --- the course image --------------------------------------------------------------------------------------
+
+
+async def thumbnail(db, tmp_path, monkeypatch, data: bytes, name="thumb.png"):
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "content" / "orgs" / "org_test" / "courses" / "course_plain" / "thumbnails"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+    course = await db.get(Course, PLAIN)
+    course.thumbnail_image = name
+    db.add(course)
+    await db.commit()
+
+
+def png(width, height, mode="RGBA"):
+    out = io.BytesIO()
+    Image.new(mode, (width, height), (10, 120, 200, 128) if mode == "RGBA" else 0).save(out, "PNG")
+    return out.getvalue()
+
+
+async def image(db, path="course_plain"):
+    from src.router import v1_router
+
+    app = FastAPI()
+    app.include_router(v1_router)
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: AnonymousUser()  # no sign-in
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        return await c.get(f"{BASE}/course-image/{path}.jpg")
+
+
+@pytest.mark.parametrize("size,expected", [((2400, 2400), (1200, 675)), ((800, 200), (356, 200))])
+async def test_course_image_is_a_small_public_jpeg(db, world, tmp_path, monkeypatch, size, expected):
+    await thumbnail(db, tmp_path, monkeypatch, png(*size), name=f"t{size[0]}.png")
+    r = await image(db)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert r.headers["cache-control"] == "public, max-age=86400"
+    got = Image.open(io.BytesIO(r.content))
+    assert got.format == "JPEG" and got.size == expected
+    assert (await image(db)).content == r.content
+
+
+async def test_course_image_url_is_on_the_card(db, world, tmp_path, monkeypatch):
+    await thumbnail(db, tmp_path, monkeypatch, png(320, 180), name="card.png")
+    url = f"{SITE}/api/v1/mka/campaigns/course-image/course_plain.jpg"
+    courses = (await call(db, ADMIN, "GET", "/courses")).json()["courses"]
+    assert {c["course_id"]: c["image_url"] for c in courses}[PLAIN] == url
+    assert url in (await call(db, ADMIN, "POST", "/preview", payload())).json()["sample_html"]
+
+
+async def test_course_image_404s(db, world, tmp_path, monkeypatch):
+    assert (await image(db)).status_code == 404  # no thumbnail
+    assert (await image(db, "course_nope")).status_code == 404
+    await thumbnail(db, tmp_path, monkeypatch, png(320, 180), name="ok404.png")
+    assert (await image(db)).status_code == 200
+
+    course = await db.get(Course, PLAIN)
+    course.published = False
+    db.add(course)
+    await db.commit()
+    assert (await image(db)).status_code == 404  # unpublished, even though cached
+    course.published = True
+    db.add(course)
+    await db.delete(await db.get(MkaCourseDue, PLAIN))
+    await db.commit()
+    assert (await image(db)).status_code == 404  # no due date
+
+
+@pytest.mark.parametrize("data,name", [(b"not an image", "broken.png"), (b"", "empty.png"),
+                                       (png(8000, 8000, "1"), "huge.png")])
+async def test_broken_or_oversized_image_is_404(db, world, tmp_path, monkeypatch, data, name):
+    await thumbnail(db, tmp_path, monkeypatch, data, name=name)
+    assert (await image(db)).status_code == 404
+
+
+async def test_course_image_refuses_a_path_as_a_filename(db, world, tmp_path, monkeypatch):
+    (tmp_path / "content").mkdir()
+    (tmp_path / "content" / "secret.png").write_bytes(png(32, 18))
+    await thumbnail(db, tmp_path, monkeypatch, png(32, 18), name="fine.png")
+    course = await db.get(Course, PLAIN)
+    course.thumbnail_image = "../../../../../secret.png"
+    db.add(course)
+    await db.commit()
+    assert (await image(db)).status_code == 404
+
+
+# --- the due date on the audience panel --------------------------------------------------------------------
+
+
+async def put_due(db, uid, due_on, course="course_plain"):
+    return await call(db, uid, "PUT", f"/{course}/audience/due", {"due_on": due_on}, base=AUD)
+
+
+async def due_of(db, course_id=PLAIN):
+    return (await db.execute(select(MkaCourseDue.due_on).where(MkaCourseDue.course_id == course_id))).scalar()
+
+
+async def test_due_date_admin_only_and_required_only(db, world):
+    from src.db.resource_authors import ResourceAuthor, ResourceAuthorshipEnum, ResourceAuthorshipStatusEnum
+
+    db.add(ResourceAuthor(resource_uuid="course_plain", user_id=LEARNER, authorship=ResourceAuthorshipEnum.CREATOR,
+                          authorship_status=ResourceAuthorshipStatusEnum.ACTIVE, creation_date="x", update_date="x"))
+    await db.commit()
+    for uid in (MAINT, LEARNER, HEAD, SADR):
+        assert (await put_due(db, uid, "2027-03-01")).status_code == 403
+    assert (await put_due(db, token(), "2027-03-01")).status_code == 403
+    assert await due_of(db) == DUE
+
+    r = await put_due(db, ADMIN, "2027-03-01")
+    assert r.status_code == 200 and r.json() == {"due_on": "2027-03-01"}
+    assert await due_of(db) == date(2027, 3, 1)
+
+    async def got(uid):
+        body = (await call(db, uid, "GET", "/course_plain/audience", base=AUD)).json()
+        return body["due_on"], body["can_set_due"]
+
+    assert await got(ADMIN) == ("2027-03-01", True)
+    assert await got(LEARNER) == ("2027-03-01", False)  # a course author sees it read-only
+    assert await got(MAINT) == ("2027-03-01", False)
+
+    assert (await put_due(db, ADMIN, None)).json() == {"due_on": None}
+    assert await due_of(db) is None
+    assert (await put_due(db, ADMIN, "2027-03-01", course="course_tabligh")).status_code == 422  # no audience
+    row = await db.get(MkaCourseAudience, PLAIN)
+    row.mode = "optin"
+    db.add(row)
+    await db.commit()
+    assert (await put_due(db, ADMIN, "2027-03-01")).status_code == 422
+    assert await due_of(db) is None
+
+
+@pytest.mark.parametrize("removal", ["optin", "delete"])
+async def test_due_date_removed_with_audience(db, world, removal):
+    if removal == "optin":
+        r = await call(db, ADMIN, "PUT", "/course_plain/audience", {"audience": "everyone", "mode": "optin"}, base=AUD)
+    else:
+        r = await call(db, ADMIN, "DELETE", "/course_plain/audience", base=AUD)
+    assert r.status_code == 200
+    assert await due_of(db) is None and await due_of(db, SIGNOFF) == DUE
+
+
+async def test_due_date_kept_when_audience_stays_required(db, world):
+    r = await call(db, ADMIN, "PUT", "/course_plain/audience", {"audience": "officeholders", "mode": "required"}, base=AUD)
+    assert r.status_code == 200 and await due_of(db) == DUE
