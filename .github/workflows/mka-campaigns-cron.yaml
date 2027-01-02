@@ -1,0 +1,66 @@
+name: MKA Campaigns Cron
+
+# Daily run of the course campaigns (docs/runbooks/mka-course-campaigns.md). LearnHouse has no scheduler in our mode, so
+# GitHub calls POST /api/v1/mka/automation/campaigns/run on dev and on production; the server decides who is due today.
+#
+# Every run is a DRY RUN unless an operator turns that off:
+#   * schedule: the repository VARIABLE MKA_CAMPAIGNS_DRY_RUN (dev) or MKA_CAMPAIGNS_DRY_RUN_PROD (production) is exactly
+#     `false`.
+#   * workflow_dispatch: choose the server, and untick "Preview only".
+# Production has its own job so its secret stays in the `production` environment and never reaches the dev job.
+
+on:
+  schedule:
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which server"
+        type: choice
+        options: [development, production]
+        default: development
+      dry_run:
+        description: "Preview only (nothing is sent). Untick to send for real."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mka-campaigns-cron
+  cancel-in-progress: false
+
+jobs:
+  dev:
+    if: github.event_name == 'schedule' || inputs.target == 'development'
+    runs-on: ubuntu-latest
+    environment: development
+    timeout-minutes: 55 # 20 calls of at most 150 s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Send today's campaign emails (dev)
+        env:
+          RUN_URL: https://ilm-dev.mkausa.org/api/v1/mka/automation/campaigns/run
+          MKA_AUTOMATION_CRON_SECRET: ${{ secrets.MKA_AUTOMATION_CRON_SECRET }}
+          DRY_RUN: ${{ github.event_name == 'schedule' && vars.MKA_CAMPAIGNS_DRY_RUN || inputs.dry_run }}
+        run: .github/scripts/mka-campaigns-run.sh
+
+  production:
+    if: github.ref == 'refs/heads/dev' && (github.event_name == 'schedule' || inputs.target == 'production')
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Send today's campaign emails (production)
+        env:
+          RUN_URL: https://ilm.mkausa.org/api/v1/mka/automation/campaigns/run
+          MKA_AUTOMATION_CRON_SECRET: ${{ secrets.MKA_AUTOMATION_CRON_SECRET_PROD }}
+          DRY_RUN: ${{ github.event_name == 'schedule' && vars.MKA_CAMPAIGNS_DRY_RUN_PROD || inputs.dry_run }}
+          ALLOW_404: "true"
+        run: .github/scripts/mka-campaigns-run.sh

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# MKA fork: call the course campaign run until it has nothing left to send. Used by mka-campaigns-cron.yaml.
+#
+# Env: RUN_URL, MKA_AUTOMATION_CRON_SECRET, DRY_RUN (only "false" sends), ALLOW_404 ("true": not released there yet).
+# Each call is bounded on the server and continues where the last one stopped. Prints counts only.
+# Red: no usable answer, sending refused by a broken setting, nothing could be sent, 20% or more failed, a campaign that
+# could not be processed, or people still waiting at the end.
+set -u
+MAX_CALLS=20
+[ "${DRY_RUN:-}" = "false" ] || DRY_RUN=true
+
+if [ -z "${MKA_AUTOMATION_CRON_SECRET:-}" ]; then
+  echo "::notice::The cron secret is not set here. Skipping: nothing was called."
+  exit 0
+fi
+echo "::add-mask::$MKA_AUTOMATION_CRON_SECRET"
+answer=$(mktemp)
+trap 'rm -f "$answer"' EXIT
+
+count() { jq -r ".$1" "$answer"; }
+tot_sent=0; tot_failed=0; tot_errors=0; more=false
+for i in $(seq 1 "$MAX_CALLS"); do
+  rc=0
+  # The secret goes through curl's config on stdin, so it is never in a process list or the log.
+  status=$(printf 'header = "X-MKA-Cron-Secret: %s"\n' "$MKA_AUTOMATION_CRON_SECRET" | curl --config - \
+    --silent --show-error --max-time 150 -X POST --output "$answer" --write-out '%{http_code}' \
+    "$RUN_URL?dry_run=$DRY_RUN") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "::error::Call $i got no answer (curl exit $rc). Some emails may have gone out. Running again is safe: nobody gets a second one today."
+    exit 1
+  fi
+  if [ "$status" = "404" ] && [ "${ALLOW_404:-}" = "true" ]; then
+    echo "::notice::Campaigns are not released on this server yet (HTTP 404). Nothing was sent."
+    exit 0
+  fi
+  case "$status" in 2??) ;; *) echo "::error::Call $i returned HTTP $status"; exit 1 ;; esac
+  # The counts feed shell arithmetic: anything but non-negative integers is a broken answer.
+  if ! jq -e '[.would_send, .sent, .failed, .remaining, .escalations, .paused, .finished, .errors]
+      | all(type == "number" and . == floor and . >= 0)' "$answer" >/dev/null 2>&1; then
+    echo "::error::Call $i returned HTTP $status but not the expected JSON"
+    exit 1
+  fi
+  sent=$(count sent); failed=$(count failed); remaining=$(count remaining); escalations=$(count escalations)
+  paused=$(count paused); errors=$(count errors)
+  reason=$(jq -r '.stop_reason // ""' "$answer" | tr -cd 'a-z0-9_')
+  echo "call $i: dry_run=$DRY_RUN would_send=$(count would_send) sent=$sent failed=$failed remaining=$remaining escalations=$escalations paused=$paused finished=$(count finished) errors=$errors stop=${reason:-none}"
+  [ "$paused" -eq 0 ] || echo "::warning::$paused campaign(s) paused because many more people match than were approved. An admin has to check the number and resume."
+  # A campaign that fails is tried on every call: keep the worst call, not the sum.
+  [ "$errors" -le "$tot_errors" ] || tot_errors=$errors
+  case "$reason" in
+    feature_off) echo "::notice::Campaign email is switched off on the server. Nothing was sent."; exit 0 ;;
+    invalid_test_recipient|no_site) echo "::error::The server refuses to send ($reason): fix its settings."; exit 1 ;;
+  esac
+  [ "$DRY_RUN" = "false" ] || break
+  tot_sent=$((tot_sent + sent + escalations)); tot_failed=$((tot_failed + failed))
+  more=false
+  if [ "$remaining" -gt 0 ]; then more=true; fi
+  case "$reason" in send_cap_reached|time_budget_reached) more=true ;; esac
+  [ "$more" = "true" ] || break
+  [ $((sent + escalations)) -gt 0 ] || break
+done
+
+[ "$tot_errors" -eq 0 ] || { echo "::error::$tot_errors campaign(s) or organization(s) could not be processed. See the API log."; exit 1; }
+if [ "$tot_failed" -gt 0 ]; then
+  attempted=$((tot_sent + tot_failed))
+  if [ "$tot_sent" -eq 0 ] || [ $((tot_failed * 5)) -ge "$attempted" ]; then
+    echo "::error::$tot_failed of $attempted emails failed. Check the email provider and the campaign's send history."
+    exit 1
+  fi
+  echo "::warning::$tot_failed of $attempted emails failed. They are tried again on the next run."
+fi
+if [ "$more" = "true" ]; then
+  echo "::error::People are still waiting after $i call(s). Run this workflow again: nobody gets a second email today."
+  exit 1
+fi
+echo "::notice::Done: $tot_sent sent."
