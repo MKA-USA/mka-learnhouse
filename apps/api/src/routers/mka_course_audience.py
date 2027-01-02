@@ -30,6 +30,7 @@ from src.services.mka import audience as audience_svc
 from src.services.mka import campaign_access, compliance
 from src.services.mka.campaigns_image import safe_id
 from src.services.mka import course_audience as svc
+from src.services.mka.automation_reminders import current_instant, cycle_today
 from src.services.mka.audience_config import build_options
 from src.services.mka.token_rights import token_may
 
@@ -155,6 +156,10 @@ async def api_put_due(
     _need_enabled()
     if body.due_on is not None and body.due_on > _latest_due():
         raise HTTPException(status_code=422, detail=f"A due date can be at most {DUE_YEARS} years ahead")
+    if body.due_on is not None and body.due_on < cycle_today(current_instant()):
+        saved = await db_session.get(MkaCourseDue, course.id)
+        if saved is None or saved.due_on != body.due_on:  # a date that has since passed can be saved again
+            raise HTTPException(status_code=422, detail="A due date cannot be in the past")
     if not await svc.set_due(db_session, course, body.due_on, current_user.id):
         raise HTTPException(status_code=422, detail="A due date needs a required audience")
     response.headers["Cache-Control"] = NO_STORE
