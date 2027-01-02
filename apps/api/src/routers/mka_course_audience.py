@@ -23,13 +23,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.core.events.database import get_db_session
 from src.db.courses.courses import Course
 from src.db.mka_campaigns import MkaCourseDue
-from src.db.mka_automation import utcnow
-from src.db.mka_course_audience import MkaCourseAudience
 from src.db.users import APITokenUser, BackofficeAPITokenUser
 from src.security.auth import get_authenticated_user
 from src.services.mka import attributes as attrs_svc
 from src.services.mka import audience as audience_svc
-from src.services.mka import campaign_access
+from src.services.mka import campaign_access, compliance
+from src.services.mka.campaigns_image import safe_id
 from src.services.mka import course_audience as svc
 from src.services.mka.audience_config import build_options
 from src.services.mka.token_rights import token_may
@@ -56,7 +55,9 @@ class AudienceIn(BaseModel):
 
 
 async def _course(db: AsyncSession, course_uuid: str) -> Course:
-    course = (await db.execute(select(Course).where(Course.course_uuid == course_uuid))).scalars().first()
+    course = None
+    if safe_id(course_uuid):
+        course = (await db.execute(select(Course).where(Course.course_uuid == course_uuid))).scalars().first()
     if course is None:
         raise HTTPException(status_code=404, detail="Course not found")
     return course
@@ -126,6 +127,14 @@ async def api_get(
     return found
 
 
+DUE_YEARS = 3
+
+
+def _latest_due() -> date:
+    today = date.fromisoformat(compliance.today())
+    return today.replace(year=today.year + DUE_YEARS, day=min(today.day, 28) if today.month == 2 else today.day)
+
+
 class DueIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -144,18 +153,10 @@ async def api_put_due(
     if not await campaign_access.is_org_admin(request, current_user, course.org_id, db_session):
         raise HTTPException(status_code=403, detail="Only organization admins can set a due date")
     _need_enabled()
-    audience = await db_session.get(MkaCourseAudience, course.id)
-    if audience is None or audience.mode != "required":
+    if body.due_on is not None and body.due_on > _latest_due():
+        raise HTTPException(status_code=422, detail=f"A due date can be at most {DUE_YEARS} years ahead")
+    if not await svc.set_due(db_session, course, body.due_on, current_user.id):
         raise HTTPException(status_code=422, detail="A due date needs a required audience")
-    due = await db_session.get(MkaCourseDue, course.id)
-    if body.due_on is None:
-        if due is not None:
-            await db_session.delete(due)
-    else:
-        due = due or MkaCourseDue(course_id=course.id, org_id=course.org_id, due_on=body.due_on)
-        due.due_on, due.updated_by, due.updated_at = body.due_on, current_user.id, utcnow()
-        db_session.add(due)
-    await db_session.commit()
     response.headers["Cache-Control"] = NO_STORE
     return {"due_on": body.due_on.isoformat() if body.due_on else None}
 

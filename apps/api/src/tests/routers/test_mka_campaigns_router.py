@@ -2,6 +2,7 @@
 
 import csv
 import io
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
+from sqlalchemy import event, update
 from sqlmodel import select
 
 from src.core.events.database import get_db_session
@@ -22,7 +24,7 @@ from src.security.api_token_utils import require_authenticated_user_or_api_token
 from src.security.auth import get_authenticated_user, get_current_user
 from src.services.email import pipeline as email_pipeline
 from src.services.mka import campaigns as svc
-from src.services.mka import compliance
+from src.services.mka import campaigns_image, compliance, course_audience
 from src.services.mka.campaign_people import CourseState, Person
 from src.tests.routers.mka_compliance_world import add_attributes, add_course, add_user, build_world
 
@@ -490,7 +492,7 @@ async def test_return_pause_resume_cancel(db, world):
 async def test_preview_renders_a_sample_and_writes_nothing(db, world):
     r = await call(db, ADMIN, "POST", "/preview", payload())
     got = r.json()
-    assert set(got) == {"audience_count", "to_email_count", "sample_html", "sample_subject"}
+    assert set(got) == {"audience_count", "to_email_count", "sample_html", "sample_subject", "message"}
     assert (got["audience_count"], got["to_email_count"]) == (ALL_COUNT, ALL_COUNT)
     assert got["sample_subject"] == "Courses to finish"
     assert f'href="{SITE}/course/plain"' in got["sample_html"]  # the "course_" prefix is dropped
@@ -607,8 +609,6 @@ async def test_csv_formula_cells_are_neutralised(db, world):
 
 
 async def test_query_count_does_not_grow_with_people(db, world):
-    from sqlalchemy import event
-
     camp = await launch(db, await create(db))
     engine = db.get_bind()
     engine = getattr(engine, "sync_engine", engine)
@@ -776,3 +776,186 @@ async def test_due_date_removed_with_audience(db, world, removal):
 async def test_due_date_kept_when_audience_stays_required(db, world):
     r = await call(db, ADMIN, "PUT", "/course_plain/audience", {"audience": "officeholders", "mode": "required"}, base=AUD)
     assert r.status_code == 200 and await due_of(db) == DUE
+
+
+# --- review round 1 ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def empty_image_cache():
+    campaigns_image._cache.clear()
+    getattr(campaigns_image, "_failures", {}).clear()
+
+
+@pytest.fixture
+def no_nul(db):
+    """asyncpg refuses a NUL in a parameter (a 500); SQLite does not, so refuse it here."""
+    engine = db.get_bind()
+    engine = getattr(engine, "sync_engine", engine)
+
+    def check(conn, cursor, statement, parameters, context, executemany):
+        assert "\\x00" not in repr(parameters), "a NUL reached the database"
+
+    event.listen(engine, "before_cursor_execute", check)
+    yield
+    event.remove(engine, "before_cursor_execute", check)
+
+
+@pytest.mark.parametrize("bad", ["%00", "campaign_%00x", "a%20b", "a.b"])
+async def test_bad_path_ids_are_404_and_never_reach_the_database(db, world, no_nul, bad):
+    assert (await image(db, bad)).status_code == 404
+    for method, path, body in (
+        ("GET", f"/{bad}", None), ("GET", f"/{bad}/results", None), ("GET", f"/{bad}/results.csv", None),
+        ("PUT", f"/{bad}", {**payload(), "version": 1}), ("POST", f"/{bad}/test", {}),
+        ("POST", f"/{bad}/cancel", {"version": 1}),
+    ):
+        assert (await call(db, ADMIN, method, path, body)).status_code == 404, path
+    assert (await call(db, ADMIN, "GET", f"/{bad}/audience", base=AUD)).status_code == 404
+    assert (await put_due(db, ADMIN, "2027-03-01", course=bad)).status_code == 404
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "a\x00b"}, {"subject": "a\x00b"}, {"intro": "a\x00b"}, {"escalation_emails": ["a\x00@mkausa.org"]},
+    {"people": {"departments": ["a\x00"]}}, {"department": "a\x00"},
+])
+async def test_nul_in_text_is_422(db, world, no_nul, bad):
+    assert (await call(db, ADMIN, "POST", "/", payload(**bad))).status_code == 422
+    assert (await call(db, ADMIN, "POST", "/preview", payload(**bad))).status_code == 422
+
+
+async def test_nul_in_ids_and_notes_in_bodies(db, world, no_nul):
+    camp = await create(db, HEAD)
+    assert (await call(db, ADMIN, "POST", "/preview", payload(campaign_uuid="a\x00"))).status_code == 404
+    pending = (await act(db, HEAD, camp, "submit")).json()
+    assert (await act(db, ADMIN, pending, "return", note="a\x00")).status_code == 422
+
+
+async def test_history_always_keeps_failures_and_reports_totals(db, world, monkeypatch):
+    live = await launch(db, await create(db))
+    monkeypatch.setattr(svc, "HISTORY_LIMIT", 2)
+    for i, status in enumerate(["failed", "sent", "sent", "sent"]):
+        db.add(MkaAutomationSendLog(
+            org_id=1, kind="campaign", dedupe_key=f"k{i}", status=status, subject="s", to_email="t1@mkausa.org",
+            intended_email="t1@mkausa.org", created_at=datetime(2027, 1, 6 + i, 12, 0)))
+    await db.commit()
+    got = (await call(db, ADMIN, "GET", f"/{live['campaign_uuid']}/results")).json()
+    assert [(h["status"], h["created_at"][:10]) for h in got["history"]] == [
+        ("sent", "2027-01-09"), ("sent", "2027-01-08"), ("failed", "2027-01-06")]
+    assert got["history_totals"] == {"sent": 3, "failed": 1} and got["history_truncated"] is True
+    monkeypatch.setattr(svc, "HISTORY_LIMIT", 500)
+    got = (await call(db, ADMIN, "GET", f"/{live['campaign_uuid']}/results")).json()
+    assert len(got["history"]) == 4 and got["history_truncated"] is False
+
+
+async def test_unlaunched_history_totals_are_empty(db, world):
+    camp = await create(db)
+    got = (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}/results")).json()
+    assert (got["history"], got["history_totals"], got["history_truncated"]) == ([], {}, False)
+
+
+def lock_spy(monkeypatch, before=None):
+    taken = []
+    real = course_audience._course_lock
+
+    @asynccontextmanager
+    async def spy(db, course_id):
+        async with real(db, course_id):
+            taken.append(course_id)
+            if before:
+                await before(db)
+            yield
+
+    monkeypatch.setattr(course_audience, "_course_lock", spy)
+    return taken
+
+
+async def test_due_and_audience_removal_take_the_course_lock(db, world, monkeypatch):
+    taken = lock_spy(monkeypatch)
+    assert (await put_due(db, ADMIN, "2027-03-01")).status_code == 200
+    assert (await call(db, ADMIN, "DELETE", "/course_plain/audience", base=AUD)).status_code == 200
+    assert taken == [PLAIN, PLAIN]
+
+
+async def test_due_put_rereads_the_audience_inside_the_lock(db, world, monkeypatch):
+    await db.get(MkaCourseAudience, PLAIN)  # a stale copy in the session
+
+    async def someone_else_switched_to_optin(session):
+        await session.execute(update(MkaCourseAudience).where(MkaCourseAudience.course_id == PLAIN)
+                              .values(mode="optin").execution_options(synchronize_session=False))
+
+    lock_spy(monkeypatch, someone_else_switched_to_optin)
+    assert (await put_due(db, ADMIN, "2027-03-01")).status_code == 422
+
+
+async def test_due_date_is_at_most_three_years_ahead(db, world):
+    assert (await put_due(db, ADMIN, "2030-01-05")).status_code == 200
+    for far in ("2030-01-06", "9999-12-31"):
+        assert (await put_due(db, ADMIN, far)).status_code == 422
+    assert await due_of(db) == date(2030, 1, 5)
+
+
+@pytest.mark.parametrize("schedule", ["ramp", "weekly", "once"])
+async def test_a_far_due_date_already_stored_still_reads(db, world, schedule):
+    live = await launch(db, await create(db, schedule=schedule))
+    due = await db.get(MkaCourseDue, PLAIN)
+    due.due_on = date.max
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    row.launched_on = date(2027, 1, 1)
+    db.add(due)
+    db.add(row)
+    await db.commit()
+    r = await call(db, ADMIN, "GET", f"/{live['campaign_uuid']}")
+    assert r.status_code == 200
+    assert r.json()["next_send"] == {"ramp": "2027-01-05", "weekly": "2027-01-05", "once": None}[schedule]
+
+
+@pytest.mark.parametrize("status", ["finished", "cancelled"])
+async def test_ended_campaigns_do_not_recompute_recipients(db, world, monkeypatch, status):
+    camp = await create(db)
+    row = (await db.execute(select(MkaCampaign))).scalars().one()
+    row.status = status
+    db.add(row)
+    await db.commit()
+    real = svc.load_people
+
+    async def refuse(*args):
+        raise AssertionError("recipients recomputed for an ended campaign")
+
+    monkeypatch.setattr(svc, "load_people", refuse)
+    detail = (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}")).json()
+    (listed,) = (await call(db, ADMIN, "GET", "/")).json()["campaigns"]
+    for got in (detail, listed):
+        assert (got["audience_count"], got["to_email_count"], got["finished_count"]) == (None, None, None)
+        assert got["courses"]
+    monkeypatch.setattr(svc, "load_people", real)
+    assert (await call(db, ADMIN, "GET", f"/{camp['campaign_uuid']}/results")).json()["total"] == ALL_COUNT
+
+
+async def test_no_site_address_still_previews_the_counts(db, world, monkeypatch, outbox):
+    camp = await create(db)
+    monkeypatch.setattr(svc, "site_url", lambda: None)
+    r = await call(db, ADMIN, "POST", "/preview", payload())
+    assert r.status_code == 200
+    got = r.json()
+    assert (got["audience_count"], got["to_email_count"]) == (ALL_COUNT, ALL_COUNT)
+    assert got["sample_html"] is None and got["sample_subject"] is None and "site address" in got["message"]
+    r = await call(db, ADMIN, "POST", f"/{camp['campaign_uuid']}/test", {})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "no_site" and r.json()["detail"]["message"]
+    assert outbox == []
+
+
+async def test_launch_and_resume_refuse_nobody(db, world):
+    nobody = {"departments": ["tabligh"]}
+    camp = await create(db, people=nobody)
+    assert camp["audience_count"] == 0
+    r = await act(db, ADMIN, camp, "launch", expected_count=0)
+    assert (r.status_code, r.json()["detail"]) == (422, "Nobody matches this campaign.")
+
+    live = await launch(db, await create(db))
+    paused = (await act(db, ADMIN, live, "pause")).json()
+    row = (await db.execute(select(MkaCampaign).where(MkaCampaign.campaign_uuid == live["campaign_uuid"]))).scalars().one()
+    row.people = nobody
+    db.add(row)
+    await db.commit()
+    r = await act(db, ADMIN, paused, "resume", expected_count=0)
+    assert (r.status_code, r.json()["detail"]) == (422, "Nobody matches this campaign.")

@@ -37,7 +37,30 @@ def current_slot(schedule: str, launched_on: date, due_dates: list[date], today:
     upcoming = [d for d in due_dates if d >= today]
     if not upcoming:
         return None
-    return max((d for d in schedule_days(schedule, launched_on, min(upcoming)) if d <= today), default=None)
+    due = min(upcoming)
+    # Walk back from today, so a due date years away costs nothing.
+    for offset in range((today - launched_on).days + 1):
+        day = today - timedelta(days=offset)
+        if day == launched_on or _sends_on(schedule, day, (due - day).days):
+            return day
+    return None
+
+
+def next_day(schedule: str, launched_on: date, due_dates: list[date], start: date) -> date | None:
+    """The first send day on or after ``start``, paced like :func:`current_slot`; ``None`` when there is no more."""
+    if schedule not in SCHEDULES:
+        raise ValueError(f"unknown schedule: {schedule!r}")
+    low = max(start, launched_on)
+    for due in sorted({d for d in due_dates if d >= low}):
+        # Ramp and weekly send at least once a week and "once" only on the launch day, so two weeks is enough.
+        for offset in range(min((due - low).days, 14) + 1):
+            day = low + timedelta(days=offset)
+            if day == launched_on or _sends_on(schedule, day, (due - day).days):
+                return day
+        if due == date.max:
+            break
+        low = due + timedelta(days=1)
+    return None
 
 
 def is_due(slot: date | None, covered_on: date | None) -> bool:

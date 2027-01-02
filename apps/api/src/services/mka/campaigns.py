@@ -7,13 +7,13 @@ helpers here are what preview, test send and the daily run all use, so they send
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timezone
 from typing import Iterable, Optional
 from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import or_, update
+from sqlalchemy import func, or_, update
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -28,7 +28,7 @@ from src.services.mka import automation_send, campaign_people as cp, campaign_sc
 from src.services.mka.automation_templates import Rendered
 from src.services.mka.campaign_access import Access
 from src.services.mka.campaign_email import Card, render_campaign
-from src.services.mka.campaigns_image import usable_name
+from src.services.mka.campaigns_image import safe_id, usable_name
 from src.services.mka.compliance_scoring import csv_cell
 
 CONTACT = "it@mkausa.org"
@@ -81,10 +81,13 @@ def site_url() -> Optional[str]:
     return email_utils._configured_frontend_base_url()
 
 
+NO_SITE = "No site address is configured, so the email cannot be built."
+
+
 def require_site() -> str:
     site = site_url()
     if not site:
-        raise HTTPException(status_code=409, detail="No site address is configured, so links cannot be built")
+        raise _conflict("no_site", NO_SITE)
     return site
 
 
@@ -151,11 +154,15 @@ def may_edit(access: Access, campaign: MkaCampaign) -> bool:
 
 async def get_campaign(db: AsyncSession, access: Access, campaign_uuid: str, *, edit: bool = False) -> MkaCampaign:
     """404 for a campaign of another org or one the caller cannot see; 403 for one they may only look at."""
-    campaign = (
-        await db.execute(
-            select(MkaCampaign).where(MkaCampaign.campaign_uuid == campaign_uuid, MkaCampaign.org_id == access.org_id)
-        )
-    ).scalars().first()
+    campaign = None
+    if safe_id(campaign_uuid):
+        campaign = (
+            await db.execute(
+                select(MkaCampaign).where(
+                    MkaCampaign.campaign_uuid == campaign_uuid, MkaCampaign.org_id == access.org_id
+                )
+            )
+        ).scalars().first()
     if campaign is None or not (may_see(access, campaign) or may_edit(access, campaign)):
         raise HTTPException(status_code=404, detail="Campaign not found")
     if edit and not may_edit(access, campaign):
@@ -254,6 +261,8 @@ async def edit(db: AsyncSession, access: Access, campaign: MkaCampaign, data: di
 
 async def _audience_count(db: AsyncSession, campaign: MkaCampaign, expected: int) -> int:
     count = len(await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department))
+    if not count:
+        raise HTTPException(status_code=422, detail="Nobody matches this campaign.")
     if count != expected:
         raise _conflict("count_changed", "The list of people changed. Check the new count.", audience_count=count)
     return count
@@ -314,21 +323,17 @@ async def cancel(db: AsyncSession, campaign: MkaCampaign, version: int) -> None:
 
 
 def next_send(campaign: MkaCampaign, due_dates: list[date], day: date) -> Optional[date]:
-    """The next scheduled day from ``day`` on, paced like the run: by the nearest due date not yet past."""
+    """The next scheduled day from ``day`` on, for an active campaign."""
     if campaign.status != "active" or campaign.launched_on is None:
         return None
-    start = day
-    for due in sorted({d for d in due_dates if d >= day}):
-        days = campaign_schedule.schedule_days(campaign.schedule, campaign.launched_on, due)
-        if found := next((d for d in days if d >= start), None):
-            return found
-        start = due + timedelta(days=1)
-    return None
+    return campaign_schedule.next_day(campaign.schedule, campaign.launched_on, due_dates, day)
 
 
 async def describe(db: AsyncSession, campaign: MkaCampaign) -> dict:
     usable = await cp.usable_courses(db, campaign.org_id, campaign.course_ids)
-    people = await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department)
+    people = None  # an ended campaign mails nobody: its numbers are on /results only
+    if campaign.status not in ENDED:
+        people = await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department)
     upcoming = next_send(campaign, [due for _c, _a, due in usable.values()], today())
     fields = (
         "campaign_uuid", "name", "subject", "intro", "course_ids", "people", "schedule", "escalation_emails",
@@ -345,9 +350,9 @@ async def describe(db: AsyncSession, campaign: MkaCampaign) -> dict:
             for cid in campaign.course_ids if cid in usable
         ],
         "unusable_course_ids": [cid for cid in campaign.course_ids if cid not in usable],
-        "audience_count": len(people),
-        "to_email_count": sum(1 for p in people if p.owed),
-        "finished_count": sum(1 for p in people if not p.owed),
+        "audience_count": None if people is None else len(people),
+        "to_email_count": None if people is None else sum(1 for p in people if p.owed),
+        "finished_count": None if people is None else sum(1 for p in people if not p.owed),
         "next_send": upcoming.isoformat() if upcoming else None,
     }
 
@@ -364,40 +369,50 @@ async def course_choices(db: AsyncSession, org_id: int) -> list[dict]:
     ]
 
 
-async def history(db: AsyncSession, campaign: MkaCampaign, people: list[cp.Person]) -> list[dict]:
-    """Newest first: the reminders these people got since the launch (one email can cover several campaigns, so the
+async def history(
+    db: AsyncSession, campaign: MkaCampaign, people: list[cp.Person]
+) -> tuple[list[dict], dict[str, int]]:
+    """(rows, count per status over every matching row). Rows are the newest ``HISTORY_LIMIT`` plus the failed ones
+    (up to the same number) however old, newest first: the reminders these people got since the launch (one email can cover several campaigns, so the
     send log holds no campaign id for them) and this campaign's escalations."""
     if campaign.launched_on is None:
-        return []
+        return [], {}
     since = datetime.combine(campaign.launched_on, time.min, tzinfo=cfg.cycle_tz())
     log = MkaAutomationSendLog
     key = f"escalation:{campaign.id}:%"
-    rows = (
-        await db.execute(
-            select(log)
-            .where(
-                log.org_id == campaign.org_id,
-                log.created_at >= since.astimezone(timezone.utc).replace(tzinfo=None),
-                or_(
-                    (log.kind == "campaign")
-                    & log.intended_email.in_([p.email.strip().lower() for p in people]),  # type: ignore[attr-defined]
-                    (log.kind == "campaign_escalation")
-                    & or_(log.dedupe_key.like(key), log.dedupe_key.like(automation_send.TEST_KEY_PREFIX + key)),  # type: ignore[attr-defined]
-                ),
-            )
-            .order_by(log.created_at.desc(), log.id.desc())  # type: ignore[attr-defined, union-attr]
-            .limit(HISTORY_LIMIT)
-        )
-    ).scalars().all()
+    matching = (
+        log.org_id == campaign.org_id,
+        log.created_at >= since.astimezone(timezone.utc).replace(tzinfo=None),
+        or_(
+            (log.kind == "campaign")
+            & log.intended_email.in_([p.email.strip().lower() for p in people]),  # type: ignore[attr-defined]
+            (log.kind == "campaign_escalation")
+            & or_(log.dedupe_key.like(key), log.dedupe_key.like(automation_send.TEST_KEY_PREFIX + key)),  # type: ignore[attr-defined]
+        ),
+    )
+    newest = (
+        select(log)
+        .where(*matching)
+        .order_by(log.created_at.desc(), log.id.desc())  # type: ignore[attr-defined, union-attr]
+        .limit(HISTORY_LIMIT)
+    )
+    found = {}
+    for query in (newest, newest.where(log.status == "failed")):
+        found.update({r.id: r for r in (await db.execute(query)).scalars().all()})
+    totals = dict(
+        (await db.execute(select(log.status, func.count()).where(*matching).group_by(log.status))).all()
+    )
+    rows = sorted(found.values(), key=lambda r: (r.created_at, r.id), reverse=True)
     return [
         {"kind": r.kind, "email": r.intended_email, "status": r.status, "error": r.error, "test_mode": r.test_mode,
          "created_at": r.created_at.isoformat(), "sent_at": r.sent_at.isoformat() if r.sent_at else None}
         for r in rows
-    ]
+    ], totals
 
 
 async def results(db: AsyncSession, campaign: MkaCampaign) -> dict:
     people = await load_people(db, campaign.org_id, campaign.course_ids, campaign.people, campaign.department)
+    rows, totals = await history(db, campaign, people)
     return {
         "total": len(people),
         "counts": people_counts(people),
@@ -411,7 +426,9 @@ async def results(db: AsyncSession, campaign: MkaCampaign) -> dict:
              ]}
             for p in people if p.owed
         ],
-        "history": await history(db, campaign, people),
+        "history": rows,
+        "history_totals": totals,
+        "history_truncated": sum(totals.values()) > len(rows),
     }
 
 

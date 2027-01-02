@@ -1,11 +1,12 @@
 """MKA fork: course campaign schedule rules."""
 
 from datetime import date as D
+from datetime import timedelta
 
 import pytest
 
 from src.db.mka_campaigns import SCHEDULES
-from src.services.mka.campaign_schedule import current_slot, is_due, schedule_days
+from src.services.mka.campaign_schedule import current_slot, is_due, next_day, schedule_days
 
 
 def test_ramp():
@@ -61,3 +62,23 @@ def test_is_due():
     assert is_due(D(2027, 1, 19), None)
     assert not is_due(D(2027, 1, 19), D(2027, 1, 19))
     assert not is_due(None, None)
+
+
+@pytest.mark.parametrize("schedule", ["ramp", "weekly", "once"])
+def test_far_due_date_is_cheap_and_cannot_overflow(schedule):
+    launched, today = D(2027, 1, 1), D(2027, 1, 20)
+    slot = current_slot(schedule, launched, [D.max], today)
+    assert slot == {"ramp": D(2027, 1, 19), "weekly": D(2027, 1, 19), "once": launched}[schedule]
+    got = next_day(schedule, launched, [D.max], today)
+    assert got == {"ramp": D(2027, 1, 22), "weekly": D(2027, 1, 26), "once": None}[schedule]
+    assert next_day(schedule, D.max, [D.max], today) == D.max
+
+
+@pytest.mark.parametrize("schedule", ["ramp", "weekly", "once"])
+def test_next_day_agrees_with_the_day_list(schedule):
+    launched, dues = D(2027, 1, 5), [D(2027, 1, 12), D(2027, 3, 2)]
+    every = schedule_days(schedule, launched, dues[0])
+    every += [d for d in schedule_days(schedule, launched, dues[1]) if d > dues[0]]
+    for offset in range(70):
+        start = D(2027, 1, 1) + timedelta(days=offset)
+        assert next_day(schedule, launched, dues, start) == next((d for d in every if d >= start), None), start

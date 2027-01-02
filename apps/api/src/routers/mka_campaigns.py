@@ -29,16 +29,23 @@ NO_STORE = "private, no-store"
 MAX_DB_INT = 2_147_483_647
 
 
+def _storable(value: str) -> str:
+    """Text the database can hold: a NUL is a 500 from the driver."""
+    if "\x00" in value:
+        raise ValueError("contains a NUL character")
+    return value
+
+
 def _leader(value: str) -> str:
-    address = value.strip().lower()
+    address = _storable(value).strip().lower()
     if not (cfg.valid_address(address) and address.endswith(cp.RECIPIENT_DOMAIN)):
         raise ValueError(f"only {cp.RECIPIENT_DOMAIN} addresses")
     return address
 
 
-Text = Annotated[str, StringConstraints(strip_whitespace=True)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(_storable)]
 CourseId = Annotated[int, Field(ge=1, le=MAX_DB_INT)]
-Values = Annotated[list[Annotated[str, Field(max_length=100)]], Field(max_length=100)]
+Values = Annotated[list[Annotated[str, Field(max_length=100), AfterValidator(_storable)]], Field(max_length=100)]
 
 
 class PeopleIn(BaseModel):
@@ -65,7 +72,7 @@ class ContentIn(BaseModel):
     )
     escalation_dates: list[date] = Field(default_factory=list, max_length=10)
     # Ignored for a department head (the server sets theirs). An admin narrows with people.departments instead.
-    department: str | None = Field(default=None, max_length=100)
+    department: Annotated[str, Field(max_length=100), AfterValidator(_storable)] | None = None
 
 
 class CampaignIn(ContentIn):
@@ -177,14 +184,19 @@ async def api_preview(
         department = (await svc.get_campaign(db_session, access, body.campaign_uuid, edit=True)).department
     data = await svc.content(db_session, access, _fields(body, access))
     people = await svc.load_people(db_session, access.org_id, data["course_ids"], data["people"], department)
-    rendered = await svc.sample_email(
-        db_session, access.org_id, data["course_ids"], people, data["subject"], data["intro"]
-    )
+    rendered, message = None, None
+    if svc.site_url() is None:  # the counts need no links
+        message = svc.NO_SITE
+    else:
+        rendered = await svc.sample_email(
+            db_session, access.org_id, data["course_ids"], people, data["subject"], data["intro"]
+        )
     return {
         "audience_count": len(people),
         "to_email_count": sum(1 for p in people if p.owed),
         "sample_html": rendered.html if rendered else None,
         "sample_subject": rendered.subject if rendered else None,
+        "message": message,
     }
 
 

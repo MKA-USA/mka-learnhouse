@@ -28,7 +28,7 @@ import os
 import weakref
 from types import SimpleNamespace
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -40,6 +40,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.db.courses.courses import Course
+from src.db.mka_automation import utcnow
 from src.db.mka_campaigns import MkaCourseDue
 from src.db.mka_course_audience import MkaCourseAudience
 from src.db.mka_identity import MkaManagedGroup
@@ -442,18 +443,41 @@ async def apply(db: AsyncSession, course: Course, audience: str, mode: str, cust
 
 async def remove(db: AsyncSession, course: Course) -> dict:
     """Delete the audience row + the managed group (members lose access via it); enrolments stay."""
-    row = await db.get(MkaCourseAudience, course.id)
-    if row is None:
-        return {"removed": False, "memberships_removed": 0}
-    gone = await _drop_group(db, course)
-    await db.delete(row)
-    await db.execute(delete(MkaCourseDue).where(MkaCourseDue.course_id == course.id))
-    if course.public:
-        course.public = False
-    course.update_date = _now()
-    db.add(course)
-    await db.commit()
-    return {"removed": True, "memberships_removed": gone}
+    course_id = course.id
+    async with _course_lock(db, course_id):  # type: ignore[arg-type]
+        row = await db.get(MkaCourseAudience, course_id, populate_existing=True)
+        if row is None:
+            return {"removed": False, "memberships_removed": 0}
+        gone = await _drop_group(db, course)
+        await db.delete(row)
+        await db.execute(delete(MkaCourseDue).where(MkaCourseDue.course_id == course_id))
+        if course.public:
+            course.public = False
+        course.update_date = _now()
+        db.add(course)
+        await db.commit()
+        return {"removed": True, "memberships_removed": gone}
+
+
+async def set_due(db: AsyncSession, course: Course, due_on: date | None, actor_uid: int) -> bool:
+    """Set or clear the due date; ``False`` (nothing written) unless the audience is required. Under the course lock,
+    so a switch to opt-in cannot leave an orphan date and two first saves cannot collide."""
+    course_id, org_id = course.id, course.org_id
+    async with _course_lock(db, course_id):  # type: ignore[arg-type]
+        audience = await db.get(MkaCourseAudience, course_id, populate_existing=True)
+        if audience is None or audience.mode != "required":
+            await db.commit()  # nothing to write; releases the database lock
+            return False
+        due = await db.get(MkaCourseDue, course_id, populate_existing=True)
+        if due_on is None:
+            if due is not None:
+                await db.delete(due)
+        else:
+            due = due or MkaCourseDue(course_id=course_id, org_id=org_id, due_on=due_on)  # type: ignore[arg-type]
+            due.due_on, due.updated_by, due.updated_at = due_on, actor_uid, utcnow()
+            db.add(due)
+        await db.commit()
+        return True
 
 
 async def reconcile_course(db: AsyncSession, course_id: int) -> Optional[dict]:
